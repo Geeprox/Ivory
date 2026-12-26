@@ -1,0 +1,63 @@
+import Foundation
+@main enum ListenTest {
+    static func main() throws {
+        setbuf(stdout,nil)
+        guard let grand=Grand.select(.automatic) else {fatalError("Missing sample bank")}
+        let dir=URL(fileURLWithPath:CommandLine.arguments[1])
+        let file=dir.appendingPathComponent("line.json")
+        let phrase:[Int]
+        if FileManager.default.fileExists(atPath:file.path) {
+            let rows=try JSONDecoder().decode([[Double]].self,from:Data(contentsOf:file))
+            let excerpt=rows.firstIndex{abs($0[0]-43.35)<0.05}!
+            phrase=rows[excerpt..<(excerpt+5)].map{Int($0[2])}
+        } else {
+            print("Standalone sample-bank check using the five-note lesson")
+            phrase=Study.song.score.notes.map(\.pitch)
+        }
+        precondition(phrase.count==5 && Set(phrase).count>=3 && phrase.allSatisfy{(21...108).contains($0)})
+        func check(_ targets:[Int],duration:Double,pedal:Bool,rate:Double=44100)->[Int] {
+            grand.reset()
+            var audio=[Float]()
+            func render(_ seconds:Double) {
+                let count=Int(44100*seconds)
+                var l=Array(repeating:Float.zero,count:count),r=l
+                ivoryRender(grand.piano,&l,&r,Int32(count))
+                audio+=zip(l,r).map{($0+$1)*0.23}
+            }
+            render(0.18)
+            if pedal {grand.pedal(127)}
+            for (i,key) in targets.enumerated() {
+                grand.play(i,key,77);render(duration*0.76)
+                grand.play(i,key,0);render(duration*0.24)
+            }
+            grand.pedal(0);render(0.52)
+            if rate != 44100 {
+                let pcm=audio
+                audio=(0..<Int(Double(pcm.count-1)*rate/44100)).map{index in
+                    let p=Double(index)*44100/rate,k=Int(p)
+                    return pcm[k]+Float(p-Double(k))*(pcm[k+1]-pcm[k])
+                }
+            }
+            var detector=PitchFollower(rate:rate),attacks=[PitchFollower.Event]()
+            for i in stride(from:0,to:audio.count,by:512) {
+                let chunk=Array(audio[i..<min(i+512,audio.count)])
+                attacks+=detector.feed(chunk,start:Double(i)/rate).filter{$0.velocity>0}
+            }
+            let heard=attacks.map(\.key)
+            print("grand",rate,duration,pedal,"expected",targets,"heard",heard,"at",attacks.prefix(10).map{Int(1000*$0.stamp)})
+            return heard
+        }
+        var quiet=PitchFollower(rate:48000)
+        precondition(quiet.feed(Array(repeating:0,count:96000),start:0).isEmpty)
+        let a=check(phrase,duration:0.354,pedal:false),b=check(phrase,duration:0.354,pedal:false,rate:48000)
+        let fast=check(phrase,duration:0.176,pedal:false)
+        let wet=check(phrase,duration:0.354,pedal:true)
+        _=check([48,50,52,53,55,55,55,67,79,81],duration:0.39,pedal:false)
+        let error=check([62,65,66,62,69],duration:0.40,pedal:false)
+        _=check([62,63,64,65,66,67,68,69],duration:0.35,pedal:false)
+        guard a==phrase && b==phrase && fast==phrase && wet==phrase && error==[62,65,66,62,69] else {
+            print("FAIL pitch recognition across rates, tempo, pedal and changed note")
+            exit(1)
+        }
+    }
+}

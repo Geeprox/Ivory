@@ -1,0 +1,22 @@
+PianoVAM, Kim, Park, Bae, Kim, Kwon, Lerch & Nam, ISMIR 2025.
+https://huggingface.co/datasets/PianoVAM/PianoVAM_v1
+Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
+https://creativecommons.org/licenses/by-nc/4.0/
+
+touch.json is an adaptation for noncommercial practice. Tests/HandProfile.py
+computes mirrored fingering transition and usage counts and robust estimates
+of wrist placement and lateral travel from the numeric annotations and
+overhead hand landmarks. Tests/PerformanceData.py lists the recordings and
+checksums. No recordings, raw annotations or skeleton tracks are included.
+The authors have not reviewed or endorsed Ivory.
+
+trajectory.json is also an adaptation under CC BY-NC 4.0. Tests/Trajectory.py
+measures normalized lateral displacement at the wrist, knuckles and fingertips
+around peak hand speed from the first two listed overhead skeletons. The third
+is used for comparison. Only 3 x 21 median progress values are distributed.
+
+synergy.json is a CC BY-NC 4.0 adaptation. Tests/Synergy.py uses the same
+three overhead landmark files. Palm-relative median directions, fractional
+extensions and regressions between digit excursions are estimated on the
+first two. The third checks the prediction of a masked finger. Coordinates
+are projections, not measured joint angles. No raw frames are included.

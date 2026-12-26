@@ -1,0 +1,1022 @@
+import SwiftUI
+import Observation
+import AVFoundation
+import UniformTypeIdentifiers
+
+@Observable final class Lesson {
+    var song=Score.demo
+    var focus=Set<Int>()
+    var muted=Set<Int>()
+    @ObservationIgnored let microphone=AcousticInput()
+    var desk=false
+    var findingScore=false
+    var scoreQuery=""
+    var scoreSource:URL?
+    var scoreScope=PerformanceLibrary.Scope.all
+    var scoreHousehold=false
+    private(set) var scoreLinks=[URL]()
+    var pendingAudio:URL?
+    var failedAudio:URL?
+    private var preservePiano=false
+    func findScore(for source:URL?=nil,in scope:PerformanceLibrary.Scope = .personal) {
+        guard !loading else {return}
+        pause();releaseComputer()
+        scoreScope=scope
+        scoreSource=source ?? (song.isAudio ? song.url:nil)
+        // Opening the finder is a new search. Only a targeted lookup for
+        // a failed import should start filtered to the previous recording.
+        scoreQuery=source.map{HostedScore.query($0.deletingPathExtension().lastPathComponent)} ?? ""
+        findingScore=true
+    }
+    func setScoreLinks(_ urls:[URL])->Bool {
+        guard urls.allSatisfy(\.isFileURL),let data=try? LinkedScores.encode(urls) else {return false}
+        store?.set(data,forKey:"score.collections.v1")
+        store?.removeObject(forKey:"score.pop.folder")
+        scoreLinks=LinkedScores.locations(data,legacy:"")
+        return true
+    }
+    func dropScores(_ urls:[URL])->Bool {
+        guard !loading,!urls.isEmpty else {return false}
+        var pop=false
+        for url in urls {
+            guard url.isFileURL,["","localhost"].contains(url.host?.lowercased() ?? ""),
+                  let info=try? url.resourceValues(forKeys:[.isDirectoryKey,.isRegularFileKey,.isPackageKey,.isSymbolicLinkKey]),
+                  info.isSymbolicLink != true else {return false}
+            if info.isDirectory==true {
+                guard info.isPackage != true,url.pathExtension.lowercased() != "band" else {return false}
+                if url.lastPathComponent.lowercased().hasPrefix("pop909") {pop=true}
+            } else if info.isRegularFile==true {
+                if url.pathExtension.lowercased()=="zip" {pop=true}
+                else if findingScore,LinkedScores.numberedMIDI(url) != nil {pop=true}
+                else {
+                    guard urls.count==1,!findingScore else {return false}
+                    open(url)
+                    return true
+                }
+            } else {return false}
+        }
+        guard setScoreLinks(scoreLinks+urls) else {return false}
+        if !findingScore {findScore();scoreScope = .all}
+        if pop {scoreScope = .pop}
+        return true
+    }
+    func preferScore() {
+        let url=pendingAudio ?? failedAudio
+        if loading {cancelImport()}
+        failedAudio=nil;message=nil
+        findScore(for:url)
+    }
+    var route:LessonRoute?
+    var mastered=Set<String>()
+    var exampleID=0
+    var examples=Set<Int>()
+    var phrasePreview:PhrasePreview?
+    var exampleIndex:Int? {phrasePreview?.index}
+    var micRequest=0
+    var micEnabled=false
+    var micLive=false
+    var micNote:Int?
+    var version=Arrangement.playable
+    var technique=Technique()
+    private var scoreIdentity=""
+    func apply(_ value:Technique) {
+        guard song.study==nil,value != technique else {return}
+        pause();technique=value
+        store?.set(try? JSONEncoder().encode(value),forKey:"technique")
+        rebuild()
+    }
+    var part=Part.both
+    var mode=Mode.show
+    var notes=[Note]()
+    var motion:Motion?
+    var targets=[Note]()
+    var cues=[Cue]()
+    var time=0.0
+    var rate=1.0
+    var playing=false
+    @ObservationIgnored var sequenced=false
+    @ObservationIgnored private var phraseClock=PhraseClock()
+    var ready=false
+    private(set) var audioFailed=false
+    private(set) var audioWaiting=false
+    var visualDemo:Bool {audioWaiting && !ready && mode == .show && !original}
+    var visualPractice:Bool {!ready && mode == .wait && segment != nil && !original}
+    var loop=false {didSet{if !loop {segment=nil}}}
+    var segment:Segment? {
+        didSet {if segment==nil && oldValue != nil {pedalPlan=fullPedalPlan}}
+    }
+    @ObservationIgnored var fullPedalPlan=PedalPlan()
+    var phrases=[Phrase]()
+    var preferRepeated=true
+    var bookmark:Int?
+    var steady=[String:Double]()
+    var review=Review()
+    var coaching:Coaching?
+    var exercise:Coaching?
+    var revisits:[StudyReview]
+    var reviewNote:String?
+    @ObservationIgnored var learner:Learner
+    var listening:Listen?
+    var replayProgress=0.0
+    @ObservationIgnored var playbackTrack=ReviewTrack([])
+    @ObservationIgnored var replayStart=0.0
+    @ObservationIgnored var replayCursor=0
+    @ObservationIgnored var countTarget=0.0
+    @ObservationIgnored let store:UserDefaults?
+    init(store:UserDefaults?=ProcessInfo.processInfo.arguments.contains("--no-save") ? nil:.standard) {
+        self.store=store
+        learner=Learner(store?.data(forKey:Learner.key))
+        revisits=StudyReview.decode(store?.data(forKey:StudyReview.key))
+        scoreHousehold=store?.bool(forKey:"score.household") ?? false
+        scoreLinks=LinkedScores.locations(store?.data(forKey:"score.collections.v1") ?? Data(),
+                                          legacy:store?.string(forKey:"score.pop.folder") ?? "")
+        if let raw=store?.string(forKey:"piano.bank"),let saved=PianoBank(rawValue:raw),saved.available {pianoBank=saved}
+        if let data=store?.data(forKey:"technique"),let saved=try? JSONDecoder().decode(Technique.self,from:data) {technique=saved}
+    }
+    var a=0.0
+    var b=0.0
+    var choosingEnd=false
+    var waiting=Cue?.none
+    var pressed=Set<Int>()
+    var mistake:Int?
+    var results=Practice()
+    var sessions=[Attempt]()
+    var resonance=true
+    private(set) var pianoBank=PianoBank.automatic
+    private(set) var activeBank:PianoBank?
+    func selectBank(_ selection:PianoBank) {
+        guard selection != pianoBank,!loading else {return}
+        pause()
+        pianoBank=selection
+        store?.set(selection.rawValue,forKey:"piano.bank")
+        prepareAudio()
+    }
+    var volume:Float=0.76
+    var backing=0.65
+    var pianoOnly=false
+    var camera=CameraMode.player
+    var room=Room.night
+    var opacity:Float=0.91
+    var zoom:Float=1
+    var pan:Float=0
+    var rollLabels=true
+    var solfege=false
+    var overview=false
+    var follow=true
+    var rolls=true
+    var numbers=true
+    var hints=true
+    var names=false
+    var fade=false
+    var lead=3.6
+    var devices=[String]()
+    var voices=[Int:String]()
+    var recent=[String]()
+    var message:String?
+    var notice:String?
+    var loading=false
+    var analysis:Double?
+    var waitingFile:URL?
+    var songMode=SongMode.cover
+    static let covers:[URL] = {
+        let lessons=Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Lessons")
+        let items=(try? FileManager.default.contentsOfDirectory(at:lessons,includingPropertiesForKeys:nil,options:.skipsHiddenFiles)) ?? []
+        return preferredCovers(items)
+    }()
+    static func preferredCovers(_ items:[URL])->[URL] {
+        var selected=[String:URL]()
+        for suffix in ["-钢琴改编.mid","-旋律版.mid","-曲谱版.mid","-演奏版.mid","-和声版.mid","-校订版.mid"] {
+            for file in items where file.lastPathComponent.hasSuffix(suffix) {
+                selected[String(file.lastPathComponent.dropLast(suffix.count))]=file
+            }
+        }
+        return selected.values.sorted{$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending}
+    }
+    var recordedRegister=false
+    var compactCount:Int {song.notes.lazy.filter{$0.reading?.source == .compact}.count}
+    var processing=SongMode.cover
+    var separating:Bool {processing == .piano}
+    var original=false
+    var listeningStem=false
+    var curriculum=false
+    var completed=Set<Int>()
+    var pedalMode=PedalMode.auto
+    var pedalPlan=PedalPlan()
+    var harmony=HarmonyGuide()
+    var pedalLevel=0
+    var pedalTarget:PedalEvent?
+    var clicks=true
+    var countIn=0
+    var beatNumber=0
+    @ObservationIgnored var nextClick=0.0
+    @ObservationIgnored var meter=PracticeMeter("4/4")
+    var pedalCursor=0
+    var pedalHits=0
+    var pedalMisses=0
+    var midiPedal=0
+    var shiftPedal=false
+    var mousePedal=false
+    @ObservationIgnored var isolatedPlayer:AVAudioPlayer?
+    var playback:AVAudioPlayer? {listeningStem ? isolatedPlayer:source}
+    var playerName:String {original ? (listeningStem ? "分离钢琴":"原曲"):"教学钢琴"}
+    @ObservationIgnored private var source:AVAudioPlayer?
+    @ObservationIgnored private var job:Progress?
+    @ObservationIgnored private var audioRevision=0
+    var immersive=false
+    var report=false
+    var oct=4
+    var usedComputer=false
+    static let keyNames=["a","w","s","e","d","f","t","g","y","h","u","j","k","o","l","p",";","\u{27}"]
+    static let highKeys=["q","w","e","r","t","y","u","i"]
+    static let highPitches=[60,62,64,65,67,69,71,72]
+    func studyKeys(_ cue:Cue)->String? {
+        guard let study=song.study else {return nil}
+        let result=cue.notes.compactMap {n->String? in
+            if study == .together && !n.left,let index=Self.highPitches.firstIndex(of:n.pitch) {
+                return Self.highKeys[index].uppercased()
+            }
+            let index=n.pitch-12*(oct+1)
+            return Self.keyNames.indices.contains(index) ? Self.keyNames[index].uppercased():nil
+        }
+        return result.count==cue.notes.count ? result.joined(separator:" + "):nil
+    }
+    @ObservationIgnored var audio=PianoAudio()
+    @ObservationIgnored var midi=MIDIInput()
+    @ObservationIgnored private var timer:Timer?
+    @ObservationIgnored private var stream=[Note]()
+    @ObservationIgnored private var cursor=0
+    @ObservationIgnored private var cueCursor=0
+    @ObservationIgnored private var missCursor=0
+    @ObservationIgnored var beatClock=0.0
+    @ObservationIgnored var mark=0.0
+    @ObservationIgnored private var startTime=0.0
+    @ObservationIgnored private var lastDraw=0.0
+    @ObservationIgnored private var sounding=[Int:Double]()
+    @ObservationIgnored private var savedCount=0
+    @ObservationIgnored private var revision=0
+    @ObservationIgnored private var edits=[Int:Assignment]()
+    private(set) var tuning=[Int:Int]()
+    var checked=[Int:Int]()
+    var auditionID=0
+    @ObservationIgnored private var detected=[Int:Int]()
+    @ObservationIgnored private var restore=Set<Int>()
+    @ObservationIgnored private var heldKeys=[UInt16:Int]()
+    @ObservationIgnored private var monitor:Any?
+    @ObservationIgnored private var nonce=0
+
+    var lower:Double {loop ? a:0}
+    var upper:Double {loop ? b:song.duration}
+    var memory:Bool {mode == .memory}
+    var handTitle:String {
+        if part != .both {return part.rawValue}
+        if let s=song.study {return s == .together ? "双手":s == .leftFive || s == .leftScale ? "左手":"右手"}
+        if loop && song.canPhrase {
+            let inside=targets[targets.lowerBound(a)..<targets.lowerBound(b)]
+            if !inside.isEmpty && inside.allSatisfy({!$0.left}) {return "右手"}
+            if !inside.isEmpty && inside.allSatisfy({$0.left}) {return "左手"}
+        }
+        return part.rawValue
+    }
+    var stage:StageInput {
+        let amount=route?.current == .fewer ? 3:fade && mode != .show ? min(4,results.consecutive/8):0
+        let running=playing && !original && mode != .wait && countIn==0 && listening==nil
+        let clock=running ? StageClock(origin:mark,host:beatClock,speed:rate,limit:upper,timing:phraseClock):nil
+        return StageInput(time:time,notes:memory ? []:targets,motion:motion,pressed:pressed,
+                          targets:waiting?.pitches ?? [],camera:camera,room:room,
+                          opacity:memory || amount>=2 ? 0:amount==1 ? opacity*0.45:opacity,zoom:zoom,lead:lead,
+                          rolls:rolls && !memory && amount<3,numbers:numbers && !memory && amount<2,
+                          hints:hints && !memory && amount<4,names:names && !memory && amount<3,pan:pan,solfege:solfege,labelsOn:rollLabels,follow:follow,overview:overview,part:part,interval:loop ? a..<b:nil,
+                          numberAll:song.study != nil && (!playing || waiting != nil),clock:clock)
+    }
+    var next:Cue? { waiting ?? cues.first(where:{$0.time>=time-0.073 && $0.time<upper}) }
+    var editKey:String { (song.isPianoLine ? "line.fingers.":"fingers.")+(song.url?.path ?? song.title)+".\(song.notes.count)." + String(Int(song.duration*1000))+scoreIdentity }
+    func start() {
+        guard timer==nil else {return}
+        midi.onChange={ [weak self] names in self?.devices=names }
+        midi.onKey={ [weak self] p,v in self?.key(p,v,stamp:self?.midi.timestamp ?? CACurrentMediaTime()) }
+        midi.onPedal={ [weak self] value in self?.pedalInput(midi:value,stamp:self?.midi.timestamp ?? CACurrentMediaTime()) }
+        midi.start()
+        mastered=Set(store?.stringArray(forKey:"masteredPhrases") ?? [])
+        completed=Set(store?.array(forKey:"completedStudies") as? [Int] ?? [])
+        steady=store?.dictionary(forKey:"steadyStudies") as? [String:Double] ?? [:]
+        let t=Timer(timeInterval:0.005,repeats:true){[weak self] _ in self?.tick()}
+        RunLoop.main.add(t,forMode:.common)
+        timer=t
+        recent=store?.stringArray(forKey:"songs") ?? []
+        if let data=store?.data(forKey:"history"),let list=try? JSONDecoder().decode([Attempt].self,from:data) {sessions=list}
+        monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp,.flagsChanged]) { [weak self] e in
+            guard let self,NSApp.keyWindow?.identifier?.rawValue.hasPrefix("ivory") == true,
+                  !e.modifierFlags.contains(.command),!e.modifierFlags.contains(.control),!e.modifierFlags.contains(.option) else {return e}
+            return self.handle(e) ? nil:e
+        }
+        guard !loading && revision==0 else {return}
+        let next=Study.allCases.first{!completed.contains($0.id)} ?? .song
+        load(next.score)
+    }
+    func handle(_ event:NSEvent) -> Bool {
+        if report || curriculum || desk || findingScore {return false}
+        if event.type == .flagsChanged {
+            let shift=event.modifierFlags.contains(.shift)
+            if shift != shiftPedal {pedalInput(shift:shift,stamp:event.timestamp)}
+            return false
+        }
+        if event.type == .keyUp,let key=heldKeys.removeValue(forKey:event.keyCode) {self.key(key,0,stamp:event.timestamp);return true}
+        if event.type != .keyDown {return false}
+        if event.keyCode==49 {if !event.isARepeat {toggle()};return true}
+        if event.keyCode==123 || event.keyCode==124 {step(event.keyCode==123 ? -1:1);return true}
+        if event.keyCode==53 && immersive {immersive=false;return true}
+        guard let str=event.charactersIgnoringModifiers?.lowercased() else {return false}
+        if song.study == .together && (str=="z" || str=="x") {return true}
+        if str=="z" || str=="x" {
+            oct=max(song.canPhrase ? 0:1,min(7,oct+(str=="z" ? -1:1)))
+            usedComputer=true
+            if song.isPianoLine && mode == .wait {notice=nil}
+            else {flash("电脑键盘从 C\(oct) 开始")}
+            return true
+        }
+        if song.study == .together, let idx=Self.highKeys.firstIndex(of:str) {
+            let pitch=Self.highPitches[idx]
+            if !event.isARepeat {heldKeys[event.keyCode]=pitch;key(pitch,80,stamp:event.timestamp)}
+            return true
+        }
+        guard let v=Self.keyNames.firstIndex(of:str) else {return false}
+        if !event.isARepeat {
+            usedComputer=true
+            let p=12*(oct+1)+v
+            if p<=108 {heldKeys[event.keyCode]=p;key(p,80,stamp:event.timestamp)}
+        }
+        return true
+    }
+    func releaseComputer() {
+        for p in heldKeys.values {key(p,0)}
+        heldKeys.removeAll()
+        pedalInput(shift:false,mouse:false)
+    }
+    func flash(_ text:String) {
+        nonce+=1;let n=nonce
+        notice=text
+        DispatchQueue.main.asyncAfter(deadline:.now()+3.6){[weak self] in if self?.nonce==n {self?.notice=nil}}
+    }
+    func browse(suggested:URL?=nil) {
+        let pianoRequest=suggested != nil && preservePiano
+        if loading {cancelImport()}
+        waitingFile=nil
+        let panel=NSOpenPanel()
+        panel.title="导入 MusicXML、MXL、MIDI、歌曲或 GarageBand 同名分轨"
+        var allowed=(["mid","midi","band"]+MusicXML.formats+SongReader.formats).compactMap{UTType(filenameExtension:$0)}
+        if let garageBand=UTType("com.apple.garageband.project") {allowed.append(garageBand)}
+        panel.allowedContentTypes=allowed
+        panel.canChooseDirectories=false;panel.treatsFilePackagesAsDirectories=false
+        panel.directoryURL=suggested?.deletingLastPathComponent()
+        let method=NSPopUpButton(frame:.zero,pullsDown:false)
+        method.addItems(withTitles:SongMode.allCases.map(\.rawValue))
+        let selected=suggested.map{SongReader.audio($0) ? processing:songMode} ?? songMode
+        method.selectItem(withTitle:selected.rawValue)
+        let stack=NSStackView(views:[NSTextField(labelWithString:"导入歌曲时"),method])
+        stack.orientation = .horizontal
+        stack.setFrameSize(stack.fittingSize)
+        panel.accessoryView=stack
+        panel.isAccessoryViewDisclosed=true
+        if let suggested {panel.message="请选择「\(suggested.lastPathComponent)」或其他可读取的乐曲。"}
+        if panel.runModal() == .OK,let url=panel.url {
+            if SongReader.audio(url) {songMode=SongMode.allCases[method.indexOfSelectedItem]}
+            open(url,nightPiano:pianoRequest && suggested?.standardizedFileURL.path==url.standardizedFileURL.path)
+        }
+    }
+    func exportCover() {
+        guard let midi=song.coverMIDI else {return}
+        pause()
+        let save=NSSavePanel()
+        save.title="导出双轨钢琴改编"
+        save.nameFieldStringValue=song.title+".mid"
+        if let type=UTType(filenameExtension:"mid") {save.allowedContentTypes=[type]}
+        guard save.runModal() == .OK,let url=save.url else {return}
+        do {
+            try midi.write(to:url,options:.atomic)
+            flash("已保存 "+url.lastPathComponent)
+        } catch {message=error.localizedDescription}
+    }
+    func cancelImport() {
+        pendingAudio=nil;preservePiano=false
+        job?.cancel();job=nil;revision+=1;analysis=nil;loading=false;waitingFile=nil
+        if notes.isEmpty {load(.demo)}
+    }
+    func open(_ url:URL,automatic:Bool=false,separate:Bool?=nil,nightPiano:Bool=false) {
+        guard url.isFileURL else {message="请先下载乐谱，再把本地文件拖进 Ivory。";return}
+        findingScore=false
+        pause();job?.cancel();waitingFile=nil
+        let analysisJob=Progress(totalUnitCount:100)
+        job=analysisJob
+        let audioFile=SongReader.audio(url)
+        pendingAudio=audioFile ? url:nil;failedAudio=nil;preservePiano=nightPiano
+        let method=separate.map{$0 ? SongMode.piano:.notes} ?? songMode
+        processing=method
+        analysis=audioFile ? 0:nil
+        loading=true;revision+=1
+        let current=revision
+        // A filesystem open can remain pending even though the UI thread
+        // runs normally. Never let an old read replace a newer selection.
+        DispatchQueue.main.asyncAfter(deadline:.now()+4){ [weak self] in
+            guard let self,self.loading,self.revision==current,(self.analysis ?? 0)==0 else {return}
+            if automatic {
+                self.cancelImport()
+                self.flash("乐曲暂时无法读取，已打开音阶。可按 ⌘O 重新选取。")
+            } else {
+                self.waitingFile=url
+            }
+        }
+        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+            let scope=url.startAccessingSecurityScopedResource()
+            defer {if scope {url.stopAccessingSecurityScopedResource()}}
+            let res=Result<Score,Error> {
+                if MusicXML.formats.contains(url.pathExtension.lowercased()) {return try MusicXML.read(url)}
+                if ["pdf","png","jpg","jpeg","mscz","mscx"].contains(url.pathExtension.lowercased()) {
+                    throw ImportError.bad("请从制谱软件导出 MusicXML、MXL 或 MIDI。图片和 PDF 无法直接生成教学音符。")
+                }
+                if !audioFile {
+                    return nightPiano ? try MIDIReader.nightPiano(url):try MIDIReader.read(url)
+                }
+                let progress:(Double)->Bool = { [weak self] portion in
+                    if analysisJob.isCancelled {return false}
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self,self.revision==current,self.loading else {return}
+                        self.analysis=portion
+                        if portion>0 {self.waitingFile=nil}
+                    }
+                    return true
+                }
+                switch method {
+                case .cover:return try CoverReader.read(url,job:analysisJob,progress:progress)
+                case .piano:return try PianoLine.read(url,progress:progress)
+                case .notes:return try SongReader.read(url,progress:progress)
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self,self.revision==current else {return}
+                self.loading=false;self.analysis=nil;self.job=nil;self.waitingFile=nil
+                self.pendingAudio=nil;self.preservePiano=false
+                switch res {
+                case .success(let score):self.load(score)
+                case .failure(let err):
+                    if self.notes.isEmpty {self.load(.demo)}
+                    self.failedAudio=audioFile ? url:nil
+                    self.message=err.localizedDescription
+                }
+            }
+        }
+    }
+    enum Opening {case paused,demonstration,practice}
+    func load(_ score:Score,start:Opening = .paused) {
+        pendingAudio=nil;failedAudio=nil;preservePiano=false
+        stopExample();desk=false;route=nil;findingScore=false
+        pause();save()
+        revision+=1
+        job?.cancel();job=nil;analysis=nil;original=false;pianoOnly=false;waitingFile=nil
+        source=nil;isolatedPlayer=nil;listeningStem=false
+        notice=nil;report=false;curriculum=false
+        micRequest+=1
+        if let data=score.isolatedPiano {
+            isolatedPlayer=try? AVAudioPlayer(data:data)
+            isolatedPlayer?.enableRate=true
+            isolatedPlayer?.prepareToPlay()
+        }
+        if score.isAudio,let url=score.url {
+            source=try? AVAudioPlayer(contentsOf:url)
+            source?.enableRate=true
+            source?.prepareToPlay()
+        }
+        song=score;ready=false;loading=false;focus=score.initialTracks;recordedRegister=false;preferRepeated=true
+        // Library recordings may simply be named original.wav. Do not
+        // reopen them as unnamed raw files through Recent.
+        if let url=score.url,!score.fromSongLibrary {
+            recent.removeAll{$0==url.path}
+            recent=Array(([url.path]+recent).prefix(9))
+            store?.set(recent,forKey:"songs")
+        }
+        scoreIdentity=""
+        if score.isPianoLine || score.isCover || score.printed != nil {
+            // Identify the *unmodified* sequence. Re-extraction may keep
+            // the length while changing the notes indexed by a saved edit.
+            var id:UInt64=14695981039346656037
+            for n in score.notes {
+                id=(id ^ UInt64(n.pitch)) &* 1099511628211
+                id=(id ^ UInt64(max(0,(n.start*1000).rounded()))) &* 1099511628211
+            }
+            scoreIdentity="."+String(id,radix:16)
+        }
+        bookmark=store?.object(forKey:"phrase."+editKey) as? Int
+        edits=[:];tuning=[:];detected=[:];checked=[:]
+        if score.isPianoLine,let data=store?.data(forKey:"checked."+editKey) {
+            checked=(try? JSONDecoder().decode([Int:Int].self,from:data)) ?? [:]
+        }
+        if score.isAudio {
+            detected=Dictionary(uniqueKeysWithValues:score.notes.map{($0.id,$0.pitch)})
+            if let data=store?.data(forKey:"tuning."+editKey),
+               let pitches=try? JSONDecoder().decode([Int:Int].self,from:data) {
+                tuning=pitches.filter{(21...108).contains($0.value) && detected[$0.key] != nil}
+                for i in song.notes.indices {
+                    if let pitch=tuning[song.notes[i].id] {song.notes[i].pitch=pitch}
+                }
+            }
+        }
+        if let data=store?.data(forKey:editKey),let list=try? JSONDecoder().decode([Int:Assignment].self,from:data) {
+            edits=list.filter{(1...5).contains($0.value.finger)}
+        }
+        pianoOnly=score.printed != nil || score.pianoExcerpt
+        muted=pianoOnly ? Set(score.tracks.map(\.id)).subtracting(focus):[]
+        restore=[];version=score.isPianoLine || score.pianoExcerpt ? .line:score.printed != nil ? .original:.playable
+        mode = .show;part = .both
+        let entry=score.notes.first{score.initialTracks.contains($0.track)}?.start ?? 0
+        time=score.isPianoLine ? max(0,score.exerciseTime-0.55):pianoOnly || score.isCover ? max(0,entry-0.55):0
+        pedalMode=score.study?.usesPedal == false ? .off:.auto
+        rate=1;loop=false;a=0;b=score.duration;pan=0;zoom=1;choosingEnd=false
+        if let study=score.study {
+            oct=study == .leftFive || study == .leftScale || study == .together ? 3:4
+            rollLabels=true;rolls=true;hints=true;names=true;numbers=true;opacity=0.90;fade=false
+            follow=true;overview=false;camera = .player;lead=3.4
+        }
+        voices=[:]
+        rebuild(startPractice:start == .practice)
+        if start == .demonstration,let first=targets.first {
+            time=max(0,first.start-0.55)
+            resetPractice()
+        }
+        prepareAudio(demonstrate:start == .demonstration)
+        if start == .practice,mode == .wait,segment != nil {play()}
+    }
+    private func canStartDemo(_ request:Int)->Bool {
+        auditionID==request && mode == .show && !original && !playing && !findingScore &&
+            !loading && !curriculum && !desk && !report
+    }
+    func audioOutputDelayed(demo:Int?) {
+        guard !ready,!audioFailed else {return}
+        audioWaiting=true
+        if let demo,canStartDemo(demo),!targets.isEmpty {
+            // The user already asked for a demonstration. A blocked output
+            // device should not strand the hands at the first frame. play()
+            // consumes this request, so late audio cannot start it again.
+            play()
+            flash("音频准备中，先看静音示范。")
+        } else if visualPractice {
+            flash("音频准备中，可先跟着琴键练习。")
+        } else if demo==nil {
+            flash("正在等待系统音频输出，可先看静音示范。")
+        }
+    }
+    func prepareAudio(demonstrate:Bool=false) {
+        audioRevision+=1
+        ready=false
+        activeBank=nil
+        voices=[:]
+        let current=audioRevision,score=song
+        // A later pause, seek, sheet open or song change invalidates this
+        // request even if its sound bank finishes preparing afterwards.
+        let request=auditionID
+        audioFailed=false
+        audioWaiting=false
+        soundLevels()
+        DispatchQueue.main.asyncAfter(deadline:.now()+5) { [weak self] in
+            guard let self,self.audioRevision==current else {return}
+            self.audioOutputDelayed(demo:demonstrate ? request:nil)
+        }
+        audio.configure(score,bank:pianoBank){[weak self] labels,error,running,actual in
+            guard let self, self.audioRevision==current else {return}
+            let wasSilent=self.visualDemo && self.playing
+            if wasSilent {self.pause()}
+            self.audioWaiting=false
+            self.voices=labels;self.ready=running;self.audioFailed = !running
+            self.activeBank=actual
+            if running && self.playing && self.mode == .wait {self.startListening()}
+            if wasSilent && running {self.flash("音频已就绪，按空格继续有声示范。")}
+            // Uniquely named, one-shot verification. No device or song
+            // details leave the process and normal launches do not post.
+            if running,NSApp?.windows.contains(where:{$0.isVisible})==true,
+               let arg=ProcessInfo.processInfo.arguments.first(where:{$0.hasPrefix("--verify-window=")}),
+               let id=UUID(uuidString:String(arg.dropFirst("--verify-window=".count))) {
+                ivoryPostReady("studio.dailybits.Ivory.ready."+id.uuidString)
+            }
+            if let text=error ?? score.openingNote {self.flash(text)}
+            if demonstrate && self.canStartDemo(request) {
+                if running && !self.targets.isEmpty {self.play()}
+                else if self.targets.isEmpty {self.flash("没有适合示范的琴键。")}
+                else {self.flash("声音未就绪，按空格重试。")}
+            }
+        }
+    }
+    func soundLevels(){source?.volume=volume;isolatedPlayer?.volume=volume;audio.set(volume:volume,ambience:room.mix,resonance:resonance)}
+    func compare(stem:Bool=false,piano:Bool=false,fromPhrase:Bool=false) {
+        let useRecording = !piano && (song.isPianoLine || !original)
+        guard !useRecording || (stem ? isolatedPlayer:source) != nil else {flash("这条录音无法播放");return}
+        pause()
+        if mode != .show {changeMode(.show)}
+        original=useRecording;listeningStem=useRecording && stem
+        if original && rate<0.5 {changeRate(0.5)}
+        if fromPhrase {
+            if segment != nil {time=a;resetPractice()}
+            else {
+                let t=song.exerciseTime
+                range(max(0,t-0.35),min(song.duration,t+5.65))
+            }
+        }
+        flash("试听 · "+playerName)
+        play()
+    }
+    func rebuild(keepTail:Bool=false,startPractice:Bool=false) {
+        let running=playing;pause(finishing:keepTail)
+        save()
+        notes=Fingering.arrange(song,tracks:focus,version:version,edits:edits,technique:technique)
+        for i in notes.indices where checked[notes[i].id]==notes[i].pitch {
+            notes[i].reading?.check=false
+        }
+        targets=notes.filter(part.accepts)
+        if targets.isEmpty && !notes.isEmpty {
+            part = .both; targets=notes; flash("这个编排只有一只手，已显示全部音符")
+        }
+        var fixed=Set(edits.keys)
+        if let sheet=song.printed,version != .line {fixed.formUnion(sheet.fingers.keys)}
+        if !song.isAudio && !song.isCover && song.printed==nil && version == .line && technique.beginner,
+           let position=Score.fivePosition(notes) {fixed.formUnion(notes[position].map(\.id))}
+        if song.study != nil {fixed=Set(notes.map(\.id))}
+        if let range=song.exercise {fixed.formUnion(song.notes[range].map(\.id))}
+        let plan=Motion(notes,fixed:fixed,simplify:version == .playable && song.study==nil,maxSpan:song.study==nil ? technique.reach.width:7.05,
+                        pedalEvents:song.pedalEvents)
+        notes=plan.apply(notes)
+        targets=notes.filter(part.accepts)
+        cues=Cue.group(targets)
+        if let printed=song.printed {phrases=Phrase.notated(cues,bars:printed.bars)}
+        else if !song.isAudio && !song.isCover && version == .line,let position=Score.fivePosition(targets) {
+            phrases=Phrase.make(cues,start:targets[position.lowerBound].start)
+        }
+        else {phrases=song.canPhrase ? Phrase.make(cues,start:song.exerciseTime):[]}
+        if song.skippedAttacks != nil && part == .both && version == .line {
+            Phrase.reinforce(&phrases,cues:cues)
+        }
+        if startPractice {positionForPractice()}
+        if let segment,segment.span.upperBound>cues.count || segment.span.isEmpty ||
+            segment.span.lowerBound<0 || !((a..<b).contains(cues[segment.span.lowerBound].time)) ||
+            !((a..<b).contains(cues[segment.span.upperBound-1].time)) {
+            loop=false
+        }
+        motion=plan
+        pedalPlan=song.study?.usesPedal == false ? PedalPlan():PedalPlan.performance(notes,score:song,focus:focus,
+            natural:version == .playable && technique.touch == .natural)
+        fullPedalPlan=pedalPlan
+        if song.hasHarmony,version == .playable,let melody=song.melodyTrack,focus==song.initialTracks {
+            harmony=HarmonyGuide(notes:notes,melodyTrack:melody,plan:pedalPlan)
+        } else {harmony=HarmonyGuide()}
+        if segment != nil {
+            pedalPlan=phrasePedal(notes.filter{(a..<b).contains($0.start)},until:b)
+        }
+        var sound=version == .line ? []:song.notes.filter{!focus.contains($0.track) && !muted.contains($0.track)}
+        if version == .original && mode == .show {
+            sound+=song.notes.filter{focus.contains($0.track)}
+        } else {
+            sound+=notes.filter{mode == .show || !part.accepts($0)}
+        }
+        stream=sound.sorted{$0.start<$1.start}
+        if targets.isEmpty && mode != .show {mode = .show;flash("请先选择琴键范围内的音轨")}
+        resetPractice()
+        if running {play()}
+    }
+    func toggleFocus(_ id:Int,solo:Bool=false) {
+        if focus.count==1 && focus.contains(id) && !solo {flash("至少保留一条教学音轨");return}
+        route=nil;loop=false
+        if solo {focus=[id];muted=Set(song.tracks.map(\.id)).subtracting([id])}
+        else if focus.contains(id) {
+            focus.remove(id)
+            if pianoOnly {muted.insert(id)}
+        } else {focus.insert(id);muted.remove(id)}
+        rebuild()
+        if version == .line,let n=notes.first,time<n.start-0.55 {seek(max(0,n.start-0.45),leaveLoop:true)}
+        if solo,let n=notes.first {seek(max(0,n.start-0.45),leaveLoop:true)}
+    }
+    func selectVersion(_ new:Arrangement) {
+        guard version != new else {return}
+        pause();save();route=nil;loop=false;version=new;part = .both
+        rebuild()
+        if let first=notes.first,time<first.start-0.55 || time>(notes.last?.end ?? 0) {
+            seek(max(0,first.start-0.45),leaveLoop:true)
+        }
+    }
+    func defaultTracks() {
+        pause();save();route=nil;loop=false;part = .both;focus=song.initialTracks
+        pianoOnly=song.printed != nil || song.pianoExcerpt
+        muted=pianoOnly ? Set(song.tracks.map(\.id)).subtracting(focus):[]
+        restore=[];rebuild()
+        if let first=notes.first {seek(max(0,first.start-0.45),leaveLoop:true)}
+    }
+    func togglePiano() {
+        if pianoOnly {muted=restore.subtracting(focus)} else {restore=muted;muted=Set(song.tracks.map(\.id)).subtracting(focus)}
+        pianoOnly.toggle();rebuild()
+    }
+    func checkReading(_ n:Note) {
+        pause()
+        checked[n.id]=checked[n.id]==n.pitch ? nil:n.pitch
+        store?.set(try? JSONEncoder().encode(checked),forKey:"checked."+editKey)
+        rebuild()
+    }
+    func hearAttack(_ n:Note) {
+        guard let player=isolatedPlayer else {return}
+        pause()
+        let start=max(0,n.start-0.092)
+        let end=min(song.duration,n.start+0.52,cues.first{$0.time>n.start+0.05}?.time ?? song.duration)
+        let id=auditionID
+        player.currentTime=start;player.rate=0.6
+        guard player.play() else {return}
+        DispatchQueue.main.asyncAfter(deadline:.now()+(end-start)/0.6) {[weak self] in
+            guard self?.auditionID==id else {return}
+            player.pause()
+        }
+    }
+    // The register switch is a presentation of the same extraction. Never
+    // persist octave adaptations as hand-edited notes or change their IDs.
+    private func baseKey(_ n:Note)->Int? {
+        if recordedRegister,n.reading?.source == .compact {return n.reading?.heard}
+        return detected[n.id]
+    }
+    func setRecordedRegister(_ enabled:Bool) {
+        guard enabled != recordedRegister,compactCount>0 else {return}
+        let resume=playing
+        if route != nil {leaveRoute()}
+        pause();original=false;report=false
+        recordedRegister=enabled
+        var revised=song.notes
+        for i in revised.indices where revised[i].reading?.source == .compact {
+            let n=revised[i]
+            revised[i].pitch=tuning[n.id] ?? baseKey(n) ?? n.pitch
+        }
+        song.notes=revised
+        rebuild()
+        if let n=next?.notes.first {oct=max(0,min(7,n.pitch/12-1))}
+        if resume {play()}
+    }
+    func tune(_ n:Note,by step:Int) {
+        guard song.isAudio,let originalPitch=baseKey(n),
+              let index=song.notes.firstIndex(where:{$0.id==n.id}) else {return}
+        pause()
+        let pitch=step==0 ? originalPitch:n.pitch+step
+        guard (21...108).contains(pitch) else {flash("这个音超出了 88 键的范围");return}
+        if step != 0 && song.notes.contains(where:{$0.id != n.id && abs($0.start-n.start)<0.043 && $0.pitch==pitch}) {
+            flash("同一拍已经有这个音了");return
+        }
+        original=false
+        song.notes[index].pitch=pitch
+        tuning[n.id]=pitch==originalPitch ? nil:pitch
+        store?.set(try? JSONEncoder().encode(tuning),forKey:"tuning."+editKey)
+        rebuild()
+        guard ready else {return}
+        audio.play(pitch,velocity:n.velocity)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.42){[weak self] in
+            guard let self,!self.pressed.contains(pitch) else {return}
+            self.audio.play(pitch,velocity:0)
+        }
+    }
+    func edit(_ n:Note,left:Bool,finger:Int) {
+        guard song.study==nil else {return}
+        if finger==0 {edits.removeValue(forKey:n.id)} else {edits[n.id]=Assignment(left:left,finger:finger)}
+        store?.set(try? JSONEncoder().encode(edits),forKey:editKey)
+        rebuild()
+    }
+    func save() {
+        guard results.total>0,results.total != savedCount else {return}
+        savedCount=results.total
+        let record=Attempt(title:song.title,mark:startTime,end:time,mode:mode.rawValue,count:results.total,score:results.percent,
+                           rate:rate,timingMS:results.meanError,focus:segmentName)
+        sessions=Array(([record]+sessions).prefix(60))
+        store?.set(try? JSONEncoder().encode(sessions),forKey:"history")
+    }
+    func resetPractice() {
+        coaching=nil;exercise=nil;reviewNote=nil;review=Review()
+        pedalTarget=nil;pedalHits=0;pedalMisses=0
+        results=Practice();savedCount=0;startTime=time;waiting=nil;mistake=nil
+    }
+    func changeMode(_ new:Mode) {
+        route=nil
+        guard !targets.isEmpty || new == .show else {return}
+        if let study=song.study,study.usesPedal {changePedal(new == .show ? .auto:.manual)}
+        pause();save();original=false;mode=new;rebuild()
+        if time>=upper-0.033 {time=lower}
+        if new == .wait {play()}
+    }
+    func changePart(_ new:Part) {route=nil;if song.canPhrase {loop=false};part=new;rebuild()}
+    func changeRate(_ value:Double) {
+        if mode != .wait && results.total>0 && rate != value {results.interrupted=true}
+        let now=CACurrentMediaTime()
+        mark=sequenced || (playing && visualDemo) || countIn>0 ? phraseClock.score(phraseClock.play(mark)+(now-beatClock)*rate):time
+        beatClock=now;rate=original ? max(0.5,value):value
+        if original {playback?.rate=Float(rate)}
+        if sequenced {audio.speed(rate)}
+    }
+    func range(_ start:Double,_ end:Double,activate:Bool=true) {
+        let was=playing
+        pause();save()
+        segment=nil;route=nil
+        a=max(0,min(start,song.duration-0.15));b=min(song.duration,max(a+0.15,end))
+        loop=activate;choosingEnd=false
+        time=a;resetPractice()
+        if was {play()}
+    }
+    func section(_ beats:Double=8) {
+        let metric=PracticeMeter(song.meter)
+        let bar=Double(metric.pulses)*metric.quarters
+        let beat=max(0,floor((song.beat(at:time)+0.08)/bar)*bar)
+        range(song.time(beat:beat)-0.042,song.time(beat:beat+beats*metric.quarters)-0.042)
+    }
+    func cancelLoop() {
+        let resume=loop && sequenced && playing
+        if resume {pause()}
+        loop=false;choosingEnd=false
+        if resume {play()}
+    }
+    func loopButton() {
+        if loop {cancelLoop()}
+        else if b-a<song.duration-0.01 && !choosingEnd {range(a,b)}
+        else {section()}
+    }
+    func toggle(){
+        if audioFailed && !loading {prepareAudio();return}
+        if playing {pause();save()} else {play()}
+    }
+    func pause(finishing:Bool=false) {
+        auditionID+=1
+        stopListening()
+        stopReplay()
+        if playing && mode != .show {results.stop(at:CACurrentMediaTime(),keys:pressed,finished:finishing)}
+        sequenced=false;phraseClock=PhraseClock();countIn=0;beatNumber=0
+        source?.pause();isolatedPlayer?.pause();playing=false;audio.silence(tail:finishing);sounding=[:];waiting=nil
+        pedalLevel=0;pedalTarget=nil;shiftPedal=false;mousePedal=false;midiPedal=0
+        pressed=[];heldKeys=[:];mistake=nil
+    }
+    func play(keepTail:Bool=false) {
+        guard (ready || visualDemo || visualPractice) && !loading && !report && !desk else {return}
+        if time<lower || time>=upper-0.001 {time=lower;resetPractice()}
+        if mode != .show && !targets.contains(where:{$0.start>=lower-0.002 && $0.start<upper}) {
+            flash("这一段没有要练的音符，请更换片段或音轨")
+            return
+        }
+        if results.total==0 {startTime=time}
+        if ready && !keepTail {audio.silence()}
+        sounding=[:]
+        if original,let source=playback {
+            source.currentTime=time
+            source.rate=Float(rate)
+            if !source.play() {original=false;flash("原曲无法播放，已切换至钢琴改编")}
+        }
+        if !original {auditionID+=1;isolatedPlayer?.pause()}
+        if ready {startListening()}
+        mark=time;beatClock=CACurrentMediaTime();lastDraw=0
+        cursor=stream.lowerBound(time-0.002)
+        cueCursor=cues.firstIndex(where:{$0.time>=time-0.005 && !$0.notes.allSatisfy{results.answered.contains($0.id)}}) ?? cues.count
+        missCursor=targets.lowerBound(time-0.002)
+        if (song.study != nil || segment != nil) && (mode == .tempo || mode == .memory) {
+            preparePulse()
+        }
+        let pianoTracks=version == .original ? Set(song.tracks.filter{$0.instrument == .piano}.map(\.id)):focus
+        let solo = !original && mode == .show && !micLive && stream.allSatisfy{focus.contains($0.track) && pianoTracks.contains($0.track)}
+        phraseClock=solo ? demonstrationClock:PhraseClock()
+        sequenced = ready && solo && audio.sequence(stream,plan:pedalPlan,start:time,rate:rate,automatic:pedalMode == .auto,within:lower..<upper,timing:phraseClock)
+        if !sequenced && !visualDemo {phraseClock=PhraseClock()}
+        if sequenced {beatClock=CACurrentMediaTime()}
+        playing=true
+        pedalCursor=firstPedalAction(time)
+        pedalLevel=0
+        updateDamper(time)
+        tick()
+    }
+    func seek(_ newTime:Double,leaveLoop:Bool=false) {
+        let was=playing
+        pause();save()
+        if leaveLoop {loop=false;choosingEnd=false;route=nil}
+        time=max(lower,min(upper,newTime));resetPractice()
+        if was {play()}
+    }
+    func step(_ dir:Int) {
+        pause();save()
+        original=false;listeningStem=false
+        let target = dir>0 ? cues.first(where:{$0.time>time+0.009 && $0.time<upper}):cues.last(where:{$0.time<time-0.009 && $0.time>=lower})
+        guard let cue=target else {time=dir>0 ? upper:lower;resetPractice();return}
+        time=cue.time;resetPractice()
+        guard ready else {return}
+        audio.advance(cue.notes,stop:[],focus:focus,backing:backing,pianoFocus:true)
+        let ids=cue.notes.map(\.id)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.52){ [weak self] in
+            guard let self,!self.playing,self.time==cue.time else {return}
+            self.audio.advance([],stop:ids,focus:self.focus,backing:self.backing)
+        }
+    }
+    func tick() {
+        let now=CACurrentMediaTime()
+        if listening != nil {advanceReview(now);return}
+        guard playing else {return}
+        if waiting != nil || pedalTarget != nil {
+            if now-beatClock>0.7 && !sounding.isEmpty {
+                audio.advance([],stop:Array(sounding.keys),focus:focus,backing:backing);sounding=[:]
+            }
+            return
+        }
+        var t=min(upper,phraseClock.score(phraseClock.play(mark)+(now-beatClock)*rate))
+        if original,let source=playback {
+            t=source.isPlaying ? min(upper,source.currentTime):upper
+            if now-lastDraw>=1.0/90 || t>=upper {time=t;lastDraw=now}
+            if t>=upper {
+                pause()
+                if let segment {begin(segment,mode:.wait,rate:rate)}
+                else if loop {time=a;play()}
+            }
+            return
+        }
+        if (song.study != nil || segment != nil) && (mode == .tempo || mode == .memory) {
+            advancePulse(t)
+            if t<lower {return}
+        }
+        if pedalMode == .manual && mode == .wait && pedalCursor<pedalPlan.events.count {
+            let event=pedalPlan.events[pedalCursor]
+            if event.time<=t && event.time<upper && (cueCursor>=cues.count || event.time<cues[cueCursor].time) {
+                t=event.time;pedalTarget=event;beatClock=now
+                if event.down == (pedalLevel>=64) {missPedal(event);pedalCursor+=1;pedalTarget=nil}
+            }
+        }
+        if mode == .wait && pedalTarget==nil && cueCursor<cues.count && cues[cueCursor].time<=t && cues[cueCursor].time<upper {
+            waiting=cues[cueCursor];t=waiting!.time
+            beatClock=now
+        }
+        if now-lastDraw>=1.0/90 || waiting != nil || pedalTarget != nil || t>=upper {time=t;lastDraw=now}
+        updateDamper(t)
+        if pedalMode == .manual && (mode == .tempo || mode == .memory) {
+            while pedalCursor<pedalPlan.events.count && pedalPlan.events[pedalCursor].time<upper &&
+                    (pedalPlan.events[pedalCursor].time<t-0.18*rate || t>=upper) {
+                missPedal(pedalPlan.events[pedalCursor]);pedalCursor+=1
+            }
+        }
+        let stopped=sounding.compactMap{$0.value<=t ? $0.key:nil}
+        for id in stopped {sounding.removeValue(forKey:id)}
+        var attacks=[Note]()
+        while cursor<stream.count && stream[cursor].start<=t && stream[cursor].start<upper {
+            let n=stream[cursor];cursor+=1
+            let isPiano=focus.contains(n.track) && (version != .original || song.tracks[n.track].instrument == .piano)
+            let lift=isPiano ? n.end:n.release
+            if lift>t {attacks.append(n);sounding[n.id]=lift}
+        }
+        if ready && !micLive && !sequenced {audio.advance(attacks,stop:stopped,focus:focus,backing:backing,pianoFocus:version != .original)}
+        if mode == .tempo || mode == .memory {
+            while missCursor<targets.count && targets[missCursor].start<upper && (targets[missCursor].start<t-0.18*rate || t>=upper) {
+                let n=targets[missCursor];missCursor+=1
+                results.omit(n)
+            }
+        }
+        if t>=upper {
+            pause(finishing:true);save()
+            if let segment,mode == .show {begin(segment,mode:.wait,rate:rate,keepTail:true)}
+            else if loop && segment==nil {time=a;resetPractice();play(keepTail:true)}
+            else if results.total>0 {
+                assess(finished:true)
+                finishStudy();report=true
+            }
+        }
+    }
+    func key(_ pitch:Int,_ vel:Int) {
+        key(pitch,vel,stamp:CACurrentMediaTime())
+    }
+    func key(_ pitch:Int,_ vel:Int,stamp:Double,acoustic:Bool=false) {
+        guard (0...127).contains(pitch), !original, !loading, !report, !curriculum, !desk else {return}
+        let t=mode == .wait ? time:mark+(stamp-beatClock)*rate
+        let measuring=playing && mode != .show && (countIn==0 || t>=countTarget-0.18*rate)
+        if measuring && (acoustic || micLive) {results.acoustic=true}
+        if measuring && (vel>0 || pressed.contains(pitch)) {results.record(pitch,vel,at:stamp)}
+        if ready && !acoustic && !micLive {audio.play(pitch,velocity:vel)}
+        if vel==0 {pressed.remove(pitch);results.release(pitch,at:stamp);return}
+        pressed.insert(pitch);mistake=nil
+        guard measuring else {return}
+        if mode == .wait {
+            guard let cue=waiting else {return}
+            if let n=cue.notes.first(where:{$0.pitch==pitch && !results.answered.contains($0.id)}) {
+                results.hit(n,at:time,stamp:stamp,rate:rate,free:true)
+                for n in cue.notes where n.pitch==pitch {results.answered.insert(n.id)}
+                let more=cue.notes.filter{!results.answered.contains($0.id)}
+                if more.isEmpty {
+                    waiting=nil;cueCursor+=1
+                    mark=time;beatClock=CACurrentMediaTime()
+                } else {waiting=Cue(time:cue.time,notes:more)}
+            } else {miss(pitch,at:t)}
+        } else {
+            let tolerance=0.18*rate
+            let i=targets.lowerBound(t-tolerance),j=targets.lowerBound(min(upper,t+tolerance))
+            guard j>=i else {return}
+            let n=targets[i..<j].filter{$0.pitch==pitch && $0.start>=lower && !results.answered.contains($0.id) && !results.omissions.contains($0.id)}
+                .min{abs($0.start-t)<abs($1.start-t)}
+            if let n {results.hit(n,at:t,stamp:stamp,rate:rate,free:false)} else {miss(pitch,at:t)}
+        }
+    }
+    private func miss(_ pitch:Int,at t:Double) {
+        mistake=pitch
+        var lo=0,hi=cues.count
+        while lo<hi {
+            let mid=(lo+hi)/2
+            if cues[mid].time<t {lo=mid+1} else {hi=mid}
+        }
+        let nearest=[lo-1,lo].filter{cues.indices.contains($0) && (lower..<upper).contains(cues[$0].time)}
+            .min{abs(cues[$0].time-t)<abs(cues[$1].time-t)}
+        let same=nearest.flatMap{cues[$0].notes.first(where:{$0.pitch==pitch})}
+        results.wrongKey(pitch,at:t,expected:same,rate:rate)
+    }
+}

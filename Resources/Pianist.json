@@ -1,0 +1,36 @@
+{
+  "repeat": {
+    "count": 212,
+    "overlap": -0.35833,
+    "delta": 4.0
+  },
+  "step": {
+    "count": 797,
+    "overlap": -0.15833,
+    "delta": 5.0
+  },
+  "leap": {
+    "count": 532,
+    "overlap": 0.08333,
+    "delta": 8.0
+  },
+  "backing": {
+    "count": 2363,
+    "overlap": 0.81667,
+    "delta": 10.0
+  },
+  "experiment1": {
+    "n": 31,
+    "ioiMS": 185.23,
+    "legatoMS": 14.01,
+    "neutral": 70.68,
+    "soft": 60.99,
+    "loud": 81.65
+  },
+  "experiment2": {
+    "n": 20,
+    "legatoRatio": 0.12,
+    "soft": 62.43,
+    "loud": 81.49
+  }
+}

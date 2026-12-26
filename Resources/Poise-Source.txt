@@ -1,0 +1,15 @@
+poise.json is a local, noncommercial CC BY-NC 4.0 adaptation.
+Ruocheng Wang, Pei Xu, Haochen Shi, Elizabeth Schumann and C. Karen Liu.
+FürElise: Capturing and Physically Synthesizing Hand Motions of Piano Performance.
+SIGGRAPH Asia 2024. https://for-elise.github.io/
+https://huggingface.co/datasets/rcwang/for_elise
+https://creativecommons.org/licenses/by-nc/4.0/
+
+Tests/Poise.py measures low, slow left hand configurations in the leading
+3D coordinates from exercises 023, 046, 086, 105. Six sets of medians:
+pitch of the proximal phalanx, interphalangeal flexion and horizontal
+heading in the palm frame. The deepest fingertip approximates support.
+Rows 6-55 are median changes within 10 time bins around each of five
+estimated contact types. 828 windows, each spanning about 450 ms.
+The right hand mirrors these statistics. No motion sequences, meshes,
+music, or performer identities are bundled. No endorsement implied.

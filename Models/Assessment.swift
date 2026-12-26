@@ -1,0 +1,202 @@
+import Foundation
+
+enum TrainingSkill:String,Codable,CaseIterable {
+    case pitch,timing,sync,legato,pedal
+}
+
+/// These limits are feedback goals for the built-in drills, in real milliseconds.
+/// The wider recognition window determines which note a player intended.
+struct Review {
+    static let timingGoal=90, syncGoal=70, connectionGoal=120
+    struct Point:Identifiable {
+        let id:Int, number:Int, cue:Cue
+        var signed=[Int:Int]()
+        var hits=Set<Int>()
+        var problems=[String]()
+        var priority=0
+        var issue:TrainingSkill?
+        var measures=[TrainingSkill:Int]()
+        private(set) var handTiming=[Bool:Int]()
+        private(set) var syncPair:(left:Int,right:Int)?
+        func offset(left:Bool,for skill:TrainingSkill)->Int? {
+            switch skill {
+            case .sync:return left ? syncPair?.left:syncPair?.right
+            case .timing:return handTiming[left]
+            default:return nil
+            }
+        }
+        mutating func attack(_ ms:Int,left:Bool) {
+            if let previous=handTiming[left],abs(previous)>=abs(ms) {return}
+            handTiming[left]=ms
+            observe(.timing,ms)
+        }
+        mutating func pair(_ left:Int,_ right:Int) {
+            if let old=measures[.sync],abs(old)>=abs(left-right) {return}
+            syncPair=(left,right)
+            measures[.sync]=left-right
+        }
+        var notes:String {cue.notes.map(\.label).joined(separator:" + ")}
+        var placement:String {
+            cue.notes.map {n in
+                let finger=n.finger>0 ? "\(n.finger) 指 ":""
+                return (n.left ? "左手 ":"右手 ")+finger+n.label
+            }.joined(separator:"    ")
+        }
+        var detail:String {
+            if !problems.isEmpty {return problems.joined(separator:" · ")}
+            if signed.isEmpty {return hits.count==cue.notes.count ? "音高正确":"这组音还没弹完"}
+            return cue.notes.map {n in
+                guard let ms=signed[n.id] else {return n.label+" 待弹"}
+                return n.label+" "+Review.describe(ms)
+            }.joined(separator:"    ")
+        }
+        mutating func observe(_ skill:TrainingSkill,_ ms:Int) {
+            if let old=measures[skill],abs(old)>=abs(ms) {return}
+            measures[skill]=ms
+        }
+        mutating func flag(_ skill:TrainingSkill,_ description:String,_ rank:Int) {
+            if rank>priority {
+                issue=skill
+                priority=rank
+                problems.insert(description,at:0)
+            }
+            else if !problems.contains(description) {problems.append(description)}
+        }
+    }
+    static func describe(_ ms:Int)->String {
+        ms==0 ? "正拍":(ms<0 ? "早 ":"晚 ")+"\(abs(ms)) ms"
+    }
+    var points=[Point]()
+    var maxSync:Int?
+    var maxGap:Int?
+    var longestTransfer=0
+    var finished=false
+    var steady=false
+    var focus:Point? {points.max{$0.priority<$1.priority}}
+    var firstTime:Double {points.first?.cue.time ?? 0}
+    var lastTime:Double {points.last?.cue.notes.map(\.end).max() ?? 0}
+
+    init() {}
+    init(_ take:Practice,cues:[Cue],section:Range<Double>,study:Study?,finished:Bool) {
+        self.finished=finished
+        let legato=study == .rightScale || study == .leftScale || study == .together || study == .leftFive || study == .rightFive
+        let ids=cues.indices.filter{section.contains(cues[$0].time)}
+        guard !ids.isEmpty else {return}
+        // Attach a wrong key to the chord that was nearest in score time.
+        func nearest(_ t:Double)->Int {
+            var l=0,r=ids.count
+            while l<r {
+                let m=(l+r)/2
+                if cues[ids[m]].time<t {l=m+1} else {r=m}
+            }
+            if l==ids.count || (l>0 && t-cues[ids[l-1]].time<cues[ids[l]].time-t) {return ids[l-1]}
+            return ids[l]
+        }
+        let wrong=Dictionary(grouping:take.miskeys){nearest($0.time)}
+        let foot=Dictionary(grouping:take.pedalErrors){nearest($0.time)}
+        var prior=[Bool:(index:Int,note:Note,touch:Touch)]()
+        for i in ids {
+            let cue=cues[i]
+            var pt=Point(id:i,number:i-ids[0]+1,cue:cue)
+            for n in cue.notes {
+                if take.omissions.contains(n.id) {pt.flag(.pitch,"漏了"+(n.left ? "左手 ":"右手 ")+n.label,800)}
+                guard let t=take.touches[n.id] else {continue}
+                pt.hits.insert(n.id)
+                guard let delta=t.delta else {continue}
+                let ms=Int((delta*1000).rounded())
+                pt.signed[n.id]=ms
+                pt.attack(ms,left:n.left)
+                if abs(ms)>Self.timingGoal {pt.flag(.timing,n.label+" "+Self.describe(ms),100+abs(ms))}
+                if legato && !take.interrupted {
+                    if let old=prior[n.left],old.index==i-1,let release=old.touch.release {
+                        let gap=Int(((t.onset-release)*1000).rounded())
+                        pt.observe(.legato,gap)
+                        maxGap=max(maxGap ?? 0,abs(gap))
+                        let planned=old.note.earlyLift>0 ? Int(((n.start-old.note.end)*1000/old.touch.rate).rounded()):0
+                        let limit=max(Self.connectionGoal,planned)
+                        longestTransfer=max(longestTransfer,planned)
+                        if gap > limit || gap < -Self.connectionGoal {
+                            let pair=old.note.label+" → "+n.label
+                            let followsAttack=abs(ms)>Self.timingGoal && (-Self.connectionGoal...limit).contains(gap-ms)
+                            let rank=followsAttack ? 90:300+min(160,abs(gap)/2)
+                            let reference=gap>0 && planned>Self.connectionGoal ? "，同速示范 \(planned) ms":""
+                            pt.flag(.legato,pair+(gap>0 ? " 中间断了 ":" 重叠了 ")+"\(abs(gap)) ms"+reference,rank)
+                        }
+                    }
+                    if finished && t.release==nil {pt.flag(.legato,n.label+" 一直没松开",320)}
+                    prior[n.left]=(i,n,t)
+                }
+            }
+            if wrong[i]==nil && pt.signed.count==cue.notes.count && cue.notes.count>1 {
+                let left=cue.notes.filter(\.left).compactMap{pt.signed[$0.id]}
+                let right=cue.notes.filter{!$0.left}.compactMap{pt.signed[$0.id]}
+                for l in left {
+                    for r in right {pt.pair(l,r)}
+                }
+            }
+            if let sync=pt.measures[.sync] {
+                let difference=abs(sync)
+                maxSync=max(maxSync ?? 0,difference)
+                if difference>Self.syncGoal {
+                    pt.flag(.sync,(sync>0 ? "左手比右手晚 ":"右手比左手晚 ")+"\(difference) ms",500+min(150,difference))
+                }
+            }
+            if let bad=wrong[i] {
+                let played=bad.filter{$0.message==nil && !cue.pitches.contains($0.pitch)}.prefix(3).map{Keys.name($0.pitch)}.joined(separator:"、")
+                if !played.isEmpty {
+                    let uncertain=cue.notes.contains{$0.reading?.check==true}
+                    pt.flag(.pitch,uncertain ? "弹了 "+played+"，练习谱为 "+pt.notes+"，请核听":"弹成了 "+played+"，目标是 "+pt.notes,900+bad.count)
+                }
+                for event in bad {
+                    if let ms=event.offsetMS,let note=cue.notes.first(where:{$0.pitch==event.pitch}) {
+                        pt.attack(ms,left:note.left)
+                    }
+                }
+                let candidates=bad.filter{$0.message != nil || cue.pitches.contains($0.pitch)}
+                if let event=candidates.max(by:{abs($0.offsetMS ?? 0)<abs($1.offsetMS ?? 0)}) {
+                    pt.flag(event.offsetMS == nil ? .pitch:.timing,event.message ?? (Keys.name(event.pitch)+" 额外按了一次"),860)
+                }
+            }
+            if let bad=foot[i] {pt.flag(.pedal,bad[0].detail,700+bad.count)}
+            if !pt.hits.isEmpty || pt.priority>0 {points.append(pt)}
+        }
+        steady=finished && !take.interrupted && take.total>0 && take.wrong==0 && take.missed==0 &&
+            take.pedalErrors.isEmpty && points.count==ids.count &&
+            points.allSatisfy{$0.priority==0 && $0.signed.count==$0.cue.notes.count}
+    }
+}
+
+enum Listen:String {case player="我的演奏",example="示范",piano="分离钢琴",focus="听这一段"}
+
+struct ReviewTrack {
+    let events:[PerformanceEvent]
+    let duration:Double
+    init(scheduled:Double) {
+        events=[]
+        duration=scheduled+0.85
+    }
+    init(_ source:[PerformanceEvent]) {
+        let ordered=source.sorted{$0.time<$1.time}
+        let offset=ordered.first?.time ?? 0
+        events=ordered.map{PerformanceEvent(time:$0.time-offset,pitch:$0.pitch,value:$0.value)}
+        duration=(events.last?.time ?? 0)+0.85
+    }
+    init(_ review:Review,pedal:PedalPlan?,rate:Double) {
+        var events=[PerformanceEvent]()
+        for point in review.points {
+            for n in point.cue.notes {
+                events.append(PerformanceEvent(time:n.start/rate,pitch:n.pitch,value:n.velocity))
+                events.append(PerformanceEvent(time:n.end/rate,pitch:n.pitch,value:0))
+            }
+        }
+        if let pedal {
+            let start=review.firstTime,end=pedal.events.last(where:{$0.time>=review.lastTime && $0.time<review.lastTime+1.8 && !$0.down})?.time ?? (review.lastTime+0.36)
+            if pedal.down(start) {events.append(PerformanceEvent(time:start/rate,pitch:nil,value:127))}
+            for e in pedal.events where e.time>start && e.time<=end {
+                events.append(PerformanceEvent(time:e.time/rate,pitch:nil,value:e.down ? 127:0))
+            }
+            if pedal.down(end) {events.append(PerformanceEvent(time:end/rate,pitch:nil,value:0))}
+        }
+        self.init(events)
+    }
+}

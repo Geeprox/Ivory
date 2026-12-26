@@ -1,0 +1,155 @@
+import Foundation
+import QuartzCore
+
+struct PracticeMeter {
+    let pulses:Int
+    let quarters:Double
+    init(_ text:String) {
+        let fields=text.split(separator:"/")
+        if fields.count==2,let n=Int(fields[0]),let d=Int(fields[1]),(1...128).contains(n),(1...128).contains(d) {
+            let group=d==8 && n>=6 && n%3==0 ? 3:1
+            pulses=n/group;quarters=Double(4*group)/Double(d)
+        } else {pulses=4;quarters=1}
+    }
+    func first(_ score:Score,at time:Double)->Int {
+        Int(ceil(score.beat(at:time)/quarters-1e-7))
+    }
+    func time(_ score:Score,_ index:Int)->Double {
+        score.time(beat:Double(index)*quarters)
+    }
+}
+
+extension Lesson {
+    func preparePulse() {
+        meter=PracticeMeter(song.meter)
+        let lead=time<=lower+0.001
+        countTarget=lead ? cues.first(where:{$0.time>=time-0.005 && $0.time<upper})?.time ?? time:time
+        countIn=lead ? 2:0
+        beatNumber=meter.first(song,at:countTarget)-countIn
+        nextClick=meter.time(song,beatNumber)
+        if lead {mark=nextClick}
+    }
+    func advancePulse(_ t:Double) {
+        if countIn>0 && t>=countTarget {countIn=0}
+        guard t>=nextClick,nextClick<upper else {return}
+        let pulse=max(beatNumber,Int(floor(song.beat(at:t)/meter.quarters+1e-7)))
+        if countIn>0 {countIn=max(0,meter.first(song,at:countTarget)-pulse)}
+        let at=meter.time(song,pulse)
+        if clicks && !micLive && at<upper && t-at<0.09*rate {audio.click(accent:pulse%meter.pulses==0)}
+        beatNumber=pulse+1
+        nextClick=meter.time(song,beatNumber)
+    }
+    func firstPedalAction(_ time:Double)->Int {
+        let first=segment.flatMap{cues.indices.contains($0.span.lowerBound) ? cues[$0.span.lowerBound].time:nil}
+        var i=pedalPlan.nextIndex(max(time,first ?? time).nextDown)
+        while i<pedalPlan.events.count && !pedalPlan.events[i].down {i+=1}
+        return i
+    }
+    var pedalDue:PedalEvent? {
+        guard pedalMode != .off && !original && !memory else {return nil}
+        if let pedalTarget {return pedalTarget}
+        let manual=pedalMode == .manual && mode != .show
+        let i=manual ? (playing ? pedalCursor:firstPedalAction(time)):pedalPlan.nextIndex(time)
+        guard i<pedalPlan.events.count,pedalPlan.events[i].time<upper else {return nil}
+        return pedalPlan.events[i]
+    }
+    func changePedal(_ mode:PedalMode) {
+        guard mode != pedalMode else {return}
+        if pedalTarget != nil {mark=time;beatClock=CACurrentMediaTime()}
+        pedalTarget=nil
+        pedalMode=mode;pedalCursor=firstPedalAction(time)
+        if sequenced {
+            audio.automatic(mode == .auto)
+            audio.pedal(mode == .auto && pedalPlan.down(time) ? 127:0)
+        }
+        shiftPedal=false;mousePedal=false;midiPedal=0
+        updateDamper(time)
+    }
+    func updateDamper(_ t:Double,stamp:Double=CACurrentMediaTime()) {
+        let level:Int
+        if original || pedalMode == .off {level=0}
+        else if pedalMode == .auto {level=playing && pedalPlan.down(t) ? 127:0}
+        else {level=shiftPedal || mousePedal ? 127:midiPedal}
+        if level != pedalLevel {
+            pedalLevel=level
+            if ready && (!sequenced || pedalMode != .auto) {audio.pedal(level)}
+            if playing && mode != .show {results.record(nil,level,at:stamp)}
+        }
+    }
+    func missPedal(_ event:PedalEvent) {
+        pedalMisses+=1
+        results.pedalErrors.append((event.time,event.down ? "错过了踩踏板":"错过了抬踏板"))
+    }
+    func pedalInput(midi:Int?=nil,shift:Bool?=nil,mouse:Bool?=nil,stamp:Double=CACurrentMediaTime()) {
+        if original || report || curriculum || desk {return}
+        if pedalMode == .auto && ((midi ?? 0)>0 || shift==true || mouse==true) {changePedal(.manual)}
+        if let midi {midiPedal=midi}
+        if let shift {shiftPedal=shift}
+        if let mouse {mousePedal=mouse}
+        let old=pedalLevel>=64
+        let t=mode == .wait ? time:mark+(stamp-beatClock)*rate
+        updateDamper(t,stamp:stamp)
+        let down=pedalLevel>=64
+        guard playing,pedalMode == .manual,old != down,mode != .show else {return}
+        let evaluation=memory && pedalCursor<pedalPlan.events.count && pedalPlan.events[pedalCursor].time<upper ? pedalPlan.events[pedalCursor]:pedalDue
+        if let due=evaluation,down==due.down,waiting==nil,
+           pedalTarget != nil || abs(due.time-t)<(mode == .wait ? 0.09:0.18)*rate {
+            pedalCursor+=1
+            let note=targets.last(where:{$0.start<=due.time})
+            let teaching=song.study?.usesPedal==true || route?.current == .pedal
+            let needsContact=down || ((song.study == .change || route?.current == .pedal) && (note?.end ?? 0)>due.time)
+            let active=targets.filter{$0.start<=due.time && $0.end>due.time}
+            let held=active.contains{pressed.contains($0.pitch) && results.answered.contains($0.id)}
+            if teaching && !micLive && needsContact && !held,let note {
+                pedalMisses+=1
+                results.pedalErrors.append((note.start,"先弹 "+note.label+"，按住琴键再"+(down ? "踩下":"抬起")+"踏板"))
+            } else {pedalHits+=1}
+            if pedalTarget != nil {mark=time;beatClock=CACurrentMediaTime();pedalTarget=nil}
+        } else {
+            pedalMisses+=1
+            results.pedalErrors.append((t,down ? "踩踏板的时机不对":"抬踏板的时机不对"))
+        }
+    }
+    var studied:Bool {
+        guard let study=song.study,mode != .show,!loop,part == .both,results.wrong==0,results.missed==0,
+              results.hits==song.notes.count else {return false}
+        return !study.usesPedal || (pedalMode == .manual && pedalMisses==0 && pedalHits==pedalPlan.events.count)
+    }
+    func finishStudy() {
+        if let study=song.study,studied {
+            completed.insert(study.id)
+            store?.set(completed.sorted(),forKey:"completedStudies")
+            let key=String(study.id)
+            if review.steady && mode == .tempo && rate>(steady[key] ?? 0) {
+                steady[key]=rate
+                store?.set(steady,forKey:"steadyStudies")
+            }
+        }
+    }
+    func studyRun(_ mode:Mode) {
+        guard let study=song.study else {return}
+        route=nil;notice=nil;pause();save();report=false
+        part = .both;loop=false;time=0;original=false
+        self.mode=mode
+        pedalMode=study.usesPedal ? (mode == .show ? .auto:.manual):.off
+        rebuild();play()
+    }
+}
+
+extension Lesson {
+    /// Suggest one position for a run when possible. The learner still
+    /// changes octave explicitly, so physical keys never move under a finger.
+    func keyboardHint(_ cue:Cue)->String? {
+        guard let first=cue.notes.first else {return nil}
+        let pitches=cues.lazy.drop{$0.time<cue.time}.prefix(while:{$0.time<self.upper}).prefix(5).flatMap(\.notes).map(\.pitch)
+        func fits(_ pitch:Int,_ octave:Int)->Bool {Self.keyNames.indices.contains(pitch-12*(octave+1))}
+        let valid=(0...7).filter{fits(first.pitch,$0)}
+        let desired=valid.filter{o in pitches.allSatisfy{fits($0,o)}}.min{abs($0-oct)<abs($1-oct)}
+        guard let octave=desired ?? valid.min(by:{abs($0-oct)<abs($1-oct)}) else {return nil}
+        let name=Self.keyNames[first.pitch-12*(octave+1)].uppercased()
+        let steps=abs(octave-oct)
+        if steps==0 {return name}
+        let key=octave>oct ? "X":"Z"
+        return key+(steps>1 ? " × \(steps)":"")+" → "+name
+    }
+}

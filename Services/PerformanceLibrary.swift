@@ -1,0 +1,549 @@
+import Foundation
+
+/// Only scan subfolders when the user explicitly links their own library.
+/// Don't force iCloud to hydrate a collection just to list titles.
+enum LinkedScores {
+    // Upgrade the former single folder only on an explicit edit. An empty
+    // saved list is intentional and must not resurrect a removed link.
+    static func locations(_ saved:Data,legacy:String)->[URL] {
+        let paths=(try? JSONDecoder().decode([String].self,from:saved)) ?? (legacy.isEmpty ? []:[legacy])
+        return paths.filter{$0.hasPrefix("/")}.map{URL(fileURLWithPath:$0)}
+    }
+    static func encode(_ urls:[URL])throws->Data {
+        var seen=Set<String>()
+        let paths=urls.filter(\.isFileURL).map{$0.standardizedFileURL.path}.filter{seen.insert($0).inserted}
+        return try JSONEncoder().encode(paths)
+    }
+
+    static func remote(_ url:URL)->Bool {
+        guard let info=try? URL(fileURLWithPath:url.path).resourceValues(forKeys:[
+            .isUbiquitousItemKey,.ubiquitousItemDownloadingStatusKey]) else {return false}
+        return info.isUbiquitousItem==true && info.ubiquitousItemDownloadingStatus == .notDownloaded
+    }
+
+    static func prepare(_ file:URL)async throws {
+        guard remote(file) else {return}
+        try Task.checkCancellation()
+        try FileManager.default.startDownloadingUbiquitousItem(at:file)
+        for _ in 0..<120 {
+            try Task.checkCancellation()
+            if !remote(file),FileManager.default.isReadableFile(atPath:file.path) {return}
+            try await Task.sleep(nanoseconds:250_000_000)
+        }
+        throw ImportError.bad("乐谱尚未从 iCloud 同步完成，请稍后重试。")
+    }
+
+    static func numberedMIDI(_ url:URL)->String? {
+        guard ["mid","midi"].contains(url.pathExtension.lowercased()) else {return nil}
+        let code=url.deletingPathExtension().lastPathComponent
+        return code.count==3 && PopScore.all.contains(where:{$0.id==code}) ? code:nil
+    }
+
+    // Look up only the conventional package names. Never enumerate the
+    // contents of Downloads or add it as a general music library.
+    static func packages(in directory:URL)->[URL] {
+        let names=["POP909","POP909-Dataset","POP909-Dataset-main","POP909-Dataset-master"]
+        return names.flatMap{[$0+".zip",$0]}.compactMap { name -> URL? in
+            let url=directory.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath:url.path),
+                  let flags=try? url.resourceValues(forKeys:[.isSymbolicLinkKey,.isDirectoryKey,.isRegularFileKey]),
+                  flags.isSymbolicLink != true else {return nil}
+            if name.hasSuffix(".zip") {return flags.isRegularFile==true && !remote(url) ? url:nil}
+            return flags.isDirectory==true ? url:nil
+        }
+    }
+
+    static func nested(in root:URL)->[URL] {
+        guard let files=FileManager.default.enumerator(at:root,includingPropertiesForKeys:[
+            .isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey],
+            options:[.skipsHiddenFiles,.skipsPackageDescendants]) else {return []}
+        var scores=[URL]()
+        let formats=Set(MusicXML.formats+["mid","midi"])
+        for case let file as URL in files {
+            if Task.isCancelled || scores.count>=5000 {break}
+            guard let info=try? file.resourceValues(forKeys:[.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey]),
+                  info.isSymbolicLink != true else {files.skipDescendants();continue}
+            if info.isDirectory==true {
+                let name=file.lastPathComponent.lowercased()
+                if files.level>=6 || name=="pop909" || (files.level==1 && name.count==3 && Int(name) != nil) {
+                    files.skipDescendants()
+                }
+                continue
+            }
+            guard files.level>1,info.isRegularFile==true,formats.contains(file.pathExtension.lowercased()) else {continue}
+            scores.append(file)
+        }
+        return scores.sorted{$0.path<$1.path}
+    }
+}
+
+/// The finder can only return something the player can decode. In particular
+/// a PopScore (metadata) is never an item without a corresponding local MIDI.
+struct PerformanceItem:Identifiable {
+    enum Source {
+        case file(URL),garage(URL),pop(URL,PopScore),member(ScoreContainer.Zip,String,PopScore)
+        case classical(HostedScore,ScoreShelf),study(Study),recording(SongRecording)
+    }
+    let id:String,title:String,subtitle:String
+    let source:Source
+    var needsAnalysis=false
+    var terms=""
+    var estimated=false
+    var reduceTracks=false
+    var downloaded:URL?
+    var quality:EditionQuality?
+    var needsDownload:Bool {
+        if case .classical=source {return downloaded==nil}
+        return false
+    }
+    var groupKey:String {PopScore.key(title)}
+    var isPop:Bool {
+        switch source {case .pop,.member:return true;default:return false}
+    }
+    var practiceEntry:Bool {isPop || quality?.referenceID != nil}
+    private enum Preference:Int {
+        case complete,prepared,matching,tracks,score,unconfirmed,excerpt,estimate,transcribe
+    }
+    private var preference:Preference {
+        if estimated {return needsAnalysis ? .transcribe:.estimate}
+        if isPop {return reduceTracks ? .prepared:.tracks}
+        if let q=quality,q.compared {
+            if q.complete {return .complete}
+            if q.referenceID != nil && q.unplayable<=0.01 {return .matching}
+            if q.coverage<0.8 || q.unplayable>0.01 {return .excerpt}
+            if q.referenceID==nil {return .unconfirmed}
+        }
+        return .score
+    }
+    func preferred(to other:PerformanceItem,fullSpan:Double=0)->Bool {
+        if preference != other.preference {return preference.rawValue<other.preference.rawValue}
+        if preference == .score {
+            // With no reference, detect obvious excerpts relative to the
+            // whole group. A pairwise duration ratio is not transitive.
+            func local(_ item:PerformanceItem)->(Int,Int,Int,Int) {
+                guard let q=item.quality else {return (0,0,0,0)}
+                let short=fullSpan>=6 && q.playingSpan<fullSpan*0.55
+                return (short ? -1:0,q.unplayable>0.01 ? -1:0,q.bothHands ? 1:0,q.pedal ? 1:0)
+            }
+            if local(self) != local(other) {return local(self)>local(other)}
+        } else if let a=quality,let b=other.quality {
+            // Differences below one percentage point do not outweigh
+            // editorial corrections, e.g. a repeated attack in a pickup.
+            func evidence(_ q:EditionQuality)->(Int,Int,Int,Int,Int,Int) {
+                (Int(q.melody*100),-Int(q.timingError*100),-Int(q.unplayable*100),
+                 Int(q.accompaniment*100),Int(q.coverage*100),q.pedal ? 1:0)
+            }
+            if evidence(a) != evidence(b) {return evidence(a)>evidence(b)}
+        }
+        func fallback(_ item:PerformanceItem)->(Int,Int,Int,String) {
+            var edition=0
+            if case .classical(let score,_)=item.source {
+                // Preserve full repeats and prefer a pinned edition when offline status ties.
+                edition=score.id.hasSuffix("_no_repeat") ? 2:score.checksum==nil ? 1:0
+            }
+            return (item.needsDownload ? 1:0,edition,item.rank,item.id)
+        }
+        return fallback(self)<fallback(other)
+    }
+    // Read the local reference once, only if another version needs
+    // comparison. Leave online-only files alone until explicitly selected.
+    func reference()->EditionQuality.Reference? {
+        let data:Data?,item:PopScore
+        switch source {
+        case .pop(let url,let entry):
+            guard !LinkedScores.remote(url),let size=try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize,
+                  size<=2_000_000 else {return nil}
+            data=try? Data(contentsOf:url);item=entry
+        case .member(let archive,let path,let entry):
+            data=try? archive.member(path,2_000_000);item=entry
+        default:return nil
+        }
+        guard let data,let raw=try? MIDIReader.decode(data,title:item.title) else {return nil}
+        return EditionQuality.Reference(raw,id:item.id)
+    }
+    var rank:Int {
+        switch source {
+        case .file(let url):
+            let stem=url.deletingPathExtension().lastPathComponent
+            return ["-校订版","-和声版","-演奏版","-曲谱版","-钢琴改编","-旋律版"].firstIndex(where:{stem.hasSuffix($0)}) ?? 6
+        case .garage:return 7
+        case .pop,.member:return 8
+        case .classical:return 9
+        case .study:return 10
+        case .recording:return needsAnalysis ? 12:11
+        }
+    }
+    var icon:String {
+        switch source {
+        case .classical:return "music.quarternote.3"
+        case .study:return "book"
+        case .pop,.member:return "pianokeys"
+        case .garage:return "waveform"
+        case .file:return "music.note.list"
+        case .recording:return needsAnalysis ? "waveform":"pianokeys"
+        }
+    }
+    func read(progress:@escaping @Sendable (Double)->Void={_ in})async throws->Score {
+        try Task.checkCancellation()
+        let score:Score
+        switch source {
+        case .file(let file),.pop(let file,_):
+            try await LinkedScores.prepare(file)
+        default:break
+        }
+        switch source {
+        case .recording(let song):
+            let job=Progress(totalUnitCount:100)
+            score=try await withTaskCancellationHandler(operation:{
+                try Task.checkCancellation()
+                return try song.arrange(job:job){portion in
+                    guard !job.isCancelled,!Task.isCancelled else {return false}
+                    progress(portion)
+                    return true
+                }
+            },onCancel:{job.cancel()})
+        case .classical(let item,let shelf):score=try await item.fetch(in:shelf)
+        case .study(let lesson):score=lesson.score
+        case .file(let url):
+            score=MusicXML.formats.contains(url.pathExtension.lowercased()) ? try MusicXML.read(url):try MIDIReader.read(url)
+        case .garage(let url):score=try MIDIReader.nightPiano(url)
+        case .pop(let url,let item):
+            guard let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize,size<=8*1024*1024 else {
+                throw ImportError.bad("分轨谱超过 8 MB。")
+            }
+            let data=try Data(contentsOf:url)
+            var raw=Self.named(try MIDIReader.decode(data,title:item.title),item)
+            raw.url=url
+            score=reduceTracks ? try await ScoreHands.arrange(data,raw:raw):raw
+        case .member(let archive,let path,let item):
+            let data=try archive.member(path,8*1024*1024)
+            let raw=Self.named(try MIDIReader.decode(data,title:item.title),item)
+            score=reduceTracks ? try await ScoreHands.arrange(data,raw:raw):raw
+        }
+        try Task.checkCancellation()
+        guard score.notes.contains(where:{score.initialTracks.contains($0.track) && (21...108).contains($0.pitch)}) else {
+            throw ImportError.bad("这份谱没有可以演奏的钢琴音符。")
+        }
+        return score
+    }
+    private static func named(_ input:Score,_ item:PopScore)->Score {
+        var score=input
+        score.title=item.title+" · POP909 "+item.id
+        let tracks=score.tracks.filter{["PIANO","MELODY","BRIDGE"].contains($0.sourceName.uppercased())}
+        if tracks.contains(where:{$0.sourceName.uppercased()=="PIANO"}) {
+            score.initialTracks=Set(tracks.map(\.id))
+        }
+        return score
+    }
+}
+
+struct PerformanceLibrary {
+    enum Scope:String,CaseIterable {
+        case all="全部",songs="歌曲",personal="现成谱",pop="POP909",classic="在线谱",study="入门"
+        var needsRecordings:Bool {self == .all || self == .songs}
+        func resolved(for query:String)->Self {
+            (self == .all || self == .personal) && PopScore.isCatalogRequest(query) ? .pop:self
+        }
+    }
+    struct Group:Identifiable {
+        let id:String
+        var first:PerformanceItem
+        var others=[PerformanceItem]()
+    }
+    struct Results {
+        var groups=[Group]()
+        var catalogOnly=[PopScore]()
+        var missing:PopScore?
+        var otherScore:PerformanceItem?
+        // A matching title in the catalog need not have a file. Return must
+        // never open a different song just because it shares a few characters.
+        var returnItem:PerformanceItem? {missing==nil ? groups.first?.first:nil}
+    }
+    private(set) var local=[PerformanceItem]()
+    private(set) var pop=[PerformanceItem]()
+    private(set) var recordings=[PerformanceItem]()
+    private let shelf:ScoreShelf
+    private let discovered:[HostedScore]
+    private(set) var downloads:[String:URL]
+    var onlineCount:Int {HostedScore.catalog.count+discovered.count}
+    var songCount:Int {Set(recordings.map(\.groupKey)).count}
+    private let supportsReduction:Bool
+    private(set) var collectionIssue:String?
+    private var unmatched=[URL]()
+    private var titles=[String:PopScore]()
+
+    // The project can also be run from /Applications. The user's music
+    // library stays outside the bundle and is never copied into the app.
+    static func onlineIndex()async->Self {Self()}
+    static func current(source:URL?,recent:[String],linked:[URL])async->Self {
+        let base=Bundle.main.bundleURL.deletingLastPathComponent()
+        let home=FileManager.default.homeDirectoryForCurrentUser
+        let roots=[base.appendingPathComponent("SheetMusic"),
+                   home.appendingPathComponent("Music/Ivory"),
+                   home.appendingPathComponent("Music/SheetMusic"),
+                   home.appendingPathComponent("Library/Application Support/Ivory/SheetMusic")]
+        let music=home.appendingPathComponent("Music")
+        let downloaded=LinkedScores.packages(in:home.appendingPathComponent("Downloads"))
+        let sources=downloaded+roots+LinkedScores.packages(in:music)
+        let archives=Self.archives(in:music)
+        let found=HostedScore.nearby(source,recent:recent,lessons:base.appendingPathComponent("Lessons"))
+        let night=MIDIReader.nightURL
+        return Self(files:found,roots:sources+archives,linked:linked,
+                    garage:FileManager.default.isReadableFile(atPath:night.path) ? night:nil)
+    }
+    // AudioFileOpenURL may stall on an unavailable audio service. Never put
+    // recording metadata on the path to the sheet music catalog or playback.
+    func includingRecordings(linked:[URL],household:Bool)async->Self {
+        let music=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music")
+        let folders=["网易云音乐","QQ音乐","Ivory","SheetMusic"].map{music.appendingPathComponent($0)}
+        let recordings=SongRecording.collect(folders:folders,linked:linked,includeHousehold:household)
+        var updated=self
+        if !Task.isCancelled {updated.indexRecordings(recordings,canAnalyze:SongRecording.canAnalyze)}
+        return updated
+    }
+    private static func archives(in folder:URL)->[URL] {
+        ((try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil,options:.skipsHiddenFiles)) ?? [])
+            .filter{$0.pathExtension.lowercased()=="zip" && $0.lastPathComponent.lowercased().hasPrefix("pop909")}
+            .sorted{$0.path<$1.path}
+    }
+    private static func archive(_ url:URL)throws->ScoreContainer.Zip {
+        let attrs=try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey,.isSymbolicLinkKey])
+        guard attrs.isRegularFile==true,attrs.isSymbolicLink != true,let size=attrs.fileSize,size<=256*1024*1024 else {
+            throw ImportError.bad("曲库压缩包不可读或超过 256 MB。")
+        }
+        return try ScoreContainer.directory(Data(contentsOf:url,options:.mappedIfSafe),maxEntries:32000)
+    }
+    private static func playableFile(_ file:URL)->Bool {
+        let ext=file.pathExtension.lowercased()
+        if LinkedScores.remote(file) {return true}
+        guard let attrs=try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+              attrs.isRegularFile==true,attrs.isSymbolicLink != true,let size=attrs.fileSize,size>14,
+              FileManager.default.isReadableFile(atPath:file.path) else {return false}
+        if MusicXML.formats.contains(ext) {return size<=ScoreContainer.limit}
+        guard ["mid","midi"].contains(ext),size<64*1024*1024,
+              let handle=try? FileHandle(forReadingFrom:file) else {return false}
+        defer {try? handle.close()}
+        return (try? handle.read(upToCount:4))==Data("MThd".utf8)
+    }
+    init(files:[URL]=[],roots:[URL]=[],linked:[URL]=[],garage:URL?=nil,recordings:[SongRecording]=[],canAnalyze:Bool=true,
+         shelf:ScoreShelf = .shared,supportsReduction:Bool=ScoreHands.available) {
+        self.shelf=shelf
+        self.supportsReduction=supportsReduction
+        discovered=shelf.discovered()
+        downloads=shelf.available(in:HostedScore.catalog+discovered)
+        let catalog=Dictionary(uniqueKeysWithValues:PopScore.all.map{($0.id,$0)})
+        for item in PopScore.all where titles[item.title]==nil {titles[item.title]=item}
+        var byID=[String:PerformanceItem](),seen=Set<URL>(),named=files
+        func addArchive(_ url:URL) -> Bool {
+            guard let zip=try? Self.archive(url) else {return false}
+            var added=false
+            for path in zip.names.sorted() {
+                let parts=path.split(separator:"/")
+                guard !path.hasPrefix("/"),!path.contains("\\"),!parts.contains(".."),
+                      let leaf=parts.last?.lowercased(),leaf.hasSuffix(".mid") || leaf.hasSuffix(".midi"),
+                      let code=leaf.split(separator:".").first.map(String.init),let item=catalog[code],
+                      leaf==code+".mid" || leaf==code+".midi",
+                      parts.count==1 || parts.dropLast().last==Substring(code) || parts.dropLast().last?.lowercased()=="pop909" else {continue}
+                byID[code]=Self.popItem(item,.member(zip,path,item));added=true
+            }
+            return added
+        }
+        let chosen=Set(linked.map{$0.standardizedFileURL.path})
+        var scanned=Set<String>()
+        for root in roots+linked {
+            if Task.isCancelled {return}
+            let path=root.standardizedFileURL.path
+            guard scanned.insert(path).inserted else {continue}
+            var collected=false
+            if root.pathExtension.lowercased()=="zip" {collected=addArchive(root)}
+            else if let code=LinkedScores.numberedMIDI(root),let item=catalog[code] {
+                if Self.playableFile(root) {
+                    seen.insert(root.standardizedFileURL)
+                    byID[code]=Self.popItem(item,.pop(root,item));collected=true
+                }
+            }
+            else {
+                let packages=LinkedScores.packages(in:root)
+                for archive in Self.archives(in:root) where scanned.insert(archive.standardizedFileURL.path).inserted {
+                    if addArchive(archive) {collected=true}
+                }
+                var map=PopScore.files(in:root)
+                for folder in packages where folder.pathExtension.isEmpty && folder.lastPathComponent.lowercased() != "pop909" {
+                    map.merge(PopScore.files(in:folder)){_,new in new}
+                }
+                for (code,url) in map {
+                    guard let item=catalog[code],Self.playableFile(url) else {continue}
+                    seen.insert(url.standardizedFileURL)
+                    byID[code]=Self.popItem(item,.pop(url,item));collected=true
+                }
+                var other=HostedScore.nearby(nil,recent:[],lessons:root).filter{!map.values.contains($0)}
+                if chosen.contains(path) {other+=LinkedScores.nested(in:root)}
+                named+=other
+                collected=collected || !other.isEmpty
+            }
+            if chosen.contains(path) && !collected {unmatched.append(root)}
+        }
+        pop=byID.keys.sorted().compactMap{byID[$0]}
+        var references=[String:EditionQuality.Reference](),inspected=Set<String>()
+        for file in named where seen.insert(file.standardizedFileURL).inserted && Self.playableFile(file) {
+            let stem=file.deletingPathExtension().lastPathComponent
+            let title=HostedScore.query(stem)
+            let variant=stem.hasPrefix(title) ? String(stem.dropFirst(title.count)).trimmingCharacters(in:CharacterSet(charactersIn:" -·")):""
+            let artist=titles[title]?.artist ?? (stem.contains(" - ") ? stem.components(separatedBy:" - ")[0]:"")
+            let xml=MusicXML.formats.contains(file.pathExtension.lowercased())
+            let remote=LinkedScores.remote(file)
+            let parsed=remote ? nil:(xml ? try? MusicXML.read(file):try? MIDIReader.read(file))
+            if parsed==nil && !remote {continue}
+            let inferred=parsed?.isCover==true && parsed?.referenceName==nil
+            let kind=xml ? "MusicXML":inferred ? "音频估谱":parsed?.referenceName ?? "MIDI"
+            var quality:EditionQuality?
+            if let parsed,!inferred {
+                let code=titles[title]?.id
+                if let code,let source=byID[code],inspected.insert(code).inserted {
+                    references[code]=source.reference()
+                }
+                quality=EditionQuality(parsed,against:code.flatMap{references[$0]})
+            }
+            let origin=quality?.referenceID.map{"POP909 "+$0} ?? (remote ? "iCloud · "+kind:kind)
+            let detail=[artist,variant.isEmpty ? file.deletingLastPathComponent().lastPathComponent:variant,origin].filter{!$0.isEmpty}.joined(separator:" · ")
+            local.append(PerformanceItem(id:file.standardizedFileURL.path,title:title,subtitle:detail,source:.file(file),
+                                         terms:PopScore.songTerms(title,artist),estimated:inferred,quality:quality))
+        }
+        if let garage,Self.playableFile(garage) {
+            local.append(PerformanceItem(id:"garage",title:"夜的第七章",subtitle:"周杰伦 · GarageBand 钢琴伴奏",source:.garage(garage)))
+        }
+        local.sort{($0.estimated ? 1:0,$0.rank,$0.title)<($1.estimated ? 1:0,$1.rank,$1.title)}
+        indexRecordings(recordings,canAnalyze:canAnalyze)
+    }
+    private mutating func indexRecordings(_ recordings:[SongRecording],canAnalyze:Bool) {
+        self.recordings=[]
+        collectionIssue=nil
+        if let root=unmatched.first(where:{root in !recordings.contains(where:{$0.url.path.hasPrefix(root.path+"/")})}) {
+            collectionIssue="「"+root.lastPathComponent+"」中没有找到可用的乐谱或录音。"
+        }
+        for recording in recordings {
+            if Task.isCancelled {return}
+            let ready=recording.prepared
+            if !ready && !canAnalyze {
+                collectionIssue="本机缺少音频估谱模型，仅显示已备好的曲目。"
+                continue
+            }
+            let subtitle=[recording.artist,recording.origin,ready ? "音频估谱 · 已就绪":"首次需估谱"].filter{!$0.isEmpty}.joined(separator:" · ")
+            self.recordings.append(PerformanceItem(id:"audio/"+recording.sheet.lastPathComponent,
+                title:recording.title,subtitle:subtitle,source:.recording(recording),needsAnalysis:!ready,
+                terms:PopScore.songTerms(recording.title,recording.artist),estimated:true))
+        }
+        self.recordings.sort{($0.rank,$0.title,$0.id)<($1.rank,$1.title,$1.id)}
+    }
+    private static func popItem(_ item:PopScore,_ source:PerformanceItem.Source)->PerformanceItem {
+        PerformanceItem(id:"pop/"+item.id,title:item.title,subtitle:item.artist+" · POP909 "+item.id+" · 原始分轨",source:source)
+    }
+
+    func search(_ term:String,in selected:Scope,downloadedOnly:Bool=false,online:[HostedScore]=[])->Results {
+        let text=PopScore.simplified(term).trimmingCharacters(in:.whitespacesAndNewlines)
+        let scope=selected.resolved(for:text)
+        let hits=text.isEmpty ? PopScore.Matches():PopScore.find(text)
+        let matches=hits.items
+        let ids=Set(matches.map(\.id)),names=Set(matches.map(\.title))
+        var results=Results(),slots=[String:Int]()
+        func sortedEditions(_ items:[PerformanceItem])->[PerformanceItem] {
+            let span=items.compactMap{$0.quality?.playingSpan}.max() ?? 0
+            return items.sorted{$0.preferred(to:$1,fullSpan:span)}
+        }
+        func append(_ item:PerformanceItem,group:String?=nil) {
+            let key=group ?? item.id
+            if let i=slots[key] {results.groups[i].others.append(item)}
+            else {slots[key]=results.groups.count;results.groups.append(Group(id:key,first:item))}
+        }
+        let songs=scope == .songs
+        let audioMatches=(scope == .all || songs) ? recordings.filter{
+            text.isEmpty || names.contains($0.title) || HostedScore.matches($0.terms,text)
+        }:[]
+        let matchedTitles=Set(audioMatches.map(\.groupKey))
+        if scope == .all || scope == .personal || songs {
+            for item in local {
+                if scope == .personal && item.estimated {continue}
+                let match=matchedTitles.contains(item.groupKey)
+                guard match || (!songs && (text.isEmpty || names.contains(item.title) ||
+                    HostedScore.matches(item.title+" "+item.subtitle+" "+item.terms,text))) else {continue}
+                append(item,group:"song/"+item.groupKey)
+            }
+        }
+        if scope == .all || scope == .personal || scope == .pop || songs {
+            if scope == .pop {
+                for item in local {
+                    guard let id=item.quality?.referenceID,text.isEmpty || ids.contains(id) else {continue}
+                    append(item,group:"pop/"+id)
+                }
+            }
+            for item in pop {
+                guard matchedTitles.contains(item.groupKey) || (!songs && (text.isEmpty || ids.contains(String(item.id.suffix(3))))) else {continue}
+                let group=scope == .pop ? item.id:"song/"+item.groupKey
+                if supportsReduction {
+                    let subtitle=item.subtitle.replacingOccurrences(of:"原始分轨",with:"双手编配")
+                    append(PerformanceItem(id:"hands/"+item.id,title:item.title,subtitle:subtitle,
+                                           source:item.source,reduceTracks:true),group:group)
+                }
+                append(item,group:group)
+            }
+        }
+        if scope == .all || scope == .classic || scope == .personal {
+            let saved=discovered.filter{text.isEmpty || HostedScore.matches($0.searchable,text)}
+            let matches=saved+online+HostedScore.find(text)
+            var seen=Set<String>()
+            for entry in matches where seen.insert(entry.id).inserted && (!downloadedOnly || downloads[entry.id] != nil) {
+                let file=downloads[entry.id]
+                let item=PerformanceItem(id:"hosted/"+entry.id,title:entry.title,
+                    subtitle:entry.composer+" · "+entry.sourceLabel,source:.classical(entry,shelf),downloaded:file)
+                append(item,group:"hosted/"+entry.workKey)
+            }
+        }
+        if scope == .all || songs {
+            for item in audioMatches {append(item,group:"song/"+item.groupKey)}
+        }
+        for i in results.groups.indices where !results.groups[i].others.isEmpty {
+            let group=results.groups[i]
+            let versions=sortedEditions([group.first]+group.others)
+            results.groups[i].first=versions[0]
+            results.groups[i].others=Array(versions.dropFirst())
+        }
+        // Keep exact sheet files and offline editions ahead of network
+        // transfers, and both ahead of any optional audio transcription.
+        func tier(_ item:PerformanceItem)->Int {
+            if !item.estimated {return item.needsDownload ? 1:0}
+            return item.needsAnalysis ? 3:2
+        }
+        results.groups.sort{tier($0.first)<tier($1.first)}
+        if scope == .all || scope == .study {
+            for study in Study.allCases where study != .song && HostedScore.matches(study.title+" 入门",text) {
+                append(PerformanceItem(id:"study/\(study.id)",title:study.title,subtitle:"入门练习",source:.study(study)))
+            }
+        }
+        if scope == .pop {
+            results.catalogOnly=(text.isEmpty ? PopScore.all:matches).filter{slots["pop/"+$0.id]==nil}
+        }
+        if scope != .classic && scope != .study {
+            // Joining by ID and merging editions above loses the lookup's
+            // exact-first order. Restore it without reordering editions.
+            if !hits.exact.isEmpty {
+                let exactTitles=Set(hits.exact.map(\.title))
+                let exact=results.groups.filter{exactTitles.contains($0.first.title)}
+                if !exact.isEmpty {
+                    results.groups=exact
+                    results.catalogOnly.removeAll{!exactTitles.contains($0.title)}
+                } else if hits.exact.count==1 {
+                    results.missing=hits.exact.first
+                }
+            } else if results.groups.isEmpty && matches.count==1 {
+                results.missing=matches.first
+            }
+        }
+        // Offer an explicitly labelled local edition. A missing POP909
+        // score still has no implicit Return action or audio transcription.
+        if scope == .pop,let missing=results.missing {
+            let title=PopScore.key(missing.title)
+            results.otherScore=sortedEditions(local.filter{!$0.estimated && $0.groupKey==title}).first
+        }
+        return results
+    }
+}

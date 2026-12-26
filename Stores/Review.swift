@@ -1,0 +1,182 @@
+import Foundation
+import QuartzCore
+
+extension Lesson {
+    var offersSelection:Bool {phrases.contains{$0.reinforced} && phrases.contains{!$0.reinforced}}
+    var practiceList:[Phrase] {
+        preferRepeated && offersSelection ? phrases.filter(\.reinforced):phrases
+    }
+    func adjacentPhrase(_ id:Int,forward:Bool)->Int? {
+        let list=practiceList
+        return forward ? list.first{$0.id>id}?.id:list.last{$0.id<id}?.id
+    }
+    var segmentNeedsCheck:Bool {
+        guard let active=segment?.span,active.upperBound<=cues.count else {return false}
+        return cues[active].contains{$0.notes.contains{$0.reading?.check==true}}
+    }
+    var segmentName:String? {
+        if let route {return "分步练习 · "+route.current.rawValue}
+        guard let segment else {return nil}
+        if let exercise {return exercise.skill.title+" · \(exercise.span.count) 组"}
+        if segment.drill {return "分段慢练"}
+        if let i=segment.phrase {
+            if preferRepeated && offersSelection,let rank=practiceList.firstIndex(where:{$0.id==i}) {
+                return "精选 \(rank+1) / \(practiceList.count)"
+            }
+            return "第 \(i+1) 句 / \(phrases.count)"
+        }
+        return "五音练习"
+    }
+
+    func assess(finished:Bool,at date:Date=Date()) {
+        guard !review.finished else {return}
+        review=Review(results,cues:cues,section:lower..<upper,study:song.study,finished:finished)
+        if song.study?.usesPedal == true && route==nil &&
+            (pedalMode != .manual || pedalMisses>0 || pedalHits != pedalPlan.events.count) {review.steady=false}
+        if finished {planPractice(at:date)}
+        markRoute(finished)
+    }
+    func openReport() {
+        guard !report else {return}
+        pause();save()
+        if !review.finished {assess(finished:false)}
+        report=true
+    }
+    func stopReplay() {
+        guard let listening else {return}
+        if listening == .piano {isolatedPlayer?.pause()}
+        self.listening=nil
+        audio.silence()
+        replayProgress=0;replayCursor=0
+        playbackTrack=ReviewTrack([])
+    }
+    func listen(_ kind:Listen) {
+        let old=listening
+        stopReplay()
+        guard ready,old != kind,report,!playing,!review.points.isEmpty else {return}
+        if kind == .piano {
+            guard let isolatedPlayer else {return}
+            isolatedPlayer.currentTime=max(0,review.firstTime-0.12)
+            isolatedPlayer.rate=Float(max(0.5,rate))
+            guard isolatedPlayer.play() else {return}
+        } else if kind == .focus {
+            guard let plan=coaching else {return}
+            let line=cues[plan.span].flatMap(\.notes)
+            let start=cues[plan.span.lowerBound].time
+            let end=Segment(span:plan.span,phrase:nil).bounds(cues,duration:song.duration).upperBound
+            let damper=pedalMode == .off ? PedalPlan():phrasePedal(line,until:end)
+            let steps=Grand.sequence(line,plan:damper,from:start,within:start..<end)
+            guard let last=steps.last else {return}
+            if audio.schedule(steps,rate:plan.rate,automatic:true) {
+                playbackTrack=ReviewTrack(scheduled:Double(last.frame)/44100/plan.rate)
+            } else {
+                playbackTrack=ReviewTrack(steps.map{
+                    PerformanceEvent(time:Double($0.frame)/44100/plan.rate,pitch:$0.id<0 ? nil:Int($0.pitch),value:Int($0.velocity))
+                })
+            }
+        } else {
+            playbackTrack=kind == .player ? ReviewTrack(results.take):
+                ReviewTrack(review,pedal:pedalMode == .off ? nil:pedalPlan,rate:rate)
+            guard !playbackTrack.events.isEmpty else {return}
+        }
+        listening=kind;replayStart=CACurrentMediaTime()
+        advanceReview(replayStart)
+    }
+    func advanceReview(_ now:Double) {
+        guard report else {stopReplay();return}
+        if listening == .piano,let player=isolatedPlayer {
+            let end=min(upper,review.lastTime+0.25)
+            if !player.isPlaying || player.currentTime>=end {stopReplay();return}
+            replayProgress=max(0,(player.currentTime-review.firstTime+0.12)/max(0.12,end-review.firstTime+0.12))
+            return
+        }
+        let elapsed=now-replayStart
+        while replayCursor<playbackTrack.events.count {
+            let event=playbackTrack.events[replayCursor]
+            guard event.time<=elapsed else {break}
+            if let p=event.pitch {audio.play(p,velocity:event.value)}
+            else {audio.pedal(event.value)}
+            replayCursor+=1
+        }
+        if elapsed>=playbackTrack.duration {stopReplay()}
+        else {replayProgress=elapsed/playbackTrack.duration}
+    }
+
+    func exitSegment() {
+        if route != nil {leaveRoute();return}
+        pause();save();loop=false;report=false
+        rebuild()
+    }
+    func firstPhrase() {
+        if !song.isAudio || song.isCover,let first=phrases.first(where:{$0.recommended}) ?? phrases.first {practicePhrase(first.id);return}
+        route=nil
+        pause();save()
+        notice=nil;original=false;mode = .wait;version=song.isPianoLine ? .line:.playable;part = .both
+        focus=song.initialTracks;muted=[];pianoOnly=false
+        rollLabels=true;rolls=true;hints=true;names=true;numbers=true;opacity=0.84
+        pan=0;zoom=1;camera = .player;follow=true;overview=false
+        rebuild()
+        if let p=practiceList.first(where:{$0.recommended}) ?? practiceList.first(where:{$0.span.count==5}) ?? practiceList.first {practicePhrase(p.id)}
+        else if !cues.isEmpty {begin(Segment(span:0..<min(5,cues.count),phrase:nil),mode:.wait,rate:0.5)}
+    }
+    func practicePhrase(_ index:Int,mode:Mode = .wait,rate:Double=0.5) {
+        guard phrases.indices.contains(index) else {return}
+        route=nil
+        let phrase=phrases[index]
+        if part == .both {
+            bookmark=index
+            store?.set(index,forKey:"phrase."+editKey)
+        }
+        begin(Segment(span:phrase.span,phrase:index),mode:mode,rate:rate)
+    }
+    func practiceAround(_ point:Review.Point) {
+        guard cues.indices.contains(point.id) else {return}
+        let boundaries=segment?.span ?? 0..<cues.count
+        let start=max(boundaries.lowerBound,point.id-2)
+        let end=min(boundaries.upperBound,point.id+3)
+        guard start<end else {return}
+        let span=song.study?.usesPedal==true ? boundaries:start..<end
+        let retry=point.issue?.retryMode ?? .wait
+        begin(Segment(span:span,phrase:segment?.phrase,drill:true),mode:retry,rate:min(0.5,rate))
+    }
+    func begin(_ segment:Segment,mode:Mode,rate:Double,keepTail:Bool=false) {
+        guard !segment.span.isEmpty,segment.span.upperBound<=cues.count else {return}
+        route=nil
+        pause(finishing:keepTail);save();report=false;notice=nil;original=false;choosingEnd=false
+        position(segment,mode:mode,rate:rate)
+        rebuild(keepTail:keepTail);play(keepTail:keepTail)
+    }
+
+    // The finder already has a fresh set of cues. Pick the phrase in that
+    // same pass so the hands, backing and pedals are prepared only once.
+    func positionForPractice() {
+        guard let phrase=practiceList.first(where:{$0.id==bookmark}) ??
+                practiceList.first(where:{$0.recommended}) ?? practiceList.first else {return}
+        position(Segment(span:phrase.span,phrase:phrase.id),mode:.wait,rate:0.5)
+        // Start at the attack. A key played immediately after the sheet
+        // closes must count, even if there is a long rest before the phrase.
+        time=phrase.time
+    }
+    private func position(_ segment:Segment,mode:Mode,rate:Double) {
+        self.mode=mode;self.rate=rate;self.segment=segment
+        let fullPedalLesson=song.study?.usesPedal==true && segment.span==cues.indices
+        let range=fullPedalLesson ? 0..<song.duration:segment.bounds(cues,duration:song.duration)
+        a=range.lowerBound;b=range.upperBound;time=a;loop=true
+        if let study=song.study,study.usesPedal {pedalMode=mode == .show ? .auto:.manual}
+        if song.study==nil,let pitch=cues[segment.span.lowerBound].notes.first?.pitch {
+            oct=max(0,min(7,pitch/12-1))
+        }
+    }
+    func retry(_ mode:Mode,speed:Double?=nil) {
+        let speed=speed ?? rate
+        if let segment {begin(segment,mode:mode,rate:speed)}
+        else if song.study != nil && !loop && part == .both {
+            rate=speed;studyRun(mode)
+        } else {
+            let span=cues.indices.filter{(lower..<upper).contains(cues[$0].time)}
+            if let first=span.first,let last=span.last {
+                begin(Segment(span:first..<(last+1),phrase:nil,drill:true),mode:mode,rate:speed)
+            }
+        }
+    }
+}

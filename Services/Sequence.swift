@@ -1,0 +1,68 @@
+import Foundation
+
+extension Grand {
+    static func sequence(_ notes:[Note],plan:PedalPlan,from start:Double,within interval:Range<Double> = 0 ..< .infinity,timing:PhraseClock=PhraseClock())->[IvoryStep] {
+        guard interval.contains(start) else {return []}
+        var events=[IvoryStep]()
+        let origin=timing.play(start)
+        let end=interval.upperBound
+        func sample(_ time:Double,from base:Double)->Double {
+            ((timing.play(time)-base)*44100).rounded()
+        }
+        func frame(_ time:Double)->Int32 {
+            Int32(max(0,min(Double(Int32.max),sample(time,from:origin))))
+        }
+        func step(_ time:Double,_ id:Int,_ pitch:Int,_ velocity:Int,_ connection:Float=0) {
+            events.append(IvoryStep(frame:frame(time),id:Int32(id),pitch:Int32(pitch),velocity:Int32(velocity)))
+            events[events.count-1].connection=connection
+        }
+        func release(_ note:Note) {
+            step(min(note.end,end),note.id,note.pitch,0)
+            guard note.earlyLift>0,note.end<end else {return}
+            let plannedDamperContact=min(end,note.end+min(note.earlyLift,Keys.returnTime/2))
+            events[events.count-1].returnFrames=frame(plannedDamperContact)-frame(note.end)
+        }
+        let down=plan.down(start)
+        if down {step(start,-1,0,127)}
+        for event in plan.events where event.time>start && event.time<end {step(event.time,-1,0,event.down ? 127:0)}
+        if end.isFinite && plan.down(end.nextDown) {step(end,-1,0,0)}
+        let phraseOrigin=timing.play(interval.lowerBound)
+        let pedalDownFrame=down ? sample(plan.events[plan.nextIndex(start)-1].time,from:phraseOrigin):nil
+        func sustainedAtSeek(_ n:Note)->Bool {
+            guard let pedalDownFrame else {return false}
+            return sample(n.end,from:phraseOrigin)>=pedalDownFrame
+        }
+        var ringing=[Int:Note]()
+        for n in notes where interval.contains(n.start) {
+            if n.start<start-0.002 {
+                if n.end>start || sustainedAtSeek(n) {ringing[n.pitch]=n}
+                else {ringing.removeValue(forKey:n.pitch)}
+                continue
+            }
+            if n.start<=start+0.002 {ringing.removeValue(forKey:n.pitch)}
+            let lift=min(n.end,end)
+            if lift>start && frame(lift)>frame(n.start) {
+                step(n.start,n.id,n.pitch,n.velocity,n.connection)
+                release(n)
+            }
+        }
+        for n in ringing.values {
+            let elapsed=(origin-timing.play(n.start))*44100
+            guard elapsed<60*44100*5 else {continue}
+            events.append(IvoryStep(frame:0,id:Int32(n.id),pitch:Int32(n.pitch),velocity:Int32(n.velocity),
+                                    elapsed:Int32(elapsed.rounded()),keyReleased:n.end<=start ? 1:0,
+                                    attackPedal:plan.down(n.start) ? 1:0,connection:n.connection,returnFrames:0))
+            if n.end>start {release(n)}
+        }
+        events.sort {
+            if $0.frame != $1.frame {return $0.frame<$1.frame}
+            if $0.id<0 || $1.id<0 {return $0.id<0 && $1.id>=0}
+            return ($0.velocity,$0.id)<($1.velocity,$1.id)
+        }
+        return events
+    }
+    func schedule(_ events:[IvoryStep],rate:Double,automatic:Bool)->Bool {
+        guard !events.isEmpty,events.count<=16384 else {return false}
+        return ivorySchedule(piano,events,Int32(events.count),rate,automatic ? 1:0)==1
+    }
+}

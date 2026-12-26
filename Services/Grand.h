@@ -1,0 +1,27 @@
+#pragma once
+#include <stdint.h>
+#include <notify.h>
+static inline void ivoryPostReady(const char *channel) { notify_post(channel); }
+typedef struct IvoryPiano IvoryPiano;
+IvoryPiano *ivoryCreate(void);
+int ivoryBuildStrings(IvoryPiano *);
+void ivoryPrepare(IvoryPiano *,double sourceA4);
+void ivoryDestroy(IvoryPiano *);
+int ivorySample(IvoryPiano *,int root,int layer,int pedalled,const int16_t *stereo,int frames);
+void ivoryStrike(IvoryPiano *,int id,int pitch,int velocity);
+void ivoryLift(IvoryPiano *,int id);
+void ivoryDamper(IvoryPiano *,int amount);
+void ivoryClick(IvoryPiano *,int accent);
+void ivoryAcoustics(IvoryPiano *,int enabled);
+void ivoryReset(IvoryPiano *);
+typedef struct {
+    int32_t frame,id,pitch,velocity;
+    int32_t elapsed, keyReleased, attackPedal;
+    float connection;
+    int32_t returnFrames;
+} IvoryStep;
+int ivorySchedule(IvoryPiano *,const IvoryStep *,int count,double speed,int automatic);
+void ivorySpeed(IvoryPiano *,double speed);
+void ivoryAutomatic(IvoryPiano *,int automatic);
+void ivoryEnd(IvoryPiano *);
+void ivoryRender(IvoryPiano *,float *left,float *right,int frames);

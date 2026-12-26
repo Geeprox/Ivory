@@ -1,0 +1,525 @@
+import AVFoundation
+
+@main enum ReleaseTest {
+    static func checkFingerChange(_ g:Grand) {
+        let keys=[Note(id:1,track:0,pitch:60,velocity:82,start:0.40,end:0.70,release:0.70,finger:1),
+                  Note(id:2,track:0,pitch:62,velocity:88,start:0.70,end:1.03,release:1.03,finger:2)]
+        let played=Motion(keys,fixed:[1,2]).apply(keys)
+        let queue=Grand.sequence(played,plan:PedalPlan(),from:0.40)
+        let held=[IvoryStep(frame:0,id:1,pitch:60,velocity:82),
+                  IvoryStep(frame:13230,id:1,pitch:60,velocity:0),
+                  IvoryStep(frame:13230,id:2,pitch:62,velocity:88),
+                  IvoryStep(frame:27783,id:2,pitch:62,velocity:0)]
+        var early=held
+        early[1].frame-=2205
+        let chords=[60,64,67,71].enumerated().map { i,pitch in
+            Note(id:i,track:0,pitch:pitch,velocity:76,start:i<2 ? 0.35:0.95,
+                 end:i<2 ? 0.95:1.40,release:i<2 ? 0.95:1.40,finger:i%2==0 ? 1:3)
+        }
+        let planned=Motion(chords,fixed:[0,1,2,3],simplify:true).apply(chords)
+        let dry=Grand.sequence(planned,plan:PedalPlan(),from:0.35)
+        var instant=dry
+        for i in instant.indices {instant[i].returnFrames=0}
+        var baseline=chords
+        for i in 0...1 {baseline[i].end=0.95-0.176;baseline[i].release=baseline[i].end}
+        let old=Grand.sequence(baseline,plan:PedalPlan(),from:0.35)
+        ivoryAcoustics(g.piano,0)
+        for rate in [0.5,1.0] {
+            let count=Int(31000/rate)
+            func render(_ plan:[IvoryStep])->[Float] {
+                var l=[Float](repeating:0,count:count),r=l
+                g.reset()
+                ivoryRender(g.piano,&l,&r,8192)
+                precondition(g.schedule(plan,rate:rate,automatic:true))
+                ivoryRender(g.piano,&l,&r,Int32(count))
+                return l+r
+            }
+            func level(_ x:[Float],before frame:Int=13230)->Double {
+                let change=Int(Double(frame)/rate)
+                let window=1544
+                return sqrt((change-window..<change).reduce(0.0){s,i in
+                    s+Double(x[i]*x[i]+x[count+i]*x[count+i])
+                }/Double(window*2))
+            }
+            let reference=render(held),cut=render(early),output=render(queue)
+            let error=zip(reference,output).map{abs($0-$1)}.max()!
+            let loss=20*log10(level(reference)/max(1e-10,level(cut)))
+            print("Dry change",rate,"manual RMS",level(reference),"planned RMS",level(output),
+                  "50 ms early RMS",level(cut),"early loss dB",loss,"max stereo deviation",error)
+            guard level(reference)>0.0001,error<0.00001,queue.count==4,
+                  queue[1].frame==13230,queue[2].frame==13230 else {
+                print("FAIL: two adjacent fingers left a gap")
+                exit(1)
+            }
+            let previous=level(render(old),before:26460)
+            let immediate=level(render(instant),before:26460)
+            let current=level(render(dry),before:26460)
+            print("Dry chord",rate,"previous",previous,"planned",current,"dB",20*log10(current/previous))
+            print("Key return",rate,"instant",immediate,"dB",20*log10(current/immediate))
+            guard dry.count==8,previous>0.00001,current>previous,current>immediate*1.05 else {
+                print("FAIL: dry chord lost its tail")
+                exit(1)
+            }
+            let lifted=planned[0]
+            func catchLevel(after seconds:Double)->Double {
+                let plan=PedalPlan(events:[PedalEvent(time:lifted.end+seconds*rate,down:true),
+                                           PedalEvent(time:1.8,down:false)])
+                let steps=Grand.sequence([lifted],plan:plan,from:0.35)
+                return level(render(steps),before:30500)
+            }
+            let caught=catchLevel(after:0.035),cleared=catchLevel(after:0.065)
+            let dryTail=level(render(Grand.sequence([lifted],plan:PedalPlan(),from:0.35)),before:30500)
+            let lateRatio=cleared/dryTail
+            print("Early lift",rate,"35 ms catch",caught,"65 ms change",cleared,"late/dry",lateRatio)
+            guard caught>0.0001,cleared<caught*0.8,abs(lateRatio-1)<0.001 else {
+                print("FAIL: key return changed the pedal catch window")
+                exit(1)
+            }
+        }
+        g.reset()
+        ivoryAcoustics(g.piano,1)
+    }
+    // Compare an isolated string with the same attack, pedal and dynamics
+    // held to its written duration. Measure only the last 35 ms before the
+    // written release. No audio is saved and no notes are inferred.
+    static func checkTails(_ url:URL,_ g:Grand)throws {
+        let score=try MIDIReader.read(url)
+        let keys=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
+        let notes=Motion(keys,simplify:true,pedalEvents:score.pedalEvents).apply(keys)
+        let written=Dictionary(uniqueKeysWithValues:score.notes.map{($0.id,$0)})
+        let clock=PhraseClock(notes,score:score)
+        let pedal=PedalPlan.performance(notes,score:score,focus:score.initialTracks)
+        var nextStrike=[Int:Double](),nextPitch=[Int:Double]()
+        for n in notes.reversed() {
+            nextStrike[n.id]=nextPitch[n.pitch]
+            nextPitch[n.pitch]=n.start
+        }
+        let window=1544
+        var l=[Float](repeating:0,count:4096),r=l
+        ivoryAcoustics(g.piano,0)
+        func energy(_ n:Note,until end:Double,rate:Double)->Double {
+            g.reset()
+            ivoryRender(g.piano,&l,&r,4096)
+            let steps=Grand.sequence([n],plan:pedal,from:n.start,within:n.start..<end,timing:clock)
+            precondition(g.schedule(steps,rate:rate,automatic:true))
+            var before=Int(((clock.play(end)-clock.play(n.start))*44100).rounded()/rate)-window
+            precondition(before>=0)
+            while before>0 {
+                let block=min(before,4096)
+                ivoryRender(g.piano,&l,&r,Int32(block))
+                before-=block
+            }
+            ivoryRender(g.piano,&l,&r,Int32(window))
+            return (0..<window).reduce(0.0){$0+Double(l[$1]*l[$1]+r[$1]*r[$1])}/Double(window*2)
+        }
+        func compare(_ hand:Bool,_ rate:Double) {
+            var early=0,carried=0,quiet=0,skipped=0
+            var losses=[Double](),instant=[Double]()
+            var exposed=0,recaught=0
+            for n in notes where n.left==hand {
+                guard let target=written[n.id],target.end-n.end>0.040 else {continue}
+                early+=1
+                // A repeated pitch replaces the string. Don't count the
+                // second strike as either decay or recovery of the first.
+                let next=pedal.nextIndex(n.end)
+                let ringing=pedal.down(n.end)
+                if ringing && (next==pedal.events.count || pedal.events[next].time>=target.end) {carried+=1}
+                if target.end-n.start>30 || (nextStrike[n.id] ?? .infinity)<target.end-0.00001 {
+                    skipped+=1
+                    continue
+                }
+                var held=n
+                held.end=target.end
+                let ref=energy(held,until:target.end,rate:rate)
+                guard ref>1e-10 else {quiet+=1;continue}
+                let level=energy(n,until:target.end,rate:rate)
+                let loss=10*log10(ref/max(level,1e-15))
+                losses.append(loss)
+                var old=n
+                old.earlyLift=0
+                let prior=energy(old,until:target.end,rate:rate)
+                instant.append(10*log10(ref/max(prior,1e-15)))
+                let stop=ringing && next<pedal.events.count ? pedal.events[next].time:n.end
+                if target.end-stop>0.04 {
+                    exposed+=1
+                    let index=next+(ringing ? 1:0)
+                    if index<pedal.events.count && (clock.play(pedal.events[index].time)-clock.play(stop))/rate<0.05 {
+                        recaught+=1
+                    }
+                }
+                if loss>6,ProcessInfo.processInfo.environment["IVORY_TAILS"]=="1" {
+                    let events=pedal.events[max(0,next-2)..<min(next+2,pedal.events.count)]
+                    let nextHand=notes.first{$0.left==n.left && $0.start>n.start+0.025}
+                    print("Loss",rate,hand ? "LH":"RH",n.start,"dB",loss,"length",n.end-n.start,
+                          "short by",target.end-n.end,"next group after lift",(nextHand?.start ?? .infinity)-n.end,
+                          "pedal ms from lift",events.map{($0.down,Int((($0.time-n.end)*1000).rounded()))})
+                }
+            }
+            let worse=zip(losses,instant).filter{$0.0>$0.1+0.1}.count
+            losses.sort()
+            let p95=losses.isEmpty ? 0:losses[Int(Double(losses.count-1)*0.95)]
+            print("Tails",url.lastPathComponent,hand ? "LH":"RH","rate",rate,"early",early,"pedal holds",carried,
+                  "exposed",exposed,"catch within 50ms",recaught,
+                  "skipped",skipped,"quiet",quiet,"measured",losses.count,"loss dB p95",p95,
+                  "over 3/6/12dB",[3.0,6,12].map{limit in losses.filter{$0>limit}.count},"max",losses.last ?? 0)
+            print("Paired",url.lastPathComponent,hand ? "LH":"RH",rate,
+                  "instant over 3/6/12dB",[3.0,6,12].map{limit in instant.filter{$0>limit}.count},
+                  "max",instant.max() ?? 0,"worse by >0.1dB",worse)
+            precondition(early==losses.count+skipped+quiet && losses.allSatisfy(\.isFinite) && instant.allSatisfy(\.isFinite))
+        }
+        for rate in [1.0,0.5] {
+            compare(false,rate)
+            compare(true,rate)
+        }
+        g.reset()
+        ivoryAcoustics(g.piano,1)
+    }
+    static func main() throws {
+        setbuf(stdout,nil)
+        let c5=ProcessInfo.processInfo.environment["IVORY_C5"]=="1"
+        let modelB=ProcessInfo.processInfo.environment["IVORY_MODEL_B"]=="1"
+        let loadStart=ProcessInfo.processInfo.systemUptime
+        guard let g=Grand.select(modelB ? .modelB:c5 ? .salamander:.steinway) else {fatalError("No local piano samples")}
+        print("Bank load seconds",ProcessInfo.processInfo.systemUptime-loadStart,g.bank.rawValue)
+        if modelB {precondition(g.bank == .modelB && g.pedalSamples==126)}
+        print("PCM samples",g.count,"pedal",g.pedalSamples)
+        precondition(c5 ? g.bank == .salamander && g.count==480:g.pedalSamples>10)
+        let root=URL(fileURLWithPath:CommandLine.arguments[1])
+        func render(_ duration:Double)->[Float] {
+            let frames=Int((44100*duration).rounded())
+            var l=[Float](repeating:0,count:frames),r=l
+            ivoryRender(g.piano,&l,&r,Int32(frames))
+            return l
+        }
+        func rms(_ data:[Float])->Double {
+            sqrt(data.reduce(0){$0+Double($1*$1)}/Double(data.count))
+        }
+        func test(_ pedal:Int)->[Double] {
+            g.reset();_=render(0.1)
+            g.play(1,60,86)
+            _=render(0.15)
+            g.pedal(pedal)
+            var data=[rms(render(0.25))]
+            g.play(1,60,0)
+            _=render(0.05)
+            data.append(rms(render(0.11)))
+            _=render(0.14)
+            data.append(rms(render(0.20)))
+            _=render(0.3)
+            data.append(rms(render(0.15)))
+            g.pedal(0)
+            _=render(0.9)
+            data.append(rms(render(0.1)))
+            print("CC64",pedal,"RMS",data)
+            return data
+        }
+        let dry=test(0),half=test(40),wet=test(127)
+        // The consolidated bank has a common late decay per key. Mixing
+        // two neighbouring layers must never null that decay.
+        if g.count==198 && g.pedalSamples==78 {
+            ivoryAcoustics(g.piano,0)
+            func held(_ pitch:Int,_ velocity:Int,_ pedal:Int)->Double {
+                g.reset();_=render(0.06)
+                g.pedal(pedal);g.play(8,pitch,velocity)
+                _=render(3.15)
+                return rms(render(0.18))/pow(Double(velocity)/100,1.28)
+            }
+            for (pitch,pedal,levels) in [(66,0,[86,93,99,113]),(60,127,[33,53,73]),(63,0,[32,45,53,59])] {
+                let levelsRMS=levels.map{held(pitch,$0,pedal)}
+                let range=20*log10(levelsRMS.max()!/levelsRMS.min()!)
+                print("Late decay",pitch,pedal,levels,"gain-normalized spread dB",range)
+                precondition(levelsRMS.min()!>1e-6 && range<5)
+            }
+            ivoryAcoustics(g.piano,1)
+        }
+        func sequence(_ chunks:[Int],_ scheduled:Bool)->[Float] {
+            g.reset();_=render(0.1)
+            let steps=[IvoryStep(frame:701,id:1,pitch:60,velocity:87),
+                       IvoryStep(frame:1509,id:-1,pitch:0,velocity:127),
+                       IvoryStep(frame:7023,id:1,pitch:60,velocity:0),
+                       IvoryStep(frame:9821,id:2,pitch:64,velocity:90),
+                       IvoryStep(frame:12134,id:-1,pitch:0,velocity:0),
+                       IvoryStep(frame:16731,id:2,pitch:64,velocity:0)]
+            ivoryAcoustics(g.piano,0)
+            var out=[Float]()
+            if scheduled {
+                precondition(ivorySchedule(g.piano,steps,Int32(steps.count),1,1)==1)
+                var i=0
+                while out.count<22050 {
+                    out+=render(Double(min(chunks[i%chunks.count],22050-out.count))/44100)
+                    i+=1
+                }
+            } else {
+                for s in steps {
+                    out+=render(Double(Int(s.frame)-out.count)/44100)
+                    if s.id<0 {g.pedal(Int(s.velocity))} else {g.play(Int(s.id),Int(s.pitch),Int(s.velocity))}
+                }
+                out+=render(Double(22050-out.count)/44100)
+            }
+            return out
+        }
+        let ideal=sequence([],false)
+        precondition(ideal==sequence([512],true) && ideal==sequence([127,4096,335,8192],true))
+        g.reset();_=render(0.1)
+        precondition(ivorySchedule(g.piano,[IvoryStep(frame:4410,id:77,pitch:63,velocity:80)],1,0.5,1)==1)
+        precondition(rms(render(0.1))<0.00001)
+        ivorySpeed(g.piano,1)
+        precondition(rms(render(0.05))<0.00001 && rms(render(0.08))>0.01)
+        g.reset();_=render(0.15);ivoryAcoustics(g.piano,1)
+        print("Variable audio blocks identical, rate change passed")
+        checkFingerChange(g)
+        // Let the render thread run past a practice boundary with no UI tick.
+        // Reference: a pianist releases the held key and pedal at the mark,
+        // without striking either of the notes belonging to the next phrase.
+        func renderQueue(_ steps:[IvoryStep],_ rate:Double,_ duration:Double)->[Float] {
+            g.reset();ivoryAcoustics(g.piano,0);_=render(0.18)
+            precondition(g.schedule(steps,rate:rate,automatic:true))
+            return render(duration)
+        }
+        let lead=Note(id:1,track:0,pitch:60,velocity:73,start:0.1,end:0.79,release:1)
+        let boundary=0.5
+        let crossing=[lead,Note(id:2,track:0,pitch:67,velocity:93,start:boundary,end:0.82,release:1),
+                      Note(id:3,track:0,pitch:76,velocity:80,start:boundary+0.006,end:1,release:1)]
+        let wetPlan=PedalPlan(events:[PedalEvent(time:0.1,down:true),PedalEvent(time:1,down:false)])
+        let expected=[IvoryStep(frame:4410,id:-1,pitch:0,velocity:127),
+                      IvoryStep(frame:4410,id:1,pitch:60,velocity:73),
+                      IvoryStep(frame:22050,id:-1,pitch:0,velocity:0),
+                      IvoryStep(frame:22050,id:1,pitch:60,velocity:0)]
+        var valid=true
+        for rate in [0.5,1.0] {
+            let scheduled=Grand.sequence(crossing,plan:wetPlan,from:0,within:0..<boundary)
+            let ref=renderQueue(expected,rate,1.2/rate)
+            let heard=renderQueue(scheduled,rate,1.2/rate)
+            let end=Int(boundary*44100/rate)
+            let tail=rms(Array(heard[end..<(end+1700)]))
+            let difference=rms(zip(heard,ref).map(-))
+            let fromStart=renderQueue(Grand.sequence([lead],plan:wetPlan,from:0),rate,0.5/rate)
+            let resumed=renderQueue(Grand.sequence([lead],plan:wetPlan,from:0.3),rate,0.2/rate)
+            let seekError=rms(zip(resumed.dropFirst(600),fromStart.suffix(resumed.count).dropFirst(600)).map(-))
+            print("Boundary",rate,"waveform error",difference,"tail",tail,"pedalled seek error",seekError)
+            if tail<0.0001 || difference>0.00001 || seekError>0.00001 {valid=false}
+            let catchPlan=PedalPlan(events:[PedalEvent(time:0.3,down:true),PedalEvent(time:0.9,down:false)])
+            var tone=lead
+            tone.end=0.3
+            let full=renderQueue(Grand.sequence([tone],plan:catchPlan,from:0),rate,0.75/rate)
+            let restart=renderQueue(Grand.sequence([tone],plan:catchPlan,from:0.5),rate,0.25/rate)
+            let delta=rms(zip(restart.dropFirst(600),full.suffix(restart.count).dropFirst(600)).map(-))
+            print("Pedal catches release",rate,"continuous",rms(Array(full.suffix(restart.count))),"resumed",rms(restart),"error",delta)
+            if rms(restart)<0.001 || delta>0.00001 {valid=false}
+            tone.end=0.19
+            if Grand.sequence([tone],plan:catchPlan,from:0.5).contains(where:{$0.id==1}) {valid=false}
+        }
+        var prior=lead
+        prior.start=0.12
+        prior.end=0.300009
+        let offsetPlan=PedalPlan(events:[PedalEvent(time:0.300015,down:true),PedalEvent(time:0.9,down:false)])
+        let interval=0.10001..<1.0
+        let fromLoop=Grand.sequence([prior],plan:offsetPlan,from:interval.lowerBound,within:interval)
+        let afterSeek=Grand.sequence([prior],plan:offsetPlan,from:0.5,within:interval)
+        let afterUp=Grand.sequence([prior],plan:offsetPlan,from:0.91,within:interval)
+        let newer=Note(id:2,track:0,pitch:60,velocity:71,start:0.40,end:0.65,release:0.9)
+        let replay=Grand.sequence([prior,newer],plan:offsetPlan,from:0.5,within:interval)
+        guard fromLoop.filter({$0.frame==8820}).map(\.id)==[-1,1],
+              afterSeek.contains(where:{$0.id==1 && $0.keyReleased==1}),afterUp.isEmpty,
+              replay.filter({$0.id>=0 && $0.velocity>0}).map(\.id)==[2] else {
+            print("FAIL: loop origin, release or repeated note on seek");exit(1)
+        }
+        if !valid {print("FAIL: practice boundary or pedalled attack changed");exit(1)}
+        let final=[IvoryStep(frame:0,id:1,pitch:60,velocity:73),
+                   IvoryStep(frame:4410,id:1,pitch:60,velocity:0)]
+        let expectedSeek=renderQueue(final,1,0.25)
+        g.reset();_=render(0.18)
+        var accepted=0
+        for i in 0..<32 {
+            ivoryEnd(g.piano)
+            let plan=i==31 ? final:[IvoryStep(frame:0,id:2,pitch:66,velocity:72)]
+            if g.schedule(plan,rate:1,automatic:true) {accepted+=1}
+        }
+        let seekDiff=rms(zip(expectedSeek,render(0.25)).map(-))
+        print("Rapid selection count",accepted,"final waveform error",seekDiff)
+        guard accepted==32 && seekDiff<0.00001 else {exit(1)}
+        // Keep a real sample ringing while replacing *future* events.
+        // Compare both channels throughout the handoffs and the next
+        // attack, without resetting the piano between those two windows.
+        let consumer=DispatchQueue(label:"ivory.tests.render")
+        final class Capture {
+            var l=[Float](),r=[Float]()
+            func append(_ piano:OpaquePointer,_ frames:Int) {
+                var left=[Float](repeating:0,count:frames),right=left
+                ivoryRender(piano,&left,&right,Int32(frames))
+                l+=left;r+=right
+            }
+        }
+        func beginHeld() {
+            g.reset();_=render(0.18)
+            g.play(91,52,84)
+        }
+        let control=Capture(),captured=Capture()
+        beginHeld()
+        control.append(g.piano,128*(8*64+44))
+        precondition(g.schedule(final,rate:1,automatic:true))
+        control.append(g.piano,11025)
+        beginHeld()
+        let future=[IvoryStep(frame:441000,id:3,pitch:60,velocity:72)]
+        var handedOff=0
+        for _ in 0..<128 {
+            consumer.async {
+                for _ in 0..<8 {captured.append(g.piano,64)}
+            }
+            for _ in 0..<128 where g.schedule(future,rate:1,automatic:true) {handedOff+=1}
+            consumer.sync {captured.append(g.piano,44)}
+        }
+        precondition(g.schedule(final,rate:1,automatic:true))
+        captured.append(g.piano,11025)
+        precondition(captured.l.count==control.l.count && captured.r.count==control.r.count)
+        let gapL=rms(zip(control.l,captured.l).map(-)),gapR=rms(zip(control.r,captured.r).map(-))
+        let signal=rms(Array(control.l.prefix(128*(8*64+44))))
+        print("Concurrent render and replacement count",handedOff,"held RMS",signal,"stereo error",gapL,gapR)
+        guard handedOff==16384 && signal>0.001 && gapL<0.00001 && gapR<0.00001 else {exit(1)}
+        // An isolated held key is also a seek regression fixture. Compare
+        // rendered samples after the short anti-click ramp, not just events.
+        for (pitch,touch) in [(60,Float(0)),(76,Float(0.8))] {
+            let held=Note(id:81,track:0,pitch:pitch,velocity:77,start:0,end:0.42,release:0.85,connection:touch)
+            let pedal=PedalPlan(events:[PedalEvent(time:0.12,down:true),PedalEvent(time:0.85,down:false)],recorded:true)
+            func resume(_ t:Double,automatic:Bool=true)->[Float] {
+                g.reset();ivoryAcoustics(g.piano,0);_=render(0.14)
+                let queue=Grand.sequence([held],plan:pedal,from:t)
+                precondition(g.schedule(queue,rate:1,automatic:automatic))
+                return render(0.80-t)
+            }
+            let continuous=resume(0)
+            for t in [0.25,0.60] {
+                let part=resume(t)
+                let difference=zip(part.dropFirst(600),continuous.suffix(part.count).dropFirst(600)).map(-)
+                print("Resume",t,"error RMS",rms(difference),"signal",rms(part))
+                precondition(rms(part)>0.001 && rms(difference)<0.00001)
+            }
+            precondition(rms(resume(0.6,automatic:false))<0.00001)
+            precondition(Grand.sequence([held],plan:pedal,from:0.91).isEmpty)
+            precondition(Grand.sequence([held],plan:pedal,from:0.25,within:0.21..<0.85).allSatisfy{$0.id<0})
+        }
+        ivoryAcoustics(g.piano,1)
+        func recapture(_ gap:Double)->Double {
+            g.reset();_=render(0.12)
+            g.play(19,64,83);g.pedal(127);_=render(0.21)
+            g.play(19,64,0);g.pedal(0);_=render(gap)
+            g.pedal(127);_=render(0.36)
+            return rms(render(0.13))
+        }
+        let caught=recapture(0.015),cleared=recapture(0.086)
+        print("Brief catch versus full pedal change",caught,cleared)
+        precondition(caught>0.001 && cleared<caught*0.1)
+        precondition(dry[1]>dry[0]*0.05 && dry[2]>dry[3] && dry[3]<dry[1]*0.005)
+        precondition(half[2]>dry[2] && wet[2]>half[2] && wet[3]>dry[3]*50 && wet[4]<wet[3]*0.01)
+        func overlap(_ a:Bool,_ b:Bool)->[Float] {
+            g.reset();_=render(0.12)
+            if a {g.play(1,60,76)}
+            _=render(0.25);g.play(1,60,0)
+            if b {g.play(2,67,76)}
+            return render(0.18)
+        }
+        let a=overlap(true,false),b=overlap(false,true),both=overlap(true,true)
+        let residual=rms(a.indices.map{a[$0]+b[$0]-both[$0]})
+        precondition(rms(a)>0.0001 && rms(b)>0.0001 && residual<0.1*rms(both))
+        print("overlap RMS",rms(a),rms(b),rms(both),"residual",residual)
+        // Isolate a held voice in a simultaneous attack, clearing the other
+        // string by its id. Check both orders, including a pedal change.
+        func independent(_ extra:Bool,_ reverse:Bool,_ pedal:Bool)->[Float] {
+            g.reset();_=render(0.18)
+            if pedal {g.pedal(127)}
+            if extra && reverse {g.play(71,60,83)}
+            g.play(72,67,78)
+            if extra && !reverse {g.play(71,60,83)}
+            _=render(0.19)
+            if extra {g.play(71,60,0)}
+            _=render(0.26)
+            if pedal {g.pedal(0)}
+            _=render(0.89)
+            return render(0.18)
+        }
+        for wet in [false,true] {
+            let solo=independent(false,false,wet)
+            let pair=independent(true,false,wet)
+            let swapped=independent(true,true,wet)
+            let error=rms(zip(pair,solo).map(-))/rms(solo)
+            print("Held voice after adjacent release",wet,"relative RMS error",error)
+            precondition(rms(solo)>0.001 && error<0.015 && rms(zip(pair,swapped).map(-))<0.0001)
+        }
+        // A late lift from the first attack must not damp a restrike.
+        g.reset();_=render(0.22)
+        g.play(81,64,76);_=render(0.18)
+        g.play(82,64,76);_=render(0.04);g.play(81,64,0)
+        _=render(0.83)
+        let repeated=rms(render(0.12))
+        g.play(82,64,0);_=render(0.98)
+        precondition(repeated>0.001 && rms(render(0.12))<repeated*0.01)
+        func stroke(_ strength:Int,_ enabled:Int32)->[Float] {
+            ivoryAcoustics(g.piano,enabled)
+            g.reset();_=render(0.12)
+            g.pedal(127);g.play(1,62,strength)
+            _=render(0.02)
+            return render(0.35)
+        }
+        let clean=stroke(75,0),resonant=stroke(75,1)
+        let added=rms(zip(clean,resonant).map(-))
+        print("body + strings",added,"versus",rms(clean))
+        precondition(added>0.00001 && added<0.6*rms(clean))
+        for boundary in [53,73,93] {
+            let a=stroke(boundary-1,0),b=stroke(boundary,0)
+            let step=rms(zip(a,b).map(-))/rms(a)
+            print("velocity step",boundary,step)
+            precondition(step<0.18)
+        }
+        ivoryAcoustics(g.piano,1)
+        for path in CommandLine.arguments.dropFirst(2) {
+            try checkTails(URL(fileURLWithPath:path),g)
+        }
+        let file=root.appendingPathComponent("line.json")
+        guard FileManager.default.fileExists(atPath:file.path) else {return}
+        let rows=try JSONDecoder().decode([[Double]].self,from:Data(contentsOf:file))
+        let notes=rows.enumerated().map{i,n -> Note in
+            var note=Note(id:i,track:0,pitch:Int(n[2]),velocity:Int(n[3]),start:n[0],end:n[1],release:n[1])
+            if n.count>5 {
+                note.reading=PianoReading(source:.attack,heard:note.pitch,check:false,repeated:false,
+                                          bass:n[4]<0 ? nil:Int(n[4]),harmony:n[5]<0 ? nil:Int(n[5]))
+            }
+            return note
+        }
+        var score=Score.demo
+        score.study=nil;score.notes=notes;score.duration=226.626;score.isAudio=true;score.isolatedPiano=Data()
+        let keys=Fingering.arrange(score,tracks:[0],version:.line)
+        let performance=Motion(keys,fixed:Set(keys[score.exercise!].map(\.id))).apply(keys)
+        let plan=PedalPlan.make(performance,events:[],focus:[0],duration:226.626,bpm:85)
+        print("pedal events",plan.events.count,plan.events.filter{43...45 ~= $0.time})
+        var stripped=performance
+        for i in stripped.indices {stripped[i].reading=nil}
+        let old=PedalPlan.make(stripped,events:[],focus:[0],duration:226.626,bpm:85)
+        let shifted=plan.events.filter{e in !e.down && !old.events.contains{abs($0.time-e.time)<0.01}}.count
+        print("harmonic plan changed lifts",shifted)
+        precondition(zip(plan.events,plan.events.dropFirst()).allSatisfy{$0.time<$1.time && $0.down != $1.down})
+        let start=43.2,stop=54.4
+        let format=Grand.format
+        let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount((stop-start+1.3)*44100))!
+        buffer.frameLength=buffer.frameCapacity
+        g.reset();_=render(0.12)
+        var events=[(Double,Int,Int,Int)]()
+        for n in performance where n.start>=start && n.start<stop {
+            events.append((n.start,n.id,n.pitch,n.velocity));events.append((min(n.end,stop),n.id,n.pitch,0))
+        }
+        for e in plan.events where e.time>=start && e.time<stop {events.append((e.time,-1,0,e.down ? 127:0))}
+        events.append((stop,-1,0,0))
+        var pos=0
+        func fill(_ end:Int) {
+            if end<=pos {return}
+            ivoryRender(g.piano,buffer.floatChannelData![0]+pos,buffer.floatChannelData![1]+pos,Int32(end-pos))
+            pos=end
+        }
+        for (t,id,key,vel) in events.sorted(by:{$0.0<$1.0}) {
+            fill(Int((t-start)*44100))
+            if id<0 {g.pedal(vel)} else {g.play(id,key,vel)}
+        }
+        fill(Int(buffer.frameLength))
+        let output=try AVAudioFile(forWriting:root.appendingPathComponent("preview.wav"),settings:AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:44100,channels:2,interleaved:true)!.settings)
+        try output.write(from:buffer)
+    }
+}

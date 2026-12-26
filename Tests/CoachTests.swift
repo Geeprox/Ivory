@@ -1,0 +1,946 @@
+import Foundation
+import QuartzCore
+import SwiftUI
+import Metal
+
+@main enum CoachTests {
+    @MainActor static func checkCoach(_ root:URL) throws {
+        func student(_ study:Study,_ mode:Mode = .tempo)->Lesson {
+            let app=Lesson(store:nil)
+            app.song=study.score;app.focus=[0];app.ready=true
+            app.studyRun(mode)
+            return app
+        }
+        func perform(_ app:Lesson,issue:TrainingSkill?=nil,at index:Int=4,delta:Double=0.05,when:Date=Date()) {
+            let bounds=app.segment?.span ?? app.cues.indices
+            for i in bounds {
+                let cue=app.cues[i]
+                if i==index && issue == .pitch {
+                    app.results.wrongKey(44,at:cue.time,expected:cue.notes.first,rate:app.rate)
+                }
+                for n in cue.notes {
+                    var d=0.0
+                    if i==index {
+                        if issue == .sync {d=n.left ? delta:-delta}
+                        if issue == .timing {d=delta}
+                    }
+                    let lift=i==index-1 && issue == .legato ? 0.22:0.0
+                    app.results.hit(n,at:n.start+d*app.rate,stamp:n.start/app.rate+d,rate:app.rate,free:app.mode == .wait)
+                    app.results.release(n.pitch,at:n.end/app.rate-lift)
+                }
+            }
+            if issue == .pedal {
+                app.results.pedalErrors.append((app.cues[index].time,"抬踏板的时机不对"));app.pedalMisses=1
+            }
+            app.pause(finishing:true);app.assess(finished:true,at:when);app.report=true
+        }
+        let app=student(.together)
+        app.oct=3
+        guard app.studyKeys(app.cues[0])=="A + Q",app.studyKeys(app.cues[7])=="K + I" else {throw ImportError.bad("Keyboard hand labels")}
+        perform(app,issue:.sync)
+        guard let plan=app.coaching,plan.skill == .sync,plan.target==4,plan.span==2..<7,
+              plan.prompt.contains("左手"),plan.rate==0.75,app.review.maxSync==100 else {throw ImportError.bad("Sync plan")}
+        let slow=student(.together)
+        slow.revisits=app.revisits
+        slow.rate=0.5;perform(slow,issue:.pitch,at:2)
+        guard slow.revisits==app.revisits,slow.coaching?.skill == .pitch else {throw ImportError.bad("Slower miss replaced original goal")}
+        slow.studyRun(.tempo);perform(slow)
+        guard slow.review.steady,slow.revisits==app.revisits,slow.nextReview()?.speed==1 else {throw ImportError.bad("Slower pass cleared original goal")}
+        var chord=[Note](),played=Practice()
+        let offsets=[0.17,-0.145,0.16,0.07]
+        for (i,pitch) in [48,55,60,64].enumerated() {
+            let note=Note(id:i,track:0,pitch:pitch,velocity:72,start:1,end:1.5,release:1.5,left:i<2)
+            chord.append(note)
+            played.hit(note,at:1+offsets[i],stamp:1+offsets[i],rate:1,free:false)
+        }
+        let full=Review(played,cues:Cue.group(chord),section:0..<2,study:nil,finished:true)
+        guard let split=full.focus,split.issue == .sync,split.measures[.sync] == -305,
+              split.offset(left:true,for:.sync) == -145,split.offset(left:false,for:.sync)==160
+        else {throw ImportError.bad("Chord graphic uses a different hand pair")}
+        var outside=Practice()
+        outside.wrongKey(55,at:1.30,expected:chord[1],rate:1)
+        for n in chord {outside.omit(n)}
+        let late=Review(outside,cues:Cue.group(chord),section:0..<2,study:nil,finished:true)
+        guard let missed=late.focus,missed.issue == .timing,missed.offset(left:true,for:.timing)==300,
+              missed.offset(left:false,for:.timing)==nil,missed.offset(left:true,for:.sync)==nil
+        else {throw ImportError.bad("Out-of-window attack displayed as on time")}
+        print("Hand split matches the selected pair, +300 ms and missing hand distinguished, slower full takes preserve pending goal")
+        let layout=Report(lesson:app).background(Color(white:0.125)).environment(\.colorScheme,.dark)
+        let renderer=ImageRenderer(content:layout)
+        renderer.scale=2
+        guard let output=renderer.cgImage,
+              let data=NSBitmapImageRep(cgImage:output).representation(using:.png,properties:[:]) else {throw ImportError.bad("Coach preview missing")}
+        print("Coach preview",output.width,output.height)
+        try data.write(to:root.appendingPathComponent("coach-review.png"))
+        let saved=try JSONEncoder().encode(app.learner.traces)
+        app.report=false;app.openReport();app.assess(finished:true)
+        guard Learner(saved).traces.first?.mastery==app.learner.traces.first?.mastery,
+              Learner(Data([0xff])).traces.isEmpty else {throw ImportError.bad("Repeated review changed history")}
+        app.listen(.focus)
+        guard app.listening == .focus,app.playbackTrack.events.filter({$0.value>0}).count==10 else {throw ImportError.bad("Focus preview range")}
+        app.followCoach()
+        guard app.listening==nil,app.mode == .tempo,app.countIn==2,app.segment?.span==2..<7,
+              app.playing,app.exercise?.skill == .sync else {throw ImportError.bad("Sync lost timed practice")}
+        perform(app,issue:.sync,delta:-0.055)
+        guard let repeatPlan=app.coaching,repeatPlan.target==4,repeatPlan.span==3..<6,repeatPlan.rate==0.5,
+              repeatPlan.prompt.contains("右手"),!repeatPlan.evidence.contains("→") else {throw ImportError.bad("Repeated hand split")}
+        app.followCoach();perform(app)
+        guard app.coaching?.step == .confirm,!app.studied,app.steady.isEmpty else {throw ImportError.bad("Short practice marked complete")}
+        app.followCoach();perform(app)
+        guard app.coaching?.step == .restore,app.coaching?.context.wholeStudy==true else {throw ImportError.bad("Missing transfer")}
+        app.followCoach()
+        guard !app.loop,app.segment==nil,app.rate==1,app.mode == .tempo,app.countIn==2,
+              app.playing,app.completed.isEmpty else {throw ImportError.bad("Transfer left original context")}
+        guard app.nextReview()?.group==5 else {throw ImportError.bad("Lost original position in curriculum")}
+        perform(app)
+        guard let passed=app.revisits.first?.passed,app.nextReview(at:passed.addingTimeInterval(86399))==nil,
+              let due=app.nextReview(at:passed.addingTimeInterval(86400)),due.group==5,due.speed==1,
+              app.reviewNote?.contains("24") == true else {throw ImportError.bad("Retention window")}
+        let nextDay=student(.together)
+        nextDay.revisits=StudyReview.decode(try JSONEncoder().encode(app.revisits))
+        guard nextDay.nextReview(at:passed.addingTimeInterval(86401))==due else {throw ImportError.bad("Next-session exercise lost")}
+        nextDay.rate=0.5;perform(nextDay,when:passed.addingTimeInterval(86401))
+        print("Retest half speed",nextDay.review.steady,nextDay.review.maxGap ?? -1,nextDay.review.longestTransfer)
+        guard nextDay.review.steady,nextDay.revisits==[due] else {throw ImportError.bad("Slower pass changed retest")}
+        nextDay.studyRun(.tempo);perform(nextDay,issue:.legato,at:10,when:passed.addingTimeInterval(86401))
+        guard !nextDay.review.steady,nextDay.coaching?.skill == .legato,nextDay.revisits==[due] else {throw ImportError.bad("Early release at thumb turn")}
+        nextDay.rate=1;nextDay.studyRun(.tempo);perform(nextDay,when:passed.addingTimeInterval(86402))
+        print("Retest full speed",nextDay.review.steady,nextDay.review.maxGap ?? -1,nextDay.reviewNote ?? "")
+        guard nextDay.revisits.isEmpty,nextDay.reviewNote?.contains("复测通过")==true else {throw ImportError.bad("Retest still listed")}
+        app.pause()
+        let short=student(.rightScale)
+        short.begin(Segment(span:3..<8,phrase:nil),mode:.tempo,rate:0.5)
+        perform(short,issue:.timing,at:3,delta:-0.125)
+        guard short.coaching?.skill == .timing,short.coaching?.span==3..<6,
+              short.coaching?.rate==0.5,short.review.focus?.measures[.timing] == -125 else {throw ImportError.bad("Phrase clipping or speed")}
+        short.followCoach();perform(short)
+        guard short.coaching?.evidence.contains("125 → 0")==true else {throw ImportError.bad("Lost same-speed comparison")}
+        short.followCoach();perform(short);short.followCoach()
+        guard short.segment?.span==3..<8,short.rate==0.5 else {throw ImportError.bad("Did not restore phrase")}
+        short.pause()
+        let delayed=student(.rightFive)
+        perform(delayed,issue:.timing,delta:0.155)
+        guard delayed.coaching?.skill == .timing,delayed.review.focus?.measures[.legato] ?? 0 > 120
+        else {throw ImportError.bad("A late note was treated as a premature release")}
+        for skill in [TrainingSkill.pitch,.legato,.pedal] {
+            let other=student(skill == .pedal ? .change:.rightFive,skill == .legato ? .tempo:.wait)
+            perform(other,issue:skill,at:2)
+            guard other.coaching?.skill==skill else {throw ImportError.bad("Skill missing "+skill.rawValue)}
+            other.followCoach()
+            guard other.mode==skill.retryMode else {throw ImportError.bad("Wrong feedback mode")}
+            if skill == .pedal {
+                guard other.pedalMode == .manual,other.segment?.span==other.cues.indices,
+                      other.upper==other.song.duration else {throw ImportError.bad("Damper exercise clipped")}
+            }
+            other.pause()
+        }
+        for k in 0...3 {
+            let skip=student(.rightFive)
+            if k==0 {skip.results.acoustic=true}
+            if k==1 {skip.results.interrupted=true}
+            if k==2 {skip.assess(finished:false)}
+            else if k==3 {skip.mark=skip.upper;skip.tick()}
+            else {perform(skip,issue:.pitch)}
+            guard skip.learner.traces.isEmpty,skip.coaching==nil else {throw ImportError.bad("Unreliable observation counted")}
+            skip.pause()
+        }
+        print("Adaptive coach: sync 100 ms, repeated miss, 5 to 3 groups, two checks, original lesson and phrase restored. 24h simulated return, speed guard, timing, pitch, legato, pedal, replay and evidence gates passed.")
+    }
+    static func checkThumbTurns() throws {
+        let app=Lesson(store:nil)
+        app.song=Study.together.score;app.focus=[0];app.ready=true;app.rebuild()
+        let cues=app.cues
+        func require(_ ok:Bool,_ issue:String)throws {
+            if !ok {throw ImportError.bad("Thumb turn: "+issue)}
+        }
+        let expected=[3:(false,true),5:(true,false),10:(true,true),12:(false,false)]
+        for i in cues.indices.dropFirst() {
+            let turns=app.turns(from:cues[i-1],to:cues[i])
+            if let (left,under)=expected[i] {
+                try require(turns.count==1 && turns[0].to.left==left && turns[0].under==under,"wrong hand or motion at group \(i+1)")
+                let early=app.turnTip(cues[i-1]),now=app.turnTip(cues[i])
+                try require(early != nil && now != nil && early != now,"no preparation or arrival cue")
+                let partial=Cue(time:cues[i].time,notes:cues[i].notes.filter{$0.left != left})
+                try require(app.turnTip(partial)==nil,"already answered hand")
+            } else {
+                try require(turns.isEmpty,"extra turn at group \(i+1)")
+            }
+        }
+        var position=0
+        for destination in [3,5,10,12,3] {
+            let jump=app.nextTurn(in:cues,after:position)
+            try require(jump?.index==destination,"jump or wrap across lines")
+            position=destination
+        }
+        let firstTurn=app.transition(cues,at:3)
+        app.openDesk()
+        app.hearPhrase(firstTurn)
+        try require(app.previewTurnTip==app.turnTip(cues[2]) && app.exampleIndex==2,"missing preparation in preview")
+        RunLoop.main.run(until:Date().addingTimeInterval(0.94))
+        try require(app.previewTurnTip==app.turnTip(cues[3]) && app.exampleIndex==3,"missing arrival in preview")
+        app.hearPhrase(cues[3...4])
+        try require(app.exampleIndex==3 && app.previewTurnTip==nil,"hint from the previous pair leaked into preview")
+        RunLoop.main.run(until:Date().addingTimeInterval(0.94))
+        try require(app.exampleIndex==4 && app.previewTurnTip==nil,"hint from the next pair leaked into preview")
+        app.stopExample()
+        try require(app.exampleIndex==nil && app.previewTurnTip==nil,"preview hint did not clear")
+        app.rehearseTransition(firstTurn)
+        try require(app.playing && app.rate==0.5 && app.mode == .wait,"two-group drill did not start")
+        for i in 2...3 {
+            app.mark=cues[i].time;app.tick()
+            guard let current=app.waiting,let right=current.notes.first(where:{!$0.left}),
+                  let left=current.notes.first(where:{$0.left}),let tip=app.turnTip(current)
+            else {throw ImportError.bad("Missing turn in two-hand drill")}
+            try require(tip.contains("准备") == (i==2) && tip.contains("右手拇指"),"turn on wrong stroke")
+            app.key(right.pitch,80)
+            try require(app.waiting?.notes.map(\.id)==[left.id] && app.waiting.flatMap(app.turnTip)==nil,
+                        "still coaching a hand that already played")
+            app.key(left.pitch,80);app.key(left.pitch,0);app.key(right.pitch,0)
+            try require(app.waiting==nil,"two-hand drill stuck")
+        }
+        app.pause()
+        app.hints=false
+        try require(app.turnTip(cues[2])==nil,"hints disabled")
+        app.hints=true
+        app.mode = .memory
+        try require(app.turnTip(cues[2])==nil,"memory exercise")
+        app.mode = .wait
+        app.range(cues[3].time-0.05,cues[4].time+0.05)
+        try require(app.turnTip(cues[3])==nil && app.turnTip(cues[4])==nil,"leaked across practice boundary")
+        app.cancelLoop()
+        var a=cues[2].notes.first{!$0.left}!,b=cues[3].notes.first{!$0.left}!
+        a.pitch+=12;b.pitch+=12
+        a.start+=3;a.end+=3;b.start+=3;b.end+=3
+        let start=Cue(time:a.start,notes:[a]),finish=Cue(time:b.start,notes:[b])
+        try require(app.turns(from:start,to:finish).first?.under==true,"transposition")
+        try require(app.turns(from:Cue(time:a.start,notes:[a,b]),to:finish).isEmpty,"ambiguous chord")
+        a.end-=0.40
+        try require(app.turns(from:Cue(time:a.start,notes:[a]),to:finish).isEmpty,"explicit rest")
+        app.song=Study.leftFive.score;app.focus=[0];app.rebuild()
+        try require(app.cues.allSatisfy{app.turnTip($0)==nil},"ordinary five finger change")
+        try require(app.nextTurn(in:app.cues,after:0)==nil,"spurious shortcut")
+        print("Thumb turns: both hands, preparation, arrival, loop, memory, transposition and exclusions passed")
+    }
+    @MainActor static func checkReading(_ root:URL)throws {
+        _=NSApplication.shared
+        try checkThumbTurns()
+        let lesson=Lesson(store:nil)
+        let score=Study.together.score
+        let scale=Array(Cue.group(score.notes).prefix(8))
+        let middle=scale.flatMap(\.notes).filter{$0.pitch==60}
+        precondition(middle.count==2 && middle.allSatisfy{Notation.treble($0) != $0.left})
+        let right=Study.rightFive.score.notes,left=Study.leftFive.score.notes
+        let chord=Cue(time:scale[0].time,notes:[0,2,4].flatMap{ i -> [Note] in
+            var pair=[right[i],left[i]]
+            for j in pair.indices {
+                pair[j].id=i+j
+                pair[j].start=scale[0].time
+                pair[j].end=scale[1].time
+                pair[j].release=pair[j].end
+            }
+            return pair
+        })
+        let desk=ScoreDesk(lesson:lesson)
+        var stack=chord.notes.filter(\.left)
+        precondition(Notation.sharedStem(stack))
+        stack[0].end-=0.2
+        precondition(!Notation.sharedStem(stack))
+        for (label,first) in [("both",scale[0]),("chord",chord)] {
+            let group=[first]+Array(scale.dropFirst())
+            let reading=VStack(alignment:.leading,spacing:8) {
+                Notation(group:group,selected:0,offset:0,reveal:true,score:score,choose:{_ in})
+                desk.placement(first,left:false)
+                desk.placement(first,left:true)
+            }.frame(width:634).padding(24).background(Color(white:0.13)).environment(\.colorScheme,.dark)
+            let image=ImageRenderer(content:reading)
+            image.scale=2
+            guard let output=image.cgImage,output.width==1364,output.height<760,
+                  let data=NSBitmapImageRep(cgImage:output).representation(using:.png,properties:[:])
+            else {throw ImportError.bad("Unexpected reading layout")}
+            try data.write(to:root.appendingPathComponent("reading-"+label+".png"))
+            print("Reading preview",label,output.width,output.height)
+        }
+    }
+    static func checkImportedOverlap()throws {
+        let events:[UInt8]=[0x83,0x10,0x90,60,82,0x82,0x2c,0x90,72,88,
+                            12,0x80,60,0,0x82,0x3e,0x80,72,0,0,0xff,0x2f,0]
+        let file=Data([77,84,104,100,0,0,0,6,0,0,0,1,1,244,77,84,114,107,0,0,0,UInt8(events.count)]+events)
+        let score=try MIDIReader.decode(file,title:"Overlap")
+        let edits=Dictionary(uniqueKeysWithValues:score.notes.map{($0.id,Assignment(left:false,finger:$0.pitch==60 ? 1:5))})
+        for version in [Arrangement.original,.playable] {
+            let keys=Fingering.arrange(score,tracks:[0],version:version,edits:edits)
+            let motion=Motion(keys,fixed:Set(edits.keys),simplify:version == .playable)
+            let played=motion.apply(keys)
+            let queue=Grand.sequence(played,plan:PedalPlan(),from:0)
+            let t=played[1].start+0.005
+            let frame=Performance(StageInput(time:t,notes:played,motion:motion),size:V2(1280,800))
+            let sounding=Set(queue.filter{Double($0.frame)<=44100*t && $0.velocity>0}.map(\.id))
+                .subtracting(queue.filter{Double($0.frame)<=44100*t && $0.velocity==0}.map(\.id))
+            guard Set(frame.tips.keys)==Set(sounding.map(Int.init)),
+                  version != .original || (sounding.count==2 && abs(played[0].end-played[1].start-0.012)<1e-6) else {
+                throw ImportError.bad("Imported note-off differed from finger contact")
+            }
+            print("Imported 12ms",version,"loaded tips",frame.tips.count,"scheduled keys",sounding.count)
+        }
+    }
+    static func checkLibraryDrop(_ root:URL)throws {
+        let app=Lesson(store:nil)
+        let folder=root.appendingPathComponent("local-music")
+        let archive=root.appendingPathComponent("catalog-test.zip")
+        let file=root.appendingPathComponent("single.mid")
+        let partial=root.appendingPathComponent("POP909-fixture.zip")
+        app.scoreQuery="old"
+        guard !app.dropScores([]),!app.dropScores([partial,file]),app.scoreLinks.isEmpty,
+              !app.findingScore,!app.loading else {throw ImportError.bad("Mixed drop changed the library")}
+        app.loading=true
+        guard !app.dropScores([partial]),app.scoreLinks.isEmpty else {throw ImportError.bad("Interrupted import")}
+        app.loading=false
+        guard app.dropScores([partial]),app.findingScore,app.scoreScope == .pop,app.scoreQuery.isEmpty,
+              app.scoreLinks.count==1,!app.loading else {throw ImportError.bad("Stage treated ZIP as one song")}
+        app.scoreQuery="#909"
+        let before=PerformanceLibrary(linked:app.scoreLinks)
+        guard before.pop.count==2,before.search(app.scoreQuery,in:.pop).returnItem==nil,
+              app.dropScores([folder,archive,partial]),app.scoreLinks.count==3,
+              app.scoreQuery=="#909",!app.dropScores([file]) else {throw ImportError.bad("Lost query during library drop")}
+        let full=PerformanceLibrary(linked:app.scoreLinks)
+        guard full.pop.count==909,full.search(app.scoreQuery,in:app.scoreScope).returnItem?.title==PopScore.all.last?.title,
+              app.setScoreLinks([partial]),PerformanceLibrary(linked:app.scoreLinks).pop.count==2,
+              app.setScoreLinks([]),app.scoreLinks.isEmpty else {throw ImportError.bad("Full catalog search or unlink")}
+        app.findingScore=false
+        guard app.dropScores([folder]),app.scoreScope == .all,app.scoreQuery.isEmpty,
+              Lesson(store:nil).scoreLinks.isEmpty else {throw ImportError.bad("Library state leaked between lessons")}
+        let loose=root.appendingPathComponent("751.mid")
+        try Data(contentsOf:file).write(to:loose)
+        app.scoreQuery="花海"
+        guard app.dropScores([loose]),app.scoreScope == .pop,app.scoreQuery=="花海",
+              PerformanceLibrary(linked:app.scoreLinks).search(app.scoreQuery,in:.pop).returnItem?.title=="花海"
+        else {throw ImportError.bad("Single numbered drop failed to link the requested score")}
+        print("Stage and finder drops: 2 to 909 synthetic scores, query retained, unlink, mixed drop and import checks passed")
+    }
+    @MainActor static func checkDirectPractice(_ root:URL)throws {
+        let app=Lesson(store:nil)
+        app.volume=0
+        let xml=try MusicXML.read(root.appendingPathComponent("fixture.mxl"))
+        app.findScore(in:.pop)
+        guard app.findingScore,app.scoreScope == .pop,app.scoreQuery.isEmpty else {throw ImportError.bad("POP909 shortcut")}
+        app.load(xml,start:.practice)
+        guard !app.findingScore,app.mode == .wait,app.part == .both,app.playing,app.loop,
+              app.segment?.phrase==0,app.rate==0.5,let first=app.waiting,first.pitches.count>1,
+              app.stage.targets==first.pitches,!app.sequenced else {
+            throw ImportError.bad("Practice did not wait for the first chord")
+        }
+        let keys=first.pitches.sorted()
+        app.key(23,80);app.key(23,0)
+        guard app.waiting?.pitches==first.pitches,app.mistake==23 else {throw ImportError.bad("Wrong key advanced the music")}
+        app.key(keys[0],78);app.key(keys[0],0)
+        guard app.waiting?.pitches==Set(keys.dropFirst()) else {throw ImportError.bad("First key was missed while sound was starting")}
+        for key in keys.dropFirst() {app.key(key,75);app.key(key,0)}
+        guard app.waiting==nil,app.results.answered.isSuperset(of:first.notes.map(\.id)),app.playing else {
+            throw ImportError.bad("Correct chord did not advance the practice")
+        }
+        app.pause()
+        app.bookmark=2
+        app.rebuild(startPractice:true)
+        guard app.segment?.phrase==2,app.time==app.phrases[2].time else {throw ImportError.bad("Practice bookmark not restored")}
+        app.bookmark=999
+        app.rebuild(startPractice:true)
+        guard app.segment?.phrase==0 else {throw ImportError.bad("Stale bookmark did not fall back to start")}
+        app.load(try MIDIReader.read(root.appendingPathComponent("751.mid")),start:.practice)
+        guard app.waiting?.pitches==[60],app.bookmark==nil,app.segment?.phrase==0,app.results.total==0 else {
+            throw ImportError.bad("Song switch retained a different exercise")
+        }
+        app.findScore(in:.pop)
+        guard !app.playing,app.waiting==nil else {throw ImportError.bad("Opening search left practice active")}
+        print("PASS direct practice: open, first chord, wrong key, partial chord, advance, resume, stale bookmark and song change")
+    }
+    @MainActor static func checkSourceStage(_ root:URL)throws {
+        // No GLB or personal scores in this directory.
+        let shader=root.appendingPathComponent("Ivory.metal")
+        try Data(contentsOf:URL(fileURLWithPath:"Resources/Ivory.metal")).write(to:shader)
+        guard let device=MTLCreateSystemDefaultDevice() else {throw ImportError.bad("Metal unavailable")}
+        let renderer=try Renderer(device,source:shader)
+        let lesson=Lesson(store:nil)
+        lesson.song=Study.together.score;lesson.focus=lesson.song.initialTracks
+        lesson.rebuild()
+        lesson.time=lesson.cues[2].time+0.08
+        let w=1200,h=750
+        let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:w,height:h,mipmapped:false)
+        desc.usage=[.renderTarget,.shaderRead]
+        let frame=Performance(lesson.stage,size:V2(Float(w),Float(h)))
+        guard let texture=device.makeTexture(descriptor:desc),let cmd=renderer.encode(frame,to:texture),
+              frame.labels.count>=2 else {throw ImportError.bad("Missing hand or label")}
+        cmd.commit();cmd.waitUntilCompleted()
+        if let err=cmd.error {throw err}
+        let bitmap=CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                                space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:bitmap),let dst=ctx.data
+        else {throw ImportError.bad("Missing bitmap")}
+        texture.getBytes(dst,bytesPerRow:w*4,from:MTLRegionMake2D(0,0,w,h),mipmapLevel:0)
+        guard let image=ctx.makeImage(),let data=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:])
+        else {throw ImportError.bad("Missing Metal image")}
+        try data.write(to:root.appendingPathComponent("source-stage.png"))
+        print("PASS Metal source-only mesh and labels",frame.labels.count)
+    }
+    @MainActor static func checkWaitingDemo(_ root:URL)throws {
+        let lesson=Lesson(store:nil)
+        lesson.song=try MusicXML.read(root.appendingPathComponent("fixture.mxl"))
+        lesson.focus=lesson.song.initialTracks
+        lesson.mode = .show
+        lesson.version = .original
+        lesson.rebuild()
+        lesson.audioOutputDelayed(demo:nil)
+        guard !lesson.playing else {throw ImportError.bad("unrequested silent autoplay")}
+        let request=lesson.auditionID
+        lesson.audioOutputDelayed(demo:request)
+        guard lesson.playing,lesson.visualDemo,!lesson.sequenced,!lesson.stage.notes.isEmpty else {
+            throw ImportError.bad("silent rehearsal did not open on a stalled output")
+        }
+        lesson.pause()
+        lesson.audioOutputDelayed(demo:request)
+        guard !lesson.playing else {throw ImportError.bad("pause restarted a delayed demo")}
+        lesson.findScore()
+        lesson.audioOutputDelayed(demo:lesson.auditionID)
+        guard !lesson.playing,lesson.findingScore,lesson.scoreScope == .personal else {
+            throw ImportError.bad("background demo or wrong default search")
+        }
+        lesson.findingScore=false
+        let old=lesson.auditionID
+        lesson.seek(1)
+        lesson.audioOutputDelayed(demo:old)
+        guard !lesson.playing else {throw ImportError.bad("seek restarted a delayed demo")}
+        print("PASS search playback: default scores, pending demo, silent stage, pause, finder and seek")
+    }
+    static func testSearchPlayback(_ root:URL)throws {
+        let lesson=Lesson(store:nil)
+        // Keep the test instance silent. Do not change system volume.
+        lesson.volume=0
+        func untilReady() {
+            let end=Date().addingTimeInterval(20)
+            while !lesson.ready && !lesson.audioFailed && Date()<end {
+                RunLoop.main.run(until:Date().addingTimeInterval(0.015))
+            }
+            precondition(lesson.ready,"Test engine unavailable")
+        }
+        let xml=try MusicXML.read(root.appendingPathComponent("fixture.mxl"))
+        lesson.findingScore=true
+        lesson.load(xml,start:.demonstration)
+        untilReady()
+        precondition(!lesson.findingScore && lesson.playing && lesson.mode == .show && lesson.part == .both)
+        let time=lesson.time
+        RunLoop.main.run(until:Date().addingTimeInterval(0.12))
+        lesson.tick()
+        precondition(lesson.time>time && !lesson.stage.notes.isEmpty)
+        lesson.pause()
+        lesson.findScore()
+        precondition(lesson.findingScore && lesson.scoreQuery.isEmpty && lesson.scoreScope == .personal,
+                     "open unfiltered scores without transcription results")
+        lesson.findingScore=false
+        lesson.load(xml,start:.demonstration)
+        lesson.pause()
+        untilReady()
+        precondition(!lesson.playing,"Delayed play after cancellation")
+        lesson.load(xml,start:.demonstration)
+        lesson.load(Study.leftFive.score)
+        untilReady()
+        precondition(!lesson.playing && lesson.song.study == .leftFive,"Stale load started another lesson")
+        lesson.studyRun(.show)
+        guard lesson.sequenced else {throw ImportError.bad("Piano study lost render clock")}
+        lesson.range(0.6,0.95)
+        guard lesson.sequenced && lesson.loop else {throw ImportError.bad("Loop start lost render clock")}
+        lesson.cancelLoop()
+        guard lesson.sequenced && lesson.playing && !lesson.loop else {throw ImportError.bad("Loop cancellation lost render clock")}
+        lesson.openDesk()
+        lesson.changeRate(0.5)
+        precondition(lesson.deskCues.count==9)
+        precondition(lesson.deskLine(count:9,index:4)==0..<5 && lesson.deskLine(count:9,index:5)==5..<9)
+        lesson.hearPhrase(lesson.deskCues[...])
+        guard lesson.exampleIndex==0 else {throw ImportError.bad("Desk failed to start preview")}
+        lesson.stopExample()
+        RunLoop.main.run(until:Date().addingTimeInterval(0.10))
+        precondition(lesson.exampleIndex==nil && !lesson.playing)
+        lesson.changeRate(1)
+        let pair=lesson.transition(lesson.deskCues,at:5)
+        lesson.hearPhrase(pair)
+        precondition(lesson.exampleIndex==4)
+        RunLoop.main.run(until:Date().addingTimeInterval(0.92))
+        precondition(lesson.exampleIndex==5)
+        RunLoop.main.run(until:Date().addingTimeInterval(0.88))
+        precondition(lesson.exampleIndex==nil && !lesson.playing)
+        lesson.hearPhrase(lesson.transition(lesson.deskCues,at:0))
+        precondition(lesson.exampleIndex==0)
+        lesson.stopExample()
+        lesson.hearPhrase(lesson.transition(lesson.deskCues,at:8))
+        precondition(lesson.exampleIndex==7)
+        lesson.stopExample()
+        let both=Cue.group(Study.together.score.notes)[0]
+        precondition(Notation.hint(both,left:true)=="C3 · 5" && Notation.hint(both,left:false)=="C4 · 1")
+        let chord=Cue(time:0,notes:[4,0,2].map {Study.rightFive.score.notes[$0]})
+        precondition(Notation.hint(chord,left:false)=="1 3 5" && Notation.hint(chord,left:true).isEmpty)
+        lesson.rehearseTransition(pair)
+        precondition(lesson.segment?.span==4..<6 && lesson.rate==0.5 && lesson.mode == .wait)
+        precondition(lesson.deskCues.map(\.time)==pair.map(\.time) && !lesson.desk)
+        lesson.pause()
+        guard !lesson.canComparePedal(pair) else {throw ImportError.bad("Dry scale advertised a pedal contrast")}
+        lesson.load(Study.change.score);untilReady()
+        lesson.openDesk();lesson.changeRate(1);lesson.changePedal(.off)
+        let change=lesson.transition(lesson.deskCues,at:1)
+        guard let clip=lesson.pedalComparison(change),let g=Grand.select(.modelB),g.bank == .modelB else {throw ImportError.bad("Damper A/B missing")}
+        let dry=clip.steps.filter{$0.frame<clip.second}
+        let wet=clip.steps.filter{$0.frame>=clip.second && $0.id>=0}
+        guard dry.count==4,wet.count==4,zip(dry,wet).allSatisfy({a,b in
+            a.id==b.id && a.pitch==b.pitch && a.velocity==b.velocity && b.frame-a.frame==clip.second
+        }) else {throw ImportError.bad("Damper A/B changed a key")}
+        let count=Int(clip.second)+80000
+        ivoryAcoustics(g.piano,0)
+        var l=[Float](repeating:0,count:count),r=l
+        guard g.schedule(clip.steps,rate:1,automatic:true) else {throw ImportError.bad("Damper A/B failed to render")}
+        ivoryRender(g.piano,&l,&r,Int32(count))
+        func rms(_ start:Int)->Double {
+            var sum=0.0
+            for i in start+68355..<start+75852 {sum+=Double(l[i]*l[i]+r[i]*r[i])}
+            return sqrt(sum/14994)
+        }
+        print("Model B first note 1.55–1.72 s dry / pedal RMS",rms(0),rms(Int(clip.second)))
+        guard rms(Int(clip.second))>max(1e-6,2*rms(0)) else {throw ImportError.bad("Inaudible damper contrast")}
+        lesson.hearPedalComparison(change)
+        guard lesson.phrasePreview?.pass == .dry else {throw ImportError.bad("Missing dry pass")}
+        RunLoop.main.run(until:Date().addingTimeInterval(Double(clip.second)/44100+0.12))
+        guard lesson.phrasePreview?.pass == .pedal else {throw ImportError.bad("Missing sustained pass")}
+        lesson.stopExample()
+        RunLoop.main.run(until:Date().addingTimeInterval(0.32))
+        guard lesson.phrasePreview==nil,lesson.pedalMode == .off else {throw ImportError.bad("Preview changed practice")}
+        lesson.load(Study.middle.score);untilReady()
+        lesson.studyRun(.tempo)
+        for n in lesson.targets {
+            let onset=lesson.beatClock-lesson.mark+n.start+(n.id==1 ? 0.13:0)
+            lesson.key(n.pitch,80,stamp:onset);lesson.key(n.pitch,0,stamp:onset+0.40)
+        }
+        lesson.mark=lesson.upper;lesson.tick()
+        guard lesson.coaching?.skill == .timing else {throw ImportError.bad("Live timing advice")}
+        lesson.listen(.focus)
+        guard lesson.listening == .focus,lesson.playbackTrack.events.isEmpty else {throw ImportError.bad("Focus example not scheduled on audio engine")}
+        RunLoop.main.run(until:Date().addingTimeInterval(0.18));lesson.tick()
+        guard lesson.replayProgress>0 else {throw ImportError.bad("Preview clock stopped")}
+        lesson.followCoach()
+        guard lesson.playing,lesson.listening==nil,lesson.mode == .tempo,lesson.countIn==2 else {throw ImportError.bad("Focus example interrupted count-in")}
+        lesson.pause()
+        print("Both hands, chord order, first and last pair, and cross-line two-cue preview and practice passed")
+        print("Finder selection started demonstration and advanced the piano roll. Pause and replacement suppressed stale autoplay.")
+    }
+    static func testPhraseTiming() {
+        let lesson=Lesson(store:nil)
+        var score=Study.rightFive.score
+        score.study=nil;score.meter="3/4"
+        score.tempos=[Tempo(beat:0,time:0,bpm:120),Tempo(beat:3,time:1.5,bpm:60)]
+        score.notes[0].start=0.25;score.notes[0].end=0.92
+        score.notes[1].start=0.37;score.notes[1].end=0.46
+        lesson.song=score;lesson.focus=[0]
+        lesson.notes=score.notes;lesson.cues=Cue.group(score.notes)
+        lesson.fullPedalPlan=PedalPlan(events:[PedalEvent(time:0.25,down:true),PedalEvent(time:1.21,down:false)],recorded:true)
+        lesson.rate=0.5
+        let phrase=lesson.phraseSteps(lesson.cues)
+        let strikes=phrase.filter{$0.id>=0 && $0.velocity>0}
+        precondition(strikes.count==9 && strikes[1].frame==5292)
+        precondition(phrase[0].id<0 && phrase[0].velocity==127)
+        precondition(phrase.first{$0.id==0 && $0.velocity==0}?.frame==29547)
+        precondition(phrase.first{$0.id<0 && $0.velocity==0}?.frame==42336)
+        lesson.clicks=false
+        lesson.preparePulse()
+        precondition(lesson.countIn==2 && lesson.mark == -0.5)
+        lesson.advancePulse(-0.5);lesson.advancePulse(0)
+        precondition(lesson.countIn==1 && lesson.nextClick==0.5)
+        lesson.advancePulse(0.25)
+        precondition(lesson.countIn==0 && lesson.nextClick==0.5)
+        lesson.advancePulse(1.59)
+        precondition(lesson.meter.pulses==3 && lesson.beatNumber==4 && lesson.nextClick==2.5)
+        lesson.time=1.82;lesson.preparePulse()
+        precondition(lesson.nextClick==2.5 && lesson.countIn==0)
+        lesson.song.meter="6/8";lesson.preparePulse()
+        precondition(lesson.meter.pulses==2 && lesson.nextClick==3)
+        print("Nine-group desk preview, held voices, pickup, tempo change, delayed frame and 6/8 resume passed")
+    }
+    static func testPedalEntry() {
+        let p=Lesson(store:nil)
+        p.song=Study.change.score;p.focus=[0];p.ready=true
+        p.studyRun(.wait)
+        let next=p.cues[1].time
+        p.seek(next)
+        p.mark=next;p.tick()
+        precondition(p.waiting != nil && p.pedalDue?.down==true)
+        let cue=PedalCue(plan:p.pedalPlan,time:next+0.215,rate:1,limit:p.upper,manual:0,due:p.pedalDue,holdForKey:true)
+        precondition(cue.subtitle=="落键后踩下")
+        p.key(p.cues[1].notes[0].pitch,78)
+        p.mark=next+0.24;p.tick()
+        precondition(p.pedalTarget?.down==true && p.pedalMisses==0)
+        p.pedalInput(shift:true)
+        precondition(p.pedalHits==1 && p.pedalMisses==0 && p.pedalDue?.down==false)
+        p.pause()
+        print("Mid-pedal entry skipped only the previous lift and required the next real press")
+    }
+    static func testPrintedMusic(_ root:URL)throws {
+        func check(_ test:Bool,_ name:String) {
+            if !test {print("FAIL",name);exit(1)}
+        }
+        let lesson=Lesson(store:nil)
+        lesson.load(try MusicXML.read(root.appendingPathComponent("fixture.mxl")))
+        check(lesson.targets.count==10 && lesson.muted==[0] && lesson.phrases.count==4,"piano staves only")
+        check(lesson.pedalPlan.recorded && lesson.pedalPlan.events.count==4,"written pedal")
+        lesson.selectVersion(.line)
+        check(lesson.notes.map(\.pitch)==[65,64,62,65,64,62],"upper staff melody")
+        lesson.toggleFocus(2,solo:true)
+        check(lesson.notes.map(\.pitch)==[67,67],"solo lower staff")
+        lesson.defaultTracks()
+        lesson.selectVersion(.original)
+        lesson.changePart(.left)
+        check(lesson.targets.map(\.pitch)==[67,67],"restore and isolate left hand")
+        lesson.ready=true
+        lesson.firstPhrase()
+        check(lesson.segment?.span.count==1 && lesson.pedalPlan.recorded,"practice a measure")
+        lesson.pause()
+        print("Printed melody, pedal, solo, restore, hands and phrase practice passed")
+        if FileManager.default.fileExists(atPath:MIDIReader.nightURL.path) {
+            let p=Lesson(store:nil)
+            p.load(try MIDIReader.nightPiano(MIDIReader.nightURL))
+            p.ready=true
+            p.firstPhrase()
+            let phrase=p.cues[p.segment?.span ?? 0..<0].flatMap(\.notes)
+            print("GarageBand exercise",phrase.map{($0.label,$0.finger)})
+            check(p.focus==[6,7] && p.muted.count+2==p.song.tracks.count,"only piano tracks")
+            check(Score.fivePosition(phrase)==0..<5 && phrase.map(\.finger)==[1,3,2,1,5],"recommended opening")
+            p.pause()
+        }
+    }
+    @MainActor static func main() throws {
+        setbuf(stdout,nil)
+        let root=URL(fileURLWithPath:CommandLine.arguments[1])
+        do {
+            try checkCoach(root)
+            try checkLibraryDrop(root)
+            try checkWaitingDemo(root)
+            try checkDirectPractice(root)
+            try checkSourceStage(root)
+            if ProcessInfo.processInfo.environment["IVORY_COACH_DEBUG"]=="1" {return}
+            try checkReading(root)
+            try checkImportedOverlap()
+        } catch {print("FAIL:",error);exit(1)}
+        testPhraseTiming()
+        testPedalEntry()
+        do {try testSearchPlayback(root)} catch {print("FAIL:",error);exit(1)}
+        func exercise(_ study:Study,_ offsets:[Double],speed:Double=1,free:Bool=false,disconnect:Int?=nil)->(Practice,Review) {
+            let score=study.score
+            var take=Practice()
+            for n in score.notes {
+                let delta=offsets[n.id%offsets.count]
+                let onset=n.start/speed+delta
+                take.hit(n,at:n.start+delta*speed,stamp:onset,rate:speed,free:free)
+                take.release(n.pitch,at:n.id==disconnect ? onset+0.1:n.end/speed+delta)
+            }
+            return (take,Review(take,cues:Cue.group(score.notes),section:0..<score.duration,study:study,finished:true))
+        }
+        let (take,irregular)=exercise(.middle,[-0.12,0.12],speed:0.5)
+        precondition(take.meanError==120 && !irregular.steady && irregular.points[1].detail.contains("晚 120"))
+        let (_,apart)=exercise(.together,[0.05,-0.05])
+        precondition(apart.maxSync==100 && !apart.steady && apart.focus!.detail.contains("左手比右手晚 100"))
+        let (_,legato)=exercise(.rightScale,[0],disconnect:2)
+        precondition(legato.focus!.detail.contains("E4 → F4") && !legato.steady)
+        let (wait,free)=exercise(.together,[0.25,-0.25],free:true)
+        precondition(wait.meanError==nil && free.maxSync==nil && !free.steady && free.focus!.priority==0)
+        for study in Study.allCases {
+            let (_,review)=exercise(study,[0.012],speed:0.5)
+            precondition(review.steady)
+        }
+        print("Timing MAE, 100 ms hand split, thumb transition, free play and nine timed studies passed")
+        let middle=Study.middle.score
+        let bad=Lesson(store:nil)
+        bad.song=middle;bad.focus=[0];bad.ready=true;bad.studyRun(.tempo)
+        let first=bad.targets[0]
+        bad.results.omit(first)
+        bad.key(60,90,stamp:bad.beatClock-bad.mark+first.start+0.30)
+        bad.key(60,0,stamp:bad.beatClock-bad.mark+first.start+0.5)
+        bad.mark=bad.upper;bad.tick()
+        precondition(bad.results.total==3 && bad.results.wrong==1 && bad.results.missed==2)
+        precondition(bad.review.focus!.detail.contains("晚 300 ms") && !bad.review.focus!.detail.contains("弹成了"))
+        print("Out-of-window key has one timing error, no duplicate omission")
+        let midi=MIDIInput()
+        var timestamp:Double?
+        midi.onKey={_,_ in timestamp=midi.timestamp}
+        midi.receive([0x90,60,64],stamp:20)
+        precondition(timestamp==20 && midi.timestamp==nil)
+        let clock=Lesson(store:nil)
+        clock.song=Study.together.score;clock.focus=[0];clock.ready=true
+        clock.studyRun(.tempo)
+        let start=clock.beatClock-clock.mark
+        for n in clock.targets {
+            clock.key(n.pitch,80,stamp:start+n.start)
+            clock.key(n.pitch,0,stamp:start+n.end)
+        }
+        clock.mark=clock.upper;clock.tick()
+        precondition(clock.report && clock.studied && clock.review.steady && clock.steady["5"]==1)
+        let point=clock.review.points[3]
+        clock.listen(.player)
+        precondition(clock.listening == .player && clock.replayCursor==2 && clock.playbackTrack.events.count==60)
+        clock.advanceReview(clock.replayStart+100)
+        precondition(clock.listening==nil)
+        clock.listen(.example)
+        precondition(clock.playbackTrack.events.count==60)
+        clock.practiceAround(point)
+        precondition(clock.listening==nil && clock.segment?.span==1..<6 && clock.mode == .wait)
+        clock.retry(.tempo)
+        precondition(clock.countIn==2 && clock.time==clock.lower)
+        clock.mark=clock.upper;clock.tick()
+        precondition(clock.report && clock.results.missed==10 && clock.review.points.count==5)
+        print("CoreMIDI timestamps, graded performance, A/B replay, scoped retry and omissions passed")
+        let foot=Lesson(store:nil)
+        foot.song=Study.pedal.score;foot.focus=[0];foot.ready=true
+        foot.studyRun(.wait)
+        foot.mark=0.65;foot.tick();foot.key(60,64);foot.key(60,0)
+        foot.mark=0.89;foot.tick();foot.pedalInput(shift:true)
+        precondition(foot.pedalMisses==1 && foot.results.pedalErrors.first?.detail.contains("按住")==true)
+        foot.openReport()
+        precondition(foot.review.focus!.priority>0 && !foot.studied)
+        let recorded=ReviewTrack(foot.results.take)
+        precondition(recorded.events.map(\.value)==[64,0,127,0])
+        print("Early hand lift caught, pedal capture and pause cleanup passed")
+        let reference=root.appendingPathComponent("comparison.mid")
+        let midiSong=try MIDIReader.read(FileManager.default.fileExists(atPath:reference.path) ? reference:MIDIReader.nightURL)
+        let chords=Fingering.arrange(midiSong,tracks:midiSong.initialTracks,version:.playable)
+        let motion=Motion(chords,simplify:true)
+        print("Reassigned",motion.reassigned.count,"dropped",motion.omitted.count)
+        let hard=[49,52,61].enumerated().map { i,p in
+            Note(id:i,track:0,pitch:p,velocity:76,start:0.25,end:1,release:1,left:true,finger:[5,4,1][i])
+        }
+        let shared=Motion(hard,simplify:true)
+        precondition(shared.omitted.isEmpty && shared.limitedNotes.isEmpty && !shared.reassigned.isEmpty)
+        precondition(shared.apply(hard).map(\.pitch)==hard.map(\.pitch))
+        let fixed=Motion(hard,fixed:Set(hard.map(\.id)),simplify:true)
+        precondition(fixed.omitted.isEmpty && fixed.reassigned.isEmpty && fixed.apply(hard).map(\.finger)==[5,4,1])
+        print("Shared chord and fixed-finger protection passed")
+        try testPrintedMusic(root)
+        let covers=HostedScore.nearby(nil,recent:[],lessons:URL(fileURLWithPath:"Lessons"))
+            .filter{$0.lastPathComponent.hasSuffix("-钢琴改编.mid") || $0.lastPathComponent.hasSuffix("-旋律版.mid") || $0.lastPathComponent.hasSuffix("-曲谱版.mid") || $0.lastPathComponent.hasSuffix("-演奏版.mid") || $0.lastPathComponent.hasSuffix("-和声版.mid") || $0.lastPathComponent.hasSuffix("-校订版.mid")}
+        let chosen=Set(Lesson.preferredCovers(covers))
+        precondition(HarmonyGuide.symbol([52,55,60])=="C/E")
+        precondition(HarmonyGuide.symbol([48,55,60])==nil)
+        precondition(HarmonyGuide.symbol([48,52,55,59])=="Cmaj7")
+        for file in covers {
+            if let separator=file.lastPathComponent.lastIndex(of:"-") {
+                let stem=String(file.lastPathComponent[..<separator])
+                let best=["校订版","和声版","演奏版","曲谱版","旋律版","钢琴改编"].map{stem+"-"+$0+".mid"}.first{n in covers.contains{$0.lastPathComponent==n}}
+                precondition(chosen.contains(file) == (best==file.lastPathComponent))
+            }
+            let lesson=Lesson(store:nil)
+            let score=try MIDIReader.read(file)
+            lesson.load(score)
+            let all=lesson.notes.map(\.id)
+            guard lesson.songMode == .cover,lesson.version == .playable,score.isCover,
+                  !lesson.pedalPlan.events.isEmpty,!lesson.phrases.isEmpty else {print("Missing lesson controls");exit(1)}
+            if score.hasHarmony {
+                let marks=lesson.harmony.marks
+                precondition(all.count==score.notes.count && lesson.pedalPlan.recorded && !marks.isEmpty)
+                let raw=PedalPlan.make(lesson.notes,events:score.pedalEvents,focus:score.initialTracks,duration:score.duration,bpm:score.tempos[0].bpm)
+                let unshaped=PedalPlan.performance(lesson.notes,score:score,focus:score.initialTracks,natural:false)
+                precondition(unshaped.events.map(\.time)==raw.events.map(\.time))
+                precondition(lesson.pedalPlan.events.map(\.down)==raw.events.map(\.down))
+                if file.lastPathComponent=="蒲公英的约定-校订版.mid" {
+                    let line=lesson.notes.filter{!$0.left}
+                    precondition(line[3].pitch==line[4].pitch && line[3].end<line[4].start)
+                    precondition(abs(line[3].start-1.82)<0.01 && abs(line[4].start-2.26)<0.01)
+                }
+                if file.lastPathComponent=="蒲公英的约定-和声版.mid",
+                   let bass=lesson.notes.first(where:{$0.left}),
+                   let pickup=lesson.notes.last(where:{$0.start<bass.start}) {
+                    precondition(!raw.down(pickup.end) && lesson.pedalPlan.down(pickup.end))
+                    precondition(lesson.pedalPlan.down(bass.start))
+                }
+                for (a,b) in zip(lesson.pedalPlan.events,lesson.pedalPlan.events.dropFirst()) {
+                    precondition(a.time<b.time)
+                }
+                precondition(zip(marks,marks.dropFirst()).allSatisfy{$0.end<=$1.start})
+                for m in marks {
+                    precondition(lesson.harmony.at(m.start)?.symbol==m.symbol)
+                    precondition(lesson.harmony.at(m.end)?.start != m.start)
+                }
+                print(file.lastPathComponent,marks.count,"accompaniment cues")
+                if file.lastPathComponent=="花海-和声版.mid" {
+                    let stamp=76.57+29.0/60
+                    lesson.seek(stamp)
+                    let first=Performance(lesson.stage,size:V2(1600,1000))
+                    let active=lesson.targets.filter{!$0.left && $0.start<=stamp && $0.end>stamp}.sorted{$0.x<$1.x}
+                    let next=lesson.targets.filter{!$0.left && $0.start>stamp}.prefix(3)
+                    guard active.map(\.finger)==[1,3,5],first.labels.filter({!$0.2}).map({$0.1}).sorted()==["1","3","5"],
+                          Set(next.map(\.finger)).count==3,
+                          !first.limited,active.allSatisfy({abs((first.tips[$0.id]?.x ?? 100)-$0.x)<0.13})
+                    else {print("Unexpected chord in lesson view",active.map(\.finger));exit(1)}
+                    lesson.seek(stamp+0.55)
+                    _=Performance(lesson.stage,size:V2(1600,1000))
+                    lesson.seek(stamp)
+                    let replay=Performance(lesson.stage,size:V2(1600,1000))
+                    guard first.joints==replay.joints else {print("Seek changed hand pose");exit(1)}
+                    print("Flower Sea chord 1-3-5, label, contact and seek passed")
+                }
+            }
+            lesson.selectVersion(.line)
+            precondition(lesson.harmony.marks.isEmpty)
+            guard lesson.notes.allSatisfy({$0.track==score.melodyTrack}),lesson.cues.count==lesson.notes.count else {exit(1)}
+            lesson.selectVersion(.playable)
+            guard lesson.notes.map(\.id)==all else {print("Failed to restore hands");exit(1)}
+            lesson.ready=true
+            lesson.firstPhrase()
+            guard lesson.segment != nil,lesson.mode == .wait,lesson.rate==0.5 else {print("Cannot practice opening");exit(1)}
+            lesson.pause()
+            print(file.lastPathComponent,"hands, melody, pedal and practice passed")
+        }
+        let file=root.appendingPathComponent("line.json")
+        precondition(Notation.step(60)==35 && Notation.step(61)==36 && Notation.step(43)==25 && Notation.step(64)==37)
+        let duo=Lesson(store:nil)
+        duo.song=Study.together.score;duo.focus=[0];duo.ready=true;duo.rebuild()
+        precondition(duo.proposed!.steps == [.left,.right,.together,.fewer,.memory])
+        for step in [LessonRoute.Step.left,.right,.together,.fewer,.memory] {
+            duo.rehearse(step)
+            precondition(duo.route!.current==step && duo.part==step.part && duo.segment!.span.count==8)
+            precondition(duo.targets.allSatisfy{step.part.accepts($0)})
+            if step == .memory {precondition(duo.stage.opacity==0 && !duo.stage.hints && !duo.stage.rolls)}
+            if step == .fewer {precondition(duo.stage.opacity==0 && !duo.stage.rolls && !duo.stage.numbers)}
+        }
+        duo.leaveRoute()
+        precondition(duo.route==nil && !duo.loop && duo.part == .both)
+        let descending=duo.practicePlan(duo.deskCues,at:8)!
+        duo.rehearse(.right,using:descending)
+        precondition(duo.segment?.span==8..<15 && duo.part == .right)
+        duo.leaveRoute()
+        print("Hands, guided reduction, independent recall and staff placement passed")
+        // Same fingering after octave adaptation must not corroborate
+        // two different recorded phrases. Neither may a rhythm mismatch.
+        func repeats(_ pitches:[Int],octave:Int=0,delay:Double=0)->[Bool] {
+            let notes=(pitches+pitches).enumerated().map{i,p -> Note in
+                let time=0.3*Double(i)+(i==7 ? delay:0)
+                let heard=p+(i<5 ? 0:octave)
+                let evidence=PianoReading(source:.motif,heard:heard,check:false,repeated:true)
+                return Note(id:i,track:0,pitch:p,velocity:70,start:time,end:time+0.11,release:time+0.11,reading:evidence)
+            }
+            var phrases=[Phrase(id:0,span:0..<5,time:0,preview:"",recommended:true),
+                         Phrase(id:1,span:5..<10,time:1.5,preview:"",recommended:false)]
+            Phrase.reinforce(&phrases,cues:Cue.group(notes))
+            return phrases.map(\.reinforced)
+        }
+        let figure=[71,70,63,65,69]
+        precondition(repeats(figure)==[true,true])
+        precondition(repeats(figure,octave:12)==[false,false])
+        precondition(repeats(figure,delay:0.11)==[false,false])
+        precondition(repeats([60,62,60,62,60])==[false,false])
+        print("Phrase checks reject octave folding, mismatched rhythms and trills")
+        if FileManager.default.fileExists(atPath:file.path) {
+            let rows=try JSONDecoder().decode([[Double]].self,from:Data(contentsOf:file))
+            var score=Score.demo
+            score.study=nil;score.isAudio=true;score.isolatedPiano=Data();score.duration=226.627
+            score.tempos=[Tempo(beat:0,time:0,bpm:84.998)]
+            score.notes=rows.enumerated().map{i,n in Note(id:i,track:0,pitch:Int(n[2]),velocity:Int(n[3]),start:n[0],end:n[1],release:n[1])}
+            if (rows.first?.count ?? 0)>=9 {
+                let test=Lesson(store:nil)
+                var recorded=score
+                recorded.skippedAttacks=0
+                for i in rows.indices {
+                    let pitch=Int(rows[i][7])
+                    let source:PianoReading.Source=pitch != score.notes[i].pitch ? .compact:rows[i][8]==1 ? .agreement:.motif
+                    recorded.notes[i].reading=PianoReading(source:source,heard:pitch,check:false,repeated:false)
+                }
+                test.load(recorded)
+                precondition(test.version == .line && test.offersSelection && test.practiceList.first?.recommended==true)
+                let picks=test.practiceList
+                for (x,y) in zip(picks,picks.dropFirst()) {
+                    precondition(test.adjacentPhrase(x.id,forward:true)==y.id && test.adjacentPhrase(y.id,forward:false)==x.id)
+                }
+                precondition(test.adjacentPhrase(picks.last!.id,forward:true)==nil)
+                let selectedIDs=picks.flatMap{Array($0.span)}
+                try JSONEncoder().encode(selectedIDs).write(to:root.appendingPathComponent("selected.json"))
+                print("Repeated",picks.count,"phrases",selectedIDs.count,"notes")
+                test.preferRepeated=false
+                precondition(test.practiceList.count==test.phrases.count && test.practiceList.count>picks.count)
+                precondition(test.compactCount>0)
+                test.setRecordedRegister(true)
+                precondition(test.notes.map(\.pitch)==rows.map{Int($0[7])})
+                test.setRecordedRegister(false)
+                precondition(test.notes.map(\.pitch)==score.notes.map(\.pitch))
+                precondition(test.targets.count==rows.count && test.tuning.isEmpty)
+                print("Register and back",test.compactCount,"shifts",test.phrases.count,"phrases")
+            }
+            let app=Lesson(store:nil)
+            app.song=score;app.ready=true;app.focus=[0];app.firstPhrase()
+            let index=app.segment!.phrase!
+            precondition(app.keyboardHint(app.cues[app.segment!.span.lowerBound])=="S")
+            let cue=app.cues[app.segment!.span].flatMap(\.notes)
+            precondition(Score.fivePosition(cue)==0..<5 && cue.map(\.finger)==[1,3,2,1,5])
+            precondition(app.phrases.flatMap{Array($0.span)}==Array(app.cues.indices))
+            var ids=[Int]()
+            for p in app.phrases {
+                let span=Segment(span:p.span,phrase:p.id).bounds(app.cues,duration:score.duration)
+                let ns=app.targets.filter{span.contains($0.start)}
+                precondition(ns.count==p.span.count && ns.count<=8)
+                ids+=ns.map(\.id)
+            }
+            precondition(ids==score.notes.map(\.id))
+            for i in 0...(app.cues.count-5) {
+                let fragment=app.cues[i..<(i+5)]
+                if zip(fragment,cue).allSatisfy({c,n in c.pitches==[n.pitch] && abs((c.time-app.cues[i].time)-(n.start-cue[0].start))<0.11}) {
+                    precondition(app.phrases.contains{$0.span.contains(i) && $0.span.contains(i+4)})
+                }
+            }
+            for n in cue {
+                app.mark=n.start;app.tick()
+                precondition(app.waiting?.time==n.start)
+                if n.id==cue[2].id {app.key(70,64);app.key(70,0)}
+                app.key(n.pitch,80);app.key(n.pitch,0)
+            }
+            app.mark=app.upper;app.tick()
+            precondition(app.report && app.results.wrong==1 && app.review.focus!.notes=="E4" && app.results.hits==5)
+            precondition(app.review.points.map(\.number)==[1,2,3,4,5])
+            app.practicePhrase(index+1,mode:.show)
+            app.mark=app.upper;app.tick()
+            precondition(app.mode == .wait && app.segment!.phrase==index+1 && app.time<app.cues[app.segment!.span.lowerBound].time)
+            let high=app.cues[app.segment!.span.lowerBound]
+            precondition(high.notes.first?.pitch==77 && app.oct==5 && app.keyboardHint(high)=="F")
+            app.oct=4
+            precondition(app.keyboardHint(high)=="X → F")
+            app.oct+=1;precondition(app.keyboardHint(high)=="F")
+            app.retry(.tempo)
+            precondition(app.countIn==2)
+            app.seek(58,leaveLoop:true)
+            precondition(app.segment==nil && app.pedalPlan.events.count>200)
+            app.exitSegment()
+            precondition(app.segment==nil && !app.loop && !app.playing)
+            app.firstPhrase();app.openDesk()
+            precondition(app.proposed?.steps == [.slow,.pedal,.fewer,.memory])
+            app.rehearse(.slow)
+            for n in cue {app.mark=n.start;app.tick();app.key(n.pitch,80);app.key(n.pitch,0)}
+            app.mark=app.upper;app.tick()
+            precondition(app.report && app.route?.success==true && app.route?.next == .pedal)
+            app.rehearse(.pedal)
+            precondition(app.pedalMode == .manual && app.pedalPlan.events.count>=2)
+            let steps=app.pedalPlan.events
+            var footIndex=0
+            func footEvents(_ stop:Double) {
+                while footIndex<steps.count && steps[footIndex].time<stop {
+                    let event=steps[footIndex]
+                    app.mark=event.time;app.tick()
+                    precondition(app.pedalTarget?.down==event.down)
+                    app.pedalInput(shift:event.down)
+                    footIndex+=1
+                }
+            }
+            for n in cue {
+                footEvents(n.start)
+                app.mark=n.start;app.tick();app.key(n.pitch,80)
+                footEvents(n.end);app.key(n.pitch,0)
+            }
+            footEvents(app.upper)
+            app.mark=app.upper;app.tick()
+            precondition(app.route?.success==true && app.pedalHits==steps.count && app.pedalMisses==0)
+            app.rehearse(.pedal)
+            app.mark=cue[0].start;app.tick();app.key(62,82);app.key(62,0)
+            app.mark=steps[0].time;app.tick();app.pedalInput(shift:true)
+            precondition(app.pedalMisses==1)
+            app.leaveRoute()
+            print("Real FLAC",rows.count,"notes,",app.phrases.count,"phrases, no omissions or duplicates. Anchor",index+1,"wrong key correction, next phrase, demo, count-in passed")
+        }
+    }
+}

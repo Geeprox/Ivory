@@ -1,0 +1,7 @@
+Ivory • local study asset
+Human Base Meshes (Blender Studio), realistic male hand and forearm, CC0 base.
+https://www.blender.org/download/demo-files/#assets
+Simplified, rigged mesh from Pablo Mesquida, The Hand, static/hand.glb
+https://github.com/PabloMesquida/the-hand
+SHA256 c9caa895969c775fe64cfdc512bdc82aa8614ef3b6d3d11a91556ed8347a86ce
+The author identifies the base mesh as CC0. The repository lists no separate license for its rig. Kept for local evaluation. Replace or clear the rig's redistribution terms before distribution. No project scripts or animation were imported.

@@ -1,0 +1,110 @@
+import MetalKit
+
+/// Render the same physical keyboard at native and reference sample densities.
+/// No recording, sound playback, system preferences or wall clock involved.
+@main enum Projection {
+    static let notes=[
+        Note(id:1,track:0,pitch:33,velocity:82,start:0,end:6.3,release:6.3,left:true,finger:5),
+        Note(id:2,track:0,pitch:72,velocity:70,start:5.6,end:7,release:7,finger:3),
+        Note(id:3,track:0,pitch:74,velocity:70,start:7.2,end:8,release:8,finger:4)]
+    static let size=V2(1600,1000)
+    static func main() {
+        do {try run()} catch {print(error);exit(1)}
+    }
+    static func run() throws {
+        let args=CommandLine.arguments
+        let out=URL(fileURLWithPath:args[1])
+        let label=args[2]
+        guard let device=MTLCreateSystemDefaultDevice() else {throw ImportError.bad("GPU missing")}
+        let renderer=try Renderer(device,source:URL(fileURLWithPath:"Resources/Ivory.metal"))
+        let motion=Motion(notes)
+        var input=StageInput(time:6.3,notes:notes,motion:motion,opacity:0,numbers:false,hints:false)
+        func frame(_ t:Double)->Performance {
+            var test=input; test.time=t
+            return Performance(test,size:size)
+        }
+        let a=frame(6.3-1e-5),b=frame(6.3+1e-5)
+        let jump=simd_distance(a.lens.project(V3(7,0,0)),b.lens.project(V3(7,0,0)))
+        let barJump=abs(a.bars[a.bars.count-2].x-b.bars[b.bars.count-2].x)
+        print("held release shift px",jump,"falling note",barJump)
+        guard jump<0.1 && barJump<0.1 else {throw ImportError.bad("Held-key camera discontinuity")}
+        // More strikes than the former 100-event lookback, with one
+        // long bass. The rail stays registered if cue labels are toggled.
+        let rapid=(0..<134).map{j -> Note in
+            let t=1+Double(j)*0.04
+            return Note(id:5+j,track:0,pitch:63,velocity:65,start:t,end:t+0.03,release:t+0.03,finger:2)
+        }
+        let voices=[notes[0]]+rapid
+        let rapidPath=Motion(voices)
+        let dense=Performance(StageInput(time:6.1,notes:voices,motion:rapidPath,names:true),size:size)
+        guard dense.caption.contains(where:{$0.id==1}),dense.keyData[33].x>0.9 else {throw ImportError.bad("Lost long bass")}
+        var samples=0,marks=0,maximum:Float=0
+        for path in args.dropFirst(3) {
+            let score=try MIDIReader.read(URL(fileURLWithPath:path))
+            let keys=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
+            let route=Motion(keys,simplify:true,pedalEvents:score.pedalEvents)
+            let track=route.apply(keys)
+            let timing=PhraseClock(track,score:score)
+            let pitches=Dictionary(uniqueKeysWithValues:track.map{($0.id,$0.pitch)})
+            var last=[Int:V2]()
+            for i in 0..<Int(score.duration*60) {
+                let time=timing.score(Double(i)/60)
+                let view=StageInput(time:time,notes:track,motion:route,lead:3.6,names:true)
+                let f=Performance(view,size:size,pixelsPerPoint:1.25)
+                guard f.bars.count==2*f.caption.count else {throw ImportError.bad("Unpaired bar")}
+                var now=[Int:V2]()
+                for (j,mark) in f.caption.enumerated() {
+                    let pos=mark.position,bar=f.bars[2*j]
+                    guard let pitch=pitches[mark.id],pitch==mark.pitch,mark.text==Keys.name(pitch),
+                          pos.x==bar.x,pos.y>=bar.y,pos.y<=bar.z else {throw ImportError.bad("Wrong name or position")}
+                    if let prior=last[mark.id] {maximum=max(maximum,simd_distance(prior,pos))}
+                    now[mark.id]=pos;marks+=1
+                }
+                last=now
+                for slot in f.keyLegends() {
+                    let anchor=f.lens.project(V3(Keys.x(slot.pitch),0.02,5.95))
+                    guard slot.position==anchor,(0...1).contains(slot.alpha) else {throw ImportError.bad("Key alignment")}
+                }
+                samples+=1
+            }
+            print("Scanned",score.title,samples,"frames",marks,"pitch labels, max movement px/frame",maximum)
+        }
+        guard maximum<32 else {throw ImportError.bad("Abrupt motion")}
+        for mode in CameraMode.allCases {
+            for width:Float in [820,1280,1720] {
+                let ui=V2(width,800)
+                var view=StageInput(time:5.832,notes:notes,motion:motion,camera:mode,names:true,solfege:true)
+                let full=Performance(view,size:ui*2,pixelsPerPoint:2)
+                view.labelsOn=false
+                let reduced=Performance(view,size:ui,pixelsPerPoint:1)
+                guard full.caption.allSatisfy({$0.text==Keys.syllable($0.pitch)}),reduced.caption.isEmpty,
+                      full.keyLegends().map(\.pitch)==reduced.keyLegends().map(\.pitch),
+                      zip(full.keyLegends(),reduced.keyLegends()).allSatisfy({$0.position==2*$1.position}) else {
+                    throw ImportError.bad("Display scale or solfege mismatch")
+                }
+            }
+        }
+        // Exercise a moving lens with no active key, no ink, and no shadow.
+        input.time=1.8; input.camera = .player;input.follow=false;input.pan=1.217
+        input.rolls=false;input.notes=[];input.motion=Motion([])
+        func still(_ scale:Int,_ suffix:String) throws {
+            let w=Int(size.x)*scale,h=Int(size.y)*scale
+            let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:w,height:h,mipmapped:false)
+            desc.usage=[.renderTarget,.shaderRead]
+            let f=Performance(input,size:size*Float(scale))
+            guard let tex=device.makeTexture(descriptor:desc),let cmd=renderer.encode(f,to:tex),
+                let ctx=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:4*w,space:CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue|CGBitmapInfo.byteOrder32Little.rawValue) else {throw ImportError.bad("Render setup")}
+            cmd.commit();cmd.waitUntilCompleted()
+            if let error=cmd.error {throw error}
+            tex.getBytes(ctx.data!,bytesPerRow:w*4,from:MTLRegionMake2D(0,0,w,h),mipmapLevel:0)
+            guard let image=ctx.makeImage(),let png=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]) else {throw ImportError.bad("PNG")}
+            try png.write(to:out.appendingPathComponent(label+suffix+".png"))
+        }
+        try still(1,"-keys")
+        if label=="before" {try still(3,"-reference")}
+        input.names=true;input.rolls=true;input.notes=notes;input.motion=motion;input.time=6.17
+        try still(1,"-labels")
+        print("device",device.name,"frames ready")
+    }
+}

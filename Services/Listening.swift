@@ -1,0 +1,202 @@
+import AVFoundation
+import QuartzCore
+
+/// A single-line acoustic input. Operates on small mono windows and never
+/// reads the expected note. No samples are retained after the take.
+struct PitchFollower {
+    struct Event {
+        var key:Int,velocity:Int,stamp:Double
+    }
+    let sampleRate:Double
+    private let divisor:Int
+    private var signal=[Float](repeating:0,count:640)
+    private var sum:Float=0,dc:Float=0
+    private var position=0,decimate=0,hop=0
+    private var floor:Float=0.0006,previous:Float=0,peak:Float=0
+    private var pending=0,streak=0,silent=0,current=0
+    private var strike = -1.0, last = -1.0, onset=0.0
+    private let basis:[Float]
+    private let window=(0..<512).map{0.5-0.5*cosf(Float($0)*2*Float.pi/511)}
+    private var history=[[Float]]()
+    private var spectralPitch=0,spectralTime = -1.0,brightAttack = -1.0
+    init(rate:Double) {
+        let div=max(1,Int((rate/11500).rounded()))
+        sampleRate=rate;divisor=div
+        basis=(36...108).map {key in
+            let hz=440.0*exp2(Double(key-69)/12)
+            return Float(2*cos(2*Double.pi*hz*Double(div)/rate))
+        }
+    }
+    // Look for a *new* group of partials. A sustained chord can have a
+    // very convincing autocorrelation period below the actual attack.
+    private mutating func novelty(_ buf:[Float],at t:Double) {
+        let x=zip(buf.suffix(512),window).map(*)
+        var power=[Float]()
+        for k in basis {
+            var a:Float=0,b:Float=0
+            for v in x {let next=v+k*a-b;b=a;a=next}
+            power.append(sqrt(max(0,a*a+b*b-k*a*b))/128)
+        }
+        history.append(power)
+        if history.count>8 {history.removeFirst()}
+        guard let old=history.first,history.count>=6 else {return}
+        var best:Float=0.0016,pitch=0
+        let diff=zip(power,old).map{max(0,$0-1.10*$1)}
+        for i in 0...60 {
+            guard diff[i]>0.001, diff[i]>power[i]*0.24 else {continue}
+            let third=i+19<power.count ? diff[i+19]:0
+            let value=diff[i]+0.52*min(diff[i+12],diff[i]*1.8)+0.32*third
+            if value>best {best=value;pitch=i+36}
+        }
+        // Hammer noise and higher partials have a far shorter tail than
+        // the fundamentals. Use their rise to detect a strike under pedal.
+        let air=power.suffix(28).reduce(0,+)
+        if air>0.003 && air>old.suffix(28).reduce(0,+)*1.65 {brightAttack=t}
+        if pitch>0 && best>peak*0.23 {spectralPitch=pitch;spectralTime=t}
+    }
+    mutating func feed(_ audio:[Float],start:Double)->[Event] {
+        var events=[Event]()
+        for (i,s) in audio.enumerated() {
+            guard s.isFinite else {continue}
+            sum+=s;decimate+=1
+            if decimate<divisor {continue}
+            let x=sum/Float(divisor);sum=0;decimate=0
+            dc+=0.011*(x-dc)
+            signal[position]=x-dc
+            position=(position+1)%signal.count
+            hop+=1
+            if hop<112 {continue}
+            hop=0
+            let t=start+Double(i)/sampleRate
+            let buf=Array(signal[position...])+Array(signal[..<position])
+            let rms=sqrt(buf.suffix(112).reduce(0){$0+$1*$1}/112)
+            let threshold=max(0.0014,floor*3.2)
+            if rms>threshold && rms>previous*1.58 && t-last>0.086 && t-strike>0.064 {strike=t-0.008}
+            previous=previous*0.4+rms*0.6
+            peak=max(rms,peak*0.96)
+            if rms>threshold || !history.isEmpty {novelty(buf,at:t)}
+            if rms<threshold || rms<peak*0.095 {
+                silent+=1
+                floor=max(0.00018,min(0.003,0.974*floor+0.026*rms))
+                if silent>=4 {
+                    if current>0 {events.append(Event(key:current,velocity:0,stamp:t-0.028))}
+                    current=0;pending=0;streak=0
+                    if silent>9 {history=[];spectralPitch=0}
+                }
+                continue
+            }
+            silent=0
+            // A partial window can make the hammer's second harmonic win
+            // an octave early. Wait for one window, retaining the strike time.
+            if t-strike<0.044 {continue}
+            let emerging=spectralPitch>0 && t-spectralTime<0.042 && spectralTime-last>0.115
+            var candidate=estimate(buf,rate:sampleRate/Double(divisor))
+            if emerging,current>0,spectralPitch != current, t-last>0.132,t-strike<0.085,strike>last+0.107 {
+                // Adjacent notes ringing under pedal can beat loudly enough
+                // to cross the amplitude threshold without a new hammer.
+                if candidate==current && abs(spectralPitch-current)==1 && brightAttack<strike-0.01 {
+                    strike=last;streak=0;continue
+                }
+                let harmonic=abs((candidate ?? spectralPitch)-spectralPitch)
+                if candidate==nil || harmonic==19 || harmonic==24 || harmonic>26 || candidate==current {
+                    candidate=spectralPitch
+                }
+            }
+            guard let pitch=candidate else {streak=0;continue}
+            if current>0 && t-strike>0.105 && !emerging && pitch != current {streak=0;continue}
+            if pending != pitch {pending=pitch;streak=0}
+            if streak==0 {onset=t-0.024}
+            streak+=1
+            let fresh=strike>last+0.053 && t-strike<0.105
+            let shifted=abs(current-pitch)
+            if current>0 && !fresh && (shifted==0 || !emerging || t-last<0.15 || spectralPitch != pitch || peak>1.8*rms) {continue}
+            guard streak >= (fresh ? 2:4),t-last>0.092 else {continue}
+            let stamp=fresh ? strike:onset
+            if stamp-last<0.116 {continue}
+            // Adjacent fundamentals beat against one another under pedal.
+            // Only report a semitone change after a distinct attack or gap.
+            if current>0 && shifted==1 && !fresh && (t-brightAttack>0.09 || brightAttack-last<0.14) {continue}
+            if current>0 {events.append(Event(key:current,velocity:0,stamp:stamp))}
+            current=pitch;last=stamp
+            let velocity=min(115,max(34,Int(96+21*log10(rms/0.05))))
+            events.append(Event(key:pitch,velocity:velocity,stamp:stamp))
+        }
+        return events
+    }
+    private func estimate(_ x:[Float],rate:Double)->Int? {
+        // Cumulative mean normalized difference on recent samples. A short
+        // window responds quickly to a new key while a longer one resolves bass.
+        let maxLag=min(210,Int(ceil(rate/62)))
+        var curve=[Float](repeating:1,count:maxLag+1)
+        var integral:Float=0
+        let length=min(328,x.count-maxLag)
+        for lag in 1...maxLag {
+            var d:Float=0
+            for i in (x.count-length)..<x.count {
+                let delta=x[i]-x[i-lag]
+                d+=delta*delta
+            }
+            integral+=d
+            curve[lag]=d*Float(lag)/max(0.000001,integral)
+        }
+        let start=max(2,Int(rate/2220))
+        guard start<maxLag else {return nil}
+        var choice=0
+        for i in start..<maxLag where curve[i]<=curve[i-1] && curve[i]<curve[i+1] {
+            if curve[i]<0.16 {choice=i;break}
+            if curve[i]<0.27 && curve[i]<curve[choice] {choice=i}
+        }
+        guard choice>0 else {return nil}
+        let a=curve[choice-1],b=curve[choice],c=curve[choice+1]
+        let delta=Double(0.5*(a-c)/max(0.000001,a+c-2*b))
+        let note=69+12*log2(rate/(Double(choice)+delta)/440)
+        guard note.isFinite,abs(note.rounded()-note)<0.45,(35.5...96.4).contains(note) else {return nil}
+        return Int(note.rounded())
+    }
+}
+
+final class AcousticInput {
+    private var engine:AVAudioEngine?
+    private let analysis=DispatchQueue(label:"studio.dailybits.Ivory.pitch",qos:.userInitiated)
+    private var generation=0
+    private var observer:NSObjectProtocol?
+    private final class Stream {
+        var detector:PitchFollower
+        init(_ rate:Double) {detector=PitchFollower(rate:rate)}
+    }
+    func stop() {
+        generation+=1
+        if let observer {NotificationCenter.default.removeObserver(observer);self.observer=nil}
+        if let engine {engine.stop();engine.inputNode.removeTap(onBus:0);self.engine=nil}
+    }
+    deinit {stop()}
+    func start(key:@escaping (PitchFollower.Event)->Void,failure:@escaping (String)->Void)throws {
+        stop()
+        guard AVCaptureDevice.authorizationStatus(for:.audio) == .authorized else {throw ImportError.bad("没有麦克风权限")}
+        let fresh=AVAudioEngine(),id=generation
+        let input=fresh.inputNode,format=input.outputFormat(forBus:0)
+        guard format.channelCount>0,(8000...192000).contains(format.sampleRate),format.commonFormat == .pcmFormatFloat32,
+              !format.isInterleaved else {throw ImportError.bad("没有可用的麦克风输入。请在系统声音设置中选好设备。")}
+        let stream=Stream(format.sampleRate)
+        input.installTap(onBus:0,bufferSize:512,format:nil){[weak self] buffer,when in
+            guard let samples=buffer.floatChannelData?[0],buffer.frameLength>0 else {return}
+            let copy=Array(UnsafeBufferPointer(start:samples,count:Int(buffer.frameLength)))
+            let stamp=when.isHostTimeValid ? AVAudioTime.seconds(forHostTime:when.hostTime):CACurrentMediaTime()-Double(copy.count)/format.sampleRate
+            self?.analysis.async { [weak self] in
+                let found=stream.detector.feed(copy,start:stamp)
+                if !found.isEmpty {
+                    DispatchQueue.main.async{[weak self] in
+                        guard self?.generation==id else {return}
+                        for event in found {key(event)}
+                    }
+                }
+            }
+        }
+        engine=fresh
+        do {try fresh.start()} catch {stop();throw error}
+        observer=NotificationCenter.default.addObserver(forName:.AVAudioEngineConfigurationChange,object:fresh,queue:.main){[weak self] _ in
+            guard self?.generation==id else {return}
+            self?.stop();failure("输入设备已切换，请重新开启麦克风。")
+        }
+    }
+}

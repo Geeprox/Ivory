@@ -1,0 +1,23 @@
+Ivory local extraction models
+
+The Mac bundle contains inference adapters. Weights and packages stay in the local Audio-v1 runtime. These adapters process PCM locally without sending audio, filenames or extracted notes to a server.
+
+1. Existing HTDemucs 6s piano, other, vocals and bass estimates
+https://github.com/facebookresearch/demucs
+The first piano estimate is additionally masked by the other instruments and voice.
+
+2. BS-RoFormer-SW independent stereo piano estimate
+https://huggingface.co/ssmall256/mlx-audio-separator/blob/main/cards/bs-roformer-sw.md
+https://pypi.org/project/mlx-audio-separator/0.1.20/
+The export has the original tensor names. VerifyPiano.py maps them to MLX paths and requires a complete strict load. See script/setup_separator.py for versions and digests.
+
+3. High-resolution piano onset and frame regression
+Q. Kong et al., High-resolution Piano Transcription with Pedals by Regressing Onsets and Offsets Times
+https://github.com/bytedance/piano_transcription
+https://huggingface.co/stelee/piano-transcription-onnx
+See script/setup_keys.py for the revision and SHA256. The export runs locally through ONNX Runtime with graph optimizations disabled.
+
+4. Basic Pitch
+See BasicPitch-Source.txt and BasicPitch-LICENSE.txt.
+
+Personal evaluation on this machine. Weights are not redistributed with the app.
