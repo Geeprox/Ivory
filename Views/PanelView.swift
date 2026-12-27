@@ -284,9 +284,9 @@ struct PanelView:View {
     var keyboard:some View {
         Group {
             heading("连接与试弹")
-            Toggle("麦克风听琴 · 单音",isOn:Binding(get:{lesson.micEnabled},set:lesson.useMicrophone))
+            Toggle("麦克风听琴",isOn:Binding(get:{lesson.micEnabled},set:lesson.useMicrophone))
                 .toggleStyle(.switch)
-            note(lesson.micEnabled ? "练习时在本机听单音，不保存录音。听琴时伴奏与节拍器静音。":"仅在练习时听单音，录音不保存。和弦请用 MIDI。")
+            note(lesson.micEnabled ? "听琴时伴奏与节拍器静音。和弦识别仅供参考。":"练习时在本机识别单音和和弦，不保存录音。")
             Divider()
             if lesson.devices.isEmpty {
                 note("接上 MIDI 键盘后自动连接。").onAppear{lesson.midi.refresh()}

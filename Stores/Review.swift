@@ -52,6 +52,8 @@ extension Lesson {
         if song.study?.usesPedal == true && route==nil &&
             (pedalMode != .manual || pedalMisses>0 || pedalHits != pedalPlan.events.count) {review.steady=false}
         if finished {
+            recordEvidence(at:date)
+            recordBacking(at:date)
             planPractice(at:date)
             reviewSong(at:date)
         }

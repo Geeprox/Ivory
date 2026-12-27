@@ -182,12 +182,13 @@ extension Lesson {
 extension PerformanceLibrary.Results {
     // Only reorder whole works on the idle shelf. The recommended
     // edition, explicit search order and Return key stay in agreement.
-    mutating func prioritize(_ book:PracticeBook,at date:Date=Date()) {
+    mutating func prioritize(_ book:PracticeBook,at date:Date=Date(),backing:HarmonyNotebook?=nil) {
         guard !book.songs.isEmpty else {return}
         var ranks=[UInt64:Int]()
         for (i,item) in book.songs.enumerated() {
             guard let id=item.source,ranks[id]==nil else {continue}
-            ranks[id]=i+(item.next(at:date).goal?.recall != nil ? 0:book.songs.count)
+            let due=item.next(at:date).goal?.recall != nil || backing?.due(item.key,at:date) != nil
+            ranks[id]=i+(due ? 0:book.songs.count)
         }
         let sorted=groups.map {group -> (PerformanceLibrary.Group,Int) in
             let first=group.first

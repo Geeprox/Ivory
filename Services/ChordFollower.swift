@@ -1,0 +1,197 @@
+import Accelerate
+import Foundation
+
+/// Score-blind attack detector for acoustic piano. Runs on the analysis
+/// queue, never on the input tap. Only the rolling window lives here.
+final class ChordFollower {
+    typealias Event=PitchFollower.Event
+    private let rate:Double,divisor:Int,hop:Int
+    private let plan:FFTSetup
+    private let window:[Float],positions:[Float],weights:[[Float]]
+    private var levels=[Float](repeating:0,count:88),previousLevels=[[Float]]()
+    private static let model:[[Float]]? = {
+        let url=Bundle.main.bundleURL.pathExtension=="app" ?
+            Bundle.main.url(forResource:"ear",withExtension:"json"):URL(fileURLWithPath:"Resources/ear.json")
+        guard let url,let data=try? Data(contentsOf:url),
+              let w=try? JSONDecoder().decode([[Float]].self,from:data),
+              w.map(\.count)==[49*48,48,48*24,24,24,1],
+              w.joined().allSatisfy(\.isFinite) else {return nil}
+        return w.enumerated().map {index,matrix in
+            if index%2==1 {return matrix}
+            let rows=w[index+1].count,cols=matrix.count/rows
+            return matrix.indices.map {matrix[($0%rows)*cols+$0/rows]}
+        }
+    }()
+    private var samples:[Float],real=[Float](repeating:0,count:4096),imag=[Float](repeating:0,count:4096)
+    private var head=0,step=0,sum:Float=0,phase=0,dc:Float=0
+    private var previous:Float=0,strike = -1.0,noise:Float=0.00015
+    private var air:Float=0
+    private var history=[[Float]]()
+    private var attacks=[Float](repeating:0,count:88)
+    private struct Voice {
+        var held=false
+        var pending = -1.0
+        var score:Float=0
+        var last = -1.0
+        var stable=0
+        var missing=0
+    }
+    private var voices=[Voice](repeating:Voice(),count:88)
+
+    init?(rate:Double) {
+        guard (8000...192000).contains(rate),let w=Self.model,
+              let plan=vDSP_create_fftsetup(12,FFTRadix(kFFTRadix2)) else {return nil}
+        weights=w
+        self.rate=rate;self.plan=plan
+        let div=max(1,Int((rate/12000).rounded())),hz=rate/Double(div)
+        divisor=div;hop=Int((hz*0.016).rounded())
+        let width=Int((hz*0.112).rounded())
+        samples=Array(repeating:0,count:width)
+        window=(0..<width).map {Float(0.5-0.5*cos(2*Double.pi*Double($0)/Double(width-1)))}
+        let partials:[Double]=[1,2,3,4,5,6,7,8,10,12,0.5,1.0/3,0.25,0.2,1.5,2.0/3]
+        var bins=[Float]()
+        for k in 21...108 {
+            for h in partials {
+                for j in -1...1 {bins.append(Float(440*exp2(Double(k+j-69)/12)*4096/hz*h))}
+            }
+        }
+        positions=bins
+    }
+    deinit {vDSP_destroy_fftsetup(plan)}
+
+    func feed(_ audio:[Float],start:Double)->[Event] {
+        var events=[Event]()
+        for (i,s) in audio.enumerated() {
+            sum += s.isFinite ? max(-2,min(2,s)):0
+            phase+=1
+            if phase<divisor {continue}
+            let x=sum/Float(divisor)
+            sum=0;phase=0;dc+=0.008*(x-dc)
+            samples[head]=x-dc;head=(head+1)%samples.count
+            step+=1
+            if step<hop {continue}
+            step=0
+            let time=start+Double(i)/rate
+            var power:Float=0,bright:Float=0
+            for k in 1...hop {
+                let j=(head+samples.count-k)%samples.count
+                let v=samples[j],d=v-2*samples[(j+samples.count-1)%samples.count]+samples[(j+samples.count-2)%samples.count]
+                power+=v*v;bright+=d*d
+            }
+            let rms=sqrt(power/Float(hop))
+            let treble=sqrt(bright/Float(hop))
+            if rms>max(0.0013,noise*4) && (rms>previous*1.7 || treble>max(air*1.75,0.00085)) && time-strike>0.16 {strike=time-0.01}
+            air=0.65*air+0.35*treble
+            previous=0.47*previous+0.53*rms
+            if rms<max(0.001,noise*1.8) {noise=min(0.001,0.96*noise+0.04*rms)}
+            let energy:[Float]
+            if previous>max(0.00085,noise*2.5) {energy=analyse()}
+            else {
+                history.removeAll()
+                levels=[Float](repeating:0,count:88)
+                energy=levels
+            }
+            track(energy,at:time,events:&events)
+        }
+        return events
+    }
+
+    private func analyse()->[Float] {
+        var spectrum=[Float](repeating:0,count:2048)
+        real.withUnsafeMutableBufferPointer {x in
+            imag.withUnsafeMutableBufferPointer {y in
+                let a=x.baseAddress!,b=y.baseAddress!
+                vDSP_vclr(a,1,4096);vDSP_vclr(b,1,4096)
+                for n in window.indices {a[n]=window[n]*samples[(head+n)%samples.count]}
+                var split=DSPSplitComplex(realp:a,imagp:b)
+                vDSP_fft_zip(plan,&split,1,12,FFTDirection(FFT_FORWARD))
+                vDSP_zvabs(&split,1,&spectrum,1,2048)
+            }
+        }
+        let peak=max(0.001,spectrum.max() ?? 0)
+        let previous=history.first
+        history.append(spectrum)
+        if history.count>7 {history.removeFirst()}
+        var input=[Float](repeating:0,count:88*49)
+        for k in 0..<88 {
+            var level:Float=0,flux:Float=0,partials:Float=0
+            for j in 0..<48 {
+                let z=positions[k*48+j],i=Int(z)
+                guard i+1<spectrum.count else {continue}
+                let value=spectrum[i]+(spectrum[i+1]-spectrum[i])*(z-Float(i))
+                input[k*49+j]=log1pf(80*value/peak)/logf(81)
+                if j%3==1 && j<9 {level+=value}
+                if j%3==1,j>=3,j<=22 {
+                    partials+=value
+                    flux+=max(0,value-1.3*(previous?[i] ?? 0))
+                }
+            }
+            attacks[k]=flux/max(0.018*peak,partials)
+            input[k*49+48]=Float(k)/87
+            levels[k]=level*4/Float(window.count)
+        }
+        func dense(_ input:[Float],_ size:Int,_ index:Int)->[Float] {
+            let bias=weights[index+1],width=bias.count
+            var output=[Float](repeating:0,count:88*width)
+            vDSP_mmul(input,1,weights[index],1,&output,1,88,vDSP_Length(width),vDSP_Length(size))
+            for j in output.indices {
+                let z=output[j]+bias[j%width]
+                output[j]=width==1 ? 1/(1+expf(-z)):max(z,0)
+            }
+            return output
+        }
+        var result=dense(dense(dense(input,49,0),48,2),24,4)
+        // Two sounding notes may coincide with the second and third
+        // partials of a silent bass. Require its own fundamental as well.
+        for k in 0..<88 {
+            let i=k*49
+            let fundamental=input[i+1],side=max(input[i],input[i+2])
+            if fundamental<0.29 || (k>=15 && fundamental<side-0.055) ||
+                (fundamental+0.45<input[i+4] && k>12) {result[k]=0}
+        }
+        return result
+    }
+
+    private func track(_ probability:[Float],at t:Double,events:inout [Event]) {
+        let top=levels.max() ?? 0
+        let old=previousLevels.first ?? levels
+        var active=0
+        // A weak attack may not cause a broadband jump when another string
+        // is ringing. Compare each harmonic stack to its own pre-attack level.
+        for k in voices.indices {
+            var v=voices[k]
+            let confidence=probability[k]
+            if confidence>0.5 && levels[k]>0.0007 {
+                active+=1
+                let novel=levels[k]>max(0.0016,old[k]*2.4,top*0.065)
+                if v.stable==0 || (novel && t-v.pending>0.14) {
+                    v.pending=novel ? t-0.05 : -1
+                    v.stable=0;v.score=0
+                }
+                v.stable+=1;v.score+=confidence
+                v.missing=0
+                let fresh=t-strike>=0.098 && t-strike<0.155 && strike>v.last+0.136
+                let local=v.pending>v.last+0.14 && t-v.pending<0.15
+                let repeated=fresh && attacks[k]>0.37 && levels[k]>old[k]*1.04 && levels[k]>top*0.12
+                if v.stable>=3 && (fresh || local && v.stable>=4) &&
+                    (v.score/Float(v.stable)>0.66 || confidence>0.89) &&
+                    (!v.held || local || repeated) && t-v.last>0.18 {
+                    let at=fresh ? strike:v.pending
+                    if v.held {events.append(Event(key:k+21,velocity:0,stamp:at))}
+                    let velocity=min(116,max(32,Int(89+19*log10(levels[k]/0.04))))
+                    events.append(Event(key:k+21,velocity:velocity,stamp:at))
+                    v.last=at;v.held=true;v.pending = -1
+                }
+            } else {
+                v.stable=0;v.missing+=1
+                if v.held && v.missing>=5 {
+                    events.append(Event(key:k+21,velocity:0,stamp:t-0.05));v.held=false
+                }
+            }
+            voices[k]=v
+        }
+        if active==0 && previous<0.001 {levels=[Float](repeating:0,count:88)}
+        previousLevels.append(levels)
+        if previousLevels.count>7 {previousLevels.removeFirst()}
+    }
+}

@@ -191,7 +191,14 @@ struct ScoreDesk:View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
                 Text(cue.notes.count==1 ? "选中的是哪个音？":"这组音里最高的是哪个音？")
-                ForEach(choices,id:\.self){p in Button(Keys.name(p)){answer=p}.disabled(lesson.exampleIndex != nil)}
+                ForEach(choices,id:\.self){p in
+                    Button(Keys.name(p)){
+                        if answer==nil && !reveal && !cue.notes.contains(where:{$0.reading?.check==true}) {
+                            lesson.recordQuiz(.reading,pass:p==pitch)
+                        }
+                        answer=p
+                    }.disabled(lesson.exampleIndex != nil)
+                }
             }
             HStack {
                 Text(answer==nil ? "高音谱号第二线为 G4，低音谱号第四线为 F3。":answer==pitch ? "答对了  ·  "+Keys.name(pitch):"沿谱线和间隔数一遍，注意降号。").foregroundStyle(.secondary)

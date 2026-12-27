@@ -306,7 +306,7 @@ extension Lesson {
             results.wrong+results.missed==0 && (!timed || review.steady) &&
             (!foot || (pedalMode == .manual && pedalHits>0 && pedalMisses==0))
         route?.success=pass
-        if pass && plan.current == .memory {
+        if pass && plan.current == .memory && !results.acoustic && !results.interrupted {
             mastered.insert(lessonKey(plan))
             store?.set(Array(mastered),forKey:"masteredPhrases")
         }

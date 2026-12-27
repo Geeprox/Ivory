@@ -88,7 +88,6 @@ enum ComparisonSource:String,CaseIterable {
     var micRequest=0
     var micEnabled=false
     var micLive=false
-    var micNote:Int?
     var version=Arrangement.playable
     var technique=Technique()
     private var scoreIdentity=""
@@ -133,6 +132,9 @@ enum ComparisonSource:String,CaseIterable {
     var coaching:Coaching?
     var exercise:Coaching?
     var revisits:[StudyReview]
+    var profile:PracticeProfile
+    @ObservationIgnored var pendingDaily:(Int,Mode)?
+    @ObservationIgnored var pendingBacking:(Int,HarmonyNotebook.Task)?
     var book:PracticeBook
     var practiceKey:UInt64?
     var finderSource:UInt64?
@@ -141,6 +143,13 @@ enum ComparisonSource:String,CaseIterable {
     var accompaniment:Accompaniment?
     private(set) var canHarmonize=false
     var harmonyRecall=[String]()
+    var notebook:HarmonyNotebook
+    var harmonyQuestion:Int?
+    var harmonyAnswer:MelodyHarmony.Chord?
+    var chordPrompt:String?
+    var transferTest=false
+    var transferPicks=[Int:MelodyHarmony.Chord]()
+    var exposedChords=Set<Int>()
     var guessingChord=false
     @ObservationIgnored var harmonyAudition=false
     var reviewNote:String?
@@ -156,6 +165,8 @@ enum ComparisonSource:String,CaseIterable {
         self.store=store
         harmonyRecall=Array((store?.stringArray(forKey:"practice.harmony.v1") ?? []).prefix(32))
         book=PracticeBook(store?.data(forKey:PracticeBook.key))
+        profile=PracticeProfile(store?.data(forKey:PracticeProfile.key))
+        notebook=HarmonyNotebook(store?.data(forKey:HarmonyNotebook.key))
         learner=Learner(store?.data(forKey:Learner.key))
         revisits=StudyReview.decode(store?.data(forKey:StudyReview.key))
         scoreHousehold=store?.bool(forKey:"score.household") ?? false
@@ -267,10 +278,7 @@ enum ComparisonSource:String,CaseIterable {
     var completed=Set<Int>()
     var independentStudies=Set<Int>()
     var earPreview=false
-    var recommendedStudy:Study {
-        if let review=nextReview(),let lesson=Study(rawValue:review.lesson) {return lesson}
-        return Study.path.first{!completed.contains($0.id) || ($0.isCheckpoint && !independentStudies.contains($0.id))} ?? .recital
-    }
+    var recommendedStudy:Study {dailyTask().study}
     var pedalMode=PedalMode.auto
     var pedalPlan=PedalPlan()
     var harmony=HarmonyGuide()
@@ -390,7 +398,7 @@ enum ComparisonSource:String,CaseIterable {
         recent=store?.stringArray(forKey:"songs") ?? []
         if let data=store?.data(forKey:"history"),let list=try? JSONDecoder().decode([Attempt].self,from:data) {sessions=list}
         monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp,.flagsChanged]) { [weak self] e in
-            guard let self,NSApp.keyWindow?.identifier?.rawValue.hasPrefix("ivory") == true,
+            guard let self,self.guessingChord || NSApp.keyWindow?.identifier?.rawValue.hasPrefix("ivory") == true,
                   !e.modifierFlags.contains(.command),!e.modifierFlags.contains(.control),!e.modifierFlags.contains(.option) else {return e}
             return self.handle(e) ? nil:e
         }
@@ -407,6 +415,7 @@ enum ComparisonSource:String,CaseIterable {
         }
         if event.type == .keyUp,let key=heldKeys.removeValue(forKey:event.keyCode) {self.key(key,0,stamp:event.timestamp);return true}
         if event.type != .keyDown {return false}
+        if guessingChord && [49,123,124].contains(event.keyCode) {return false}
         if event.keyCode==49 {if !event.isARepeat {toggle()};return true}
         if event.keyCode==123 || event.keyCode==124 {step(event.keyCode==123 ? -1:1);return true}
         if event.keyCode==53 && immersive {immersive=false;return true}
@@ -536,6 +545,9 @@ enum ComparisonSource:String,CaseIterable {
     enum Opening {case paused,demonstration,practice}
     func load(_ score:Score,start:Opening = .paused,from itemID:String?=nil) {
         guessingChord=false
+        clearHarmonyQuestion()
+        pendingDaily=nil
+        pendingBacking=nil
         pendingAudio=nil;failedAudio=nil
         stopExample();desk=false;route=nil;findingScore=false
         pause();save()
@@ -615,7 +627,12 @@ enum ComparisonSource:String,CaseIterable {
             resetPractice()
         }
         prepareAudio(demonstrate:start == .demonstration)
-        if start == .practice,mode == .wait,segment != nil {play()}
+        if start == .practice,mode == .wait,segment != nil {
+            if let task=backingDue,offersHarmony || canLearnBacking,
+               book.songs.first(where:{$0.key==practiceKey})?.next(at:Date()).goal==nil {
+                pendingBacking=(auditionID,task)
+            } else {play()}
+        }
     }
     private func canStartDemo(_ request:Int)->Bool {
         auditionID==request && mode == .show && !original && !playing && !findingScore &&
@@ -659,7 +676,16 @@ enum ComparisonSource:String,CaseIterable {
             self.audioWaiting=false
             self.voices=labels;self.ready=running;self.audioFailed = !running
             self.activeBank=actual
+            if let (token,target)=self.pendingDaily {
+                self.pendingDaily=nil
+                if running && self.canStartDemo(token) {self.studyRun(target)}
+            }
             if running && self.playing && self.mode == .wait {self.startListening()}
+            if let (token,task)=self.pendingBacking {
+                self.pendingBacking=nil
+                if running && self.auditionID==token && !self.playing && !self.findingScore &&
+                    !self.report && !self.curriculum && !self.desk {self.resumeBacking(task)}
+            }
             if wasSilent && running {self.flash("音频已就绪，按空格继续有声示范。")}
             // Uniquely named, one-shot verification. No device or song
             // details leave the process and normal launches do not post.
@@ -1090,13 +1116,17 @@ enum ComparisonSource:String,CaseIterable {
             if lift>t {attacks.append(n);sounding[n.id]=lift}
         }
         if ready && !micLive && !sequenced {audio.advance(attacks,stop:stopped,focus:focus,backing:backing,pianoFocus:accompaniment != nil || version != .original)}
+        // Audio reports attacks with their original hardware timestamps. Let
+        // the last analysis window arrive before finalizing omissions.
+        let latency=micLive ? 0.19:0
+        let drained=t>=upper && (!micLive || (now-beatClock)*rate>=phraseClock.play(upper)-phraseClock.play(mark)+latency*rate)
         if mode == .tempo || mode == .memory {
-            while missCursor<targets.count && targets[missCursor].start<upper && (targets[missCursor].start<t-0.18*rate || t>=upper) {
+            while missCursor<targets.count && targets[missCursor].start<upper && (targets[missCursor].start<t-(0.18+latency)*rate || drained) {
                 let n=targets[missCursor];missCursor+=1
                 results.omit(n)
             }
         }
-        if t>=upper {
+        if drained {
             let echo=earPreview
             let excerpt=barPreview
             pause(finishing:true);save()
@@ -1116,6 +1146,10 @@ enum ComparisonSource:String,CaseIterable {
     }
     func key(_ pitch:Int,_ vel:Int,stamp:Double,acoustic:Bool=false) {
         guard (0...127).contains(pitch), !original, !loading, !report, !curriculum, !desk else {return}
+        if guessingChord && !playing {
+            if !acoustic {answerOnPiano(pitch,velocity:vel)}
+            return
+        }
         let t=mode == .wait ? time:mark+(stamp-beatClock)*rate
         let measuring=playing && mode != .show && (countIn==0 || t>=countTarget-0.18*rate)
         if measuring && (acoustic || micLive) {results.acoustic=true}

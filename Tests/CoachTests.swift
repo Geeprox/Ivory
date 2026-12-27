@@ -213,7 +213,8 @@ import Metal
         guard !nextDay.review.steady,nextDay.coaching?.skill == .legato,nextDay.revisits==[due] else {throw ImportError.bad("Early release at thumb turn")}
         nextDay.rate=1;nextDay.studyRun(.tempo);perform(nextDay,when:passed.addingTimeInterval(86402))
         print("Retest full speed",nextDay.review.steady,nextDay.review.maxGap ?? -1,nextDay.reviewNote ?? "")
-        guard nextDay.revisits.isEmpty,nextDay.reviewNote?.contains("复测通过")==true else {throw ImportError.bad("Retest still listed")}
+        guard nextDay.revisits.count==1,nextDay.revisits.first?.stage==1,
+              nextDay.reviewNote?.contains("3 天")==true else {throw ImportError.bad("Retest did not advance")}
         app.pause()
         let short=student(.rightScale)
         short.begin(Segment(span:3..<8,phrase:nil),mode:.tempo,rate:0.5)
@@ -904,7 +905,9 @@ import Metal
         }
         let due=try session(weak.book,at:day)
         play(due,at:day)
-        try check(due.reviewNote=="隔天复测通过" && due.book.songs.first?.goals.isEmpty==true,"review credit")
+        try check(due.reviewNote?.contains("3 天")==true && due.book.songs.first?.goals.first?.stage==1 &&
+            due.reviewChoices(at:day.addingTimeInterval(3*86400-1)).isEmpty &&
+            due.reviewChoices(at:day.addingTimeInterval(3*86400))[1]?.retest==true,"review credit")
         due.followSongStep()
         try check(due.part == .both && due.segment?.phrase==1,"combine at the same phrase")
         due.startActivity(.memory);play(due,at:day)
@@ -938,13 +941,28 @@ import Metal
         try check(!due.report && due.playing && due.part == .both && due.targets.count==melody.count+1,"left plus right")
         play(due,at:day);due.followBackingStep();play(due,at:day);due.followBackingStep()
         try check(due.accompaniment?.pattern == .block && due.part == .left,"next texture")
+        guard let card=due.notebook.due(due.practiceKey,at:day.addingTimeInterval(86401)) else {
+            throw ImportError.bad("Backing recall was not registered")
+        }
+        let retest=try session(due.book,at:day.addingTimeInterval(86401))
+        retest.notebook=HarmonyNotebook(try JSONEncoder().encode(due.notebook.pages))
+        try check(retest.memory && !retest.canLearnBacking,"keep song recall first")
+        retest.startActivity(.wait)
+        retest.choosePhrase(0)
+        try check(retest.canLearnBacking && retest.backingDue==card.task,"offer due backing when leaving song recall")
+        retest.resumeBacking(card.task)
+        try check(retest.mode == .memory && retest.accompaniment?.pattern == .bass && retest.part == .both &&
+            retest.accompaniment?.interval==due.accompaniment?.interval,"same backing on a different day, \(card.task), \(String(describing:retest.accompaniment?.interval))")
+        play(retest,at:day.addingTimeInterval(86401))
+        try check(retest.notebook.pages.cards.first?.stage==1,"hidden backing passed")
+        retest.finishBacking()
         due.exitSegment()
         try check(due.accompaniment==nil && due.song.notes.map(\.pitch)==original && due.time==oldTime && due.segment?.span==previous?.span && due.rate==0.75 && due.oct==5 && !due.playing,"return to source")
         var single=score
         single.notes.removeAll{$0.track==1};single.initialTracks=[0]
         let solo=try session(PracticeBook(),at:now,source:single)
         solo.accompanyMelody()
-        try check(solo.accompaniment?.available == [.bass,.block,.broken] && solo.accompaniment?.guide != nil,"automatic voicing")
+        try check(solo.accompaniment?.available == [.bass,.block,.broken,.concert] && solo.accompaniment?.guide != nil,"automatic voicing")
         solo.finishBacking()
         try check(solo.notes.allSatisfy{!$0.left} && solo.accompaniment==nil,"restore solo")
         single.notes[1].pitch=53
@@ -959,6 +977,88 @@ import Metal
         intro.changePart(.right);intro.startActivity(.memory);play(intro,at:now)
         try check(intro.songStep == .join(1),"do not ask for an absent hand")
         print("PASS live accompaniment: bass, block, broken, written, single melody, same right hand and exact return")
+    }
+    @MainActor static func checkRetention() throws {
+        let now=Date(timeIntervalSince1970:1_700_000_000)
+        func expect(_ ok:Bool,_ title:String)throws {
+            if !ok {throw ImportError.bad("Retention: "+title)}
+        }
+        var profile=PracticeProfile()
+        for _ in 0..<2 {profile.observe(.coordination,pass:false,source:1,at:now,error:85)}
+        try expect(profile.recurring(.coordination,at:now)==nil,"same score")
+        profile.observe(.coordination,pass:false,source:2,at:now,error:-85)
+        try expect(profile.recurring(.coordination,at:now)==nil,"opposite hand")
+        profile.observe(.coordination,pass:false,source:2,at:now,error:84)
+        let app=Lesson(store:nil)
+        app.profile=PracticeProfile(try JSONEncoder().encode(profile.history))
+        try expect(app.profile.recurring(.coordination,at:now)?.contains("左手偏晚")==true,"direction across scores")
+        try expect(app.dailyTask(at:now).study == .middle,"do not skip prerequisites")
+        let next=now.addingTimeInterval(86400)
+        app.completed=[Study.together.id]
+        try expect(app.dailyTask(at:next).study == .together,"targeted practice")
+        app.profile.observe(.coordination,pass:true,source:2,at:next,independent:true)
+        try expect(app.profile.focus(at:next)==nil,"move on after independent pass")
+        app.harmonyRecall=["a","b","c"]
+        try expect(app.dailyTask(at:next).transfer,"new melody after supported practice")
+        var patterns=Set<[Int]>()
+        for i in 0..<24 {
+            let song=HarmonyTransfer.study(i)
+            guard let guide=MelodyHarmony(score:song,line:song.notes) else {throw ImportError.bad("Transfer guide")}
+            try expect(guide.decisions.count>=4 && guide.decisions.first?.pitches.count==3,"playable transfer task")
+            patterns.insert(song.notes.map(\.pitch))
+        }
+        try expect(patterns.count==24,"varied transfer")
+        let trial=Lesson(store:nil)
+        trial.song=HarmonyTransfer.study(trial.notebook.beginStudy(at:next))
+        trial.volume=0;trial.focus=[0];trial.ready=true
+        trial.prepareSongSelection(restore:false)
+        trial.rebuild()
+        trial.transferTest=true;trial.accompanyMelody(quiz:0)
+        guard let guide=trial.accompaniment?.guide else {throw ImportError.bad("No unseen exercise")}
+        for i in guide.decisions.indices {
+            try expect(!trial.transferComplete && trial.notebook.pages.transferWins==0,"one answer does not pass a melody")
+            let pick=guide.suggested[i]
+            trial.rememberHarmony(i,changed:guide.preceding(i).map{$0 != pick},pick:pick,free:true,at:next)
+        }
+        try expect(trial.transferComplete && trial.notebook.pages.transferWins==1,"first-attempt transfer")
+        trial.playTransfer()
+        try expect(trial.playing && !trial.guessingChord && trial.mode == .show,"compare personal arrangement")
+        trial.finishBacking()
+        trial.transferTest=true;trial.accompanyMelody(quiz:0)
+        trial.exposedChords.insert(0)
+        trial.rememberHarmony(0,changed:nil,pick:guide.suggested[0],free:true,at:next)
+        try expect(trial.transferPicks.isEmpty && trial.notebook.pages.transferWins==1,"no credit for a revealed answer")
+        trial.finishBacking()
+        let position=SongProgress.Position(phrase:0,hand:.left,rate:1)
+        let dominant=MelodyHarmony.Key(tonic:0,minor:false,flats:false).chords.first{$0.dominant}!
+        func tone(_ pitch:Int,_ duration:Double=1.5)->MelodyHarmony.Tone {
+            MelodyHarmony.Tone(pitch:pitch,weight:1,strong:true,duration:duration)
+        }
+        let tonic=MelodyHarmony.Key(tonic:0,minor:false,flats:false).chords.first{$0.tonic}!
+        try expect(ConcertBacking.color(dominant,tones:[tone(65)])=="7" &&
+                   ConcertBacking.color(tonic,tones:[tone(65),tone(64)])=="sus4" &&
+                   ConcertBacking.color(tonic,tones:[tone(62)])=="add9" &&
+                   ConcertBacking.color(tonic,tones:[tone(62,0.25)])=="","harmonic color and passing tones")
+        var song=SongProgress(key:1,last:position)
+        var book=HarmonyNotebook()
+        let slow=HarmonyNotebook.Task.play(start:4,end:6,pattern:"低音",hand:.left,rate:0.5,generated:true)
+        let test=HarmonyNotebook.Task.play(start:4,end:6,pattern:"低音",hand:.left,rate:1,generated:true)
+        _=song.record(position,issue:nil,group:nil,recalled:true,at:now)
+        book.pass(test,source:1,at:now)
+        var date=now
+        for (index,days) in [1,3,7,21].enumerated() {
+            let due=date.addingTimeInterval(Double(days*86400))
+            let early=due.addingTimeInterval(-1)
+            book=HarmonyNotebook(try JSONEncoder().encode(book.pages))
+            try expect(book.due(1,at:early)==nil && book.due(1,at:due)?.stage==index,"exact due boundary")
+            try expect(book.due(2,at:due)==nil && book.pass(slow,source:1,at:due)==nil,"speed and source isolation")
+            try expect(song.next(at:early).goal==nil && song.next(at:due).goal?.recall==date,"song due")
+            _=song.record(position,issue:nil,group:nil,recalled:true,at:due)
+            book.pass(test,source:1,at:due)
+            date=due
+        }
+        try expect(song.goals.isEmpty && book.pages.cards.isEmpty,"graduate after last test")
+        print("PASS practice profile, cross-score transfer, unseen exercises and four recall intervals")
     }
     @MainActor static func checkMelodyHarmony(_ root:URL) throws {
         func check(_ ok:Bool,_ message:String)throws {
@@ -998,7 +1098,31 @@ import Metal
         try check(path==["C","C","F","F","G","G","C","C"] && !guide.inferred,"avoid reharmonizing the passing note")
         try check(guide.why(0).contains("D") && guide.timing(1).contains("继续") && guide.upcoming(1).contains("换 F"),"evidence and upcoming beat")
         try check(guide.decisions[4].window.start==song.time(beat:8) && guide.index(at:song.time(beat:12))==6,"map tempo change")
-        try check(practice.shapes.count==4 && practice.available == [.bass,.block,.broken],"hold within each measure")
+        try check(practice.shapes.count==4 && practice.available == [.bass,.block,.broken,.concert],"hold within each measure")
+        guard let concert=practice.concert else {throw ImportError.bad("Expected connected texture")}
+        let bass=concert.positions.map{$0.notes[0]}
+        let roots=practice.shapes.map{$0.pitches[0]}
+        func travel(_ row:[Int])->Int {zip(row,row.dropFirst()).reduce(0){$0+abs($1.0-$1.1)}}
+        try check(travel(bass)<=travel(roots) && concert.positions.contains{$0.symbol.contains("/")},"connected inversions")
+        try check(concert.positions.allSatisfy{!$0.notes.isEmpty &&
+            Keys.x($0.notes.last!)-Keys.x($0.notes[0])<=app.technique.reach.width+0.01},"span")
+        try check(concert.left.allSatisfy{n in !source.contains{r in
+            r.start<n.end && n.start<r.end && n.pitch>=r.pitch-1
+        }},"melody clearance")
+        var suspension=source
+        suspension[0].pitch=65
+        suspension[1].pitch=64
+        guard let testGuide=MelodyHarmony(score:song,line:suspension),
+              let resolved=Accompaniment(song:song,melody:suspension,guide:testGuide.replacing([0:guide.decisions[0].chord,1:guide.decisions[0].chord]),
+                                         origin:practice.origin,technique:app.technique)?.concert else {
+            throw ImportError.bad("Missing suspension")
+        }
+        let landing=suspension[1].start
+        try check(resolved.position(at:0)?.symbol.contains("sus4")==true &&
+                  resolved.position(at:landing)?.symbol.contains("sus4")==false &&
+                  resolved.left.contains{$0.pitch%12==4 && abs($0.start-landing)<0.001} &&
+                  !resolved.left.contains{$0.pitch%12==5 && $0.start<landing && $0.end>landing},
+                  "left suspension resolves with the melody")
         for pattern in practice.available {
             app.setBacking(pattern,hand:.both,activity:.show,fromStart:true)
             let right=app.stream.filter{!$0.left}
@@ -1042,6 +1166,19 @@ import Metal
         try check(app.lower==0 && app.upper==song.duration && app.mode == .show && app.part == .both,"rejoin full song")
         app.finishBacking()
         try check(app.segment?.span==old?.span && app.notes.map(\.start)==source.map(\.start) && !app.playing,"restore unmodified source")
+        let persisted=try JSONEncoder().encode(app.notebook.pages)
+        app.notebook=HarmonyNotebook(persisted)
+        app.accompanyMelody(quiz:2)
+        try check(app.accompaniment?.guide?.decisions[2].chord==other && app.guessingChord && !app.playing &&
+                  app.stage.notes.isEmpty,"personal chord recovered, quiz before playback")
+        app.key(60,80);app.key(65,74)
+        try check(app.harmonyAnswer==nil,"missing chord third")
+        app.key(69,69)
+        try check(app.harmonyAnswer==c && app.results.total==0,"inverted triad without answer hints")
+        app.releaseChord();app.guessingChord=false
+        app.harmonyBar(2,using:c)
+        try check(app.notebook.pages.edits.isEmpty,"restore original suggestion")
+        app.finishBacking()
         var bare=song
         bare.openingKey=nil
         let detected=MelodyHarmony(score:bare,line:bare.notes)
@@ -1266,10 +1403,12 @@ import Metal
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
         do {
             try checkStageControls()
+            try checkRetention()
             try checkMelodyHarmony(root)
             try checkRepertoire()
             try checkPracticeFlow()
             try checkCoach(root)
+            if ProcessInfo.processInfo.environment["IVORY_TUTOR_ONLY"]=="1" {return}
             try checkLibraryDrop(root)
             try checkWaitingDemo(root)
             try checkDirectPractice(root)

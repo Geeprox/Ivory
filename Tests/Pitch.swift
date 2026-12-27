@@ -2,7 +2,13 @@ import Foundation
 @main enum ListenTest {
     static func main() throws {
         setbuf(stdout,nil)
+        if CommandLine.arguments.last=="--export-notes" {
+            try Polyphony.exportNotes(URL(fileURLWithPath:CommandLine.arguments[1]))
+            return
+        }
         guard let grand=Grand.select(.automatic) else {fatalError("Missing sample bank")}
+        do {try Polyphony.verify(grand)}
+        catch {print("FAIL",error);exit(1)}
         let dir=URL(fileURLWithPath:CommandLine.arguments[1])
         let file=dir.appendingPathComponent("line.json")
         let phrase:[Int]
@@ -52,10 +58,13 @@ import Foundation
         let a=check(phrase,duration:0.354,pedal:false),b=check(phrase,duration:0.354,pedal:false,rate:48000)
         let fast=check(phrase,duration:0.176,pedal:false)
         let wet=check(phrase,duration:0.354,pedal:true)
-        _=check([48,50,52,53,55,55,55,67,79,81],duration:0.39,pedal:false)
+        let repeatLine=[48,50,52,53,55,55,55,67,79,81]
+        let repeated=check(repeatLine,duration:0.39,pedal:false)
         let error=check([62,65,66,62,69],duration:0.40,pedal:false)
-        _=check([62,63,64,65,66,67,68,69],duration:0.35,pedal:false)
-        guard a==phrase && b==phrase && fast==phrase && wet==phrase && error==[62,65,66,62,69] else {
+        let scale=Array(62...69)
+        let chromatic=check(scale,duration:0.35,pedal:false)
+        guard a==phrase && b==phrase && fast==phrase && wet==phrase && error==[62,65,66,62,69] &&
+            repeated==repeatLine && chromatic==scale else {
             print("FAIL pitch recognition across rates, tempo, pedal and changed note")
             exit(1)
         }

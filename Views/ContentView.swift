@@ -170,7 +170,7 @@ struct ContentView:View {
                 if lesson.hasPracticeRecord {Tool("chart.bar.xaxis","练习记录  ⌘R"){lesson.openReport()}}
                 divider
                 panelTool(.keyboard,lesson.micEnabled ? "mic.fill":"pianokeys",
-                          lesson.micLive ? (lesson.micNote.map(Keys.name) ?? "听琴"):lesson.devices.isEmpty ? "":"MIDI",
+                          lesson.micLive ? lesson.heardNotes:lesson.devices.isEmpty ? "":"MIDI",
                           "琴键与输入",lit:lesson.micEnabled || !lesson.devices.isEmpty)
                 if lesson.accompaniment==nil && lesson.song.study==nil && (!lesson.song.isPianoLine || lesson.song.tracks.count>1 || lesson.song.isNight) {
                     panelTool(.tracks,"slider.horizontal.3","","音轨与编排")
@@ -241,7 +241,9 @@ struct ContentView:View {
                     .accessibilityLabel("伴奏和弦 "+chord.symbol+"  "+chord.tones)
                 }
                 Spacer(minLength:0)
-                if lesson.offersHarmony {
+                if let task=lesson.backingDue,lesson.offersHarmony || lesson.canLearnBacking {
+                    Tool("music.quarternote.3","复测伴奏","先听旋律，试着自己配伴奏"){lesson.resumeBacking(task)}
+                } else if lesson.offersHarmony {
                     Tool("music.quarternote.3","自动配伴奏","自动配伴奏，听整曲双手示范"){lesson.accompanyMelody()}
                 } else if lesson.canLearnBacking {
                     Tool("music.quarternote.3","练伴奏","从这句的左手低音开始练习"){lesson.learnBacking()}
@@ -337,7 +339,7 @@ struct PracticePrompt:View {
                 }
             } else if lesson.playing {
                 Text(lesson.memory ? "凭记忆弹奏":lesson.reducingHints ? "跟着色条弹":lesson.results.last.isEmpty ? "跟随光点落键":lesson.results.last)
-            } else {Text(lesson.segment?.retest==true && lesson.memory ? "隔天复测 · 按空格，听两拍再弹":"按空格开始")}
+            } else {Text(lesson.segment?.retest==true && lesson.memory ? "复测 · 按空格，听两拍再弹":"按空格开始")}
             if let p=lesson.mistake,lesson.mode == .wait {Text("刚才是 \(Keys.name(p))").foregroundStyle(.orange)}
         }.font(.system(size:14,weight:.medium)).padding(.horizontal,18).frame(height:37).background(.black.opacity(0.82),in:Capsule())
             .accessibilityElement(children:.combine)

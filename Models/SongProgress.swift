@@ -21,9 +21,10 @@ struct SongProgress:Codable {
         var issue:TrainingSkill?
         var group:Int?
         var recall:Date?
+        var stage:Int?
         func due(_ date:Date)->Bool {
             guard let recall else {return false}
-            return date.timeIntervalSince(recall)>=86400
+            return date.timeIntervalSince(recall)>=RecallSpacing.delay(stage)
         }
     }
     let key:UInt64
@@ -33,7 +34,10 @@ struct SongProgress:Codable {
     var goals=[Goal]()
 
     func next(at date:Date)->(position:Position,goal:Goal?) {
-        if let due=goals.last(where:{$0.due(date)}) {return (due.position,due)}
+        if let due=goals.filter({$0.due(date)}).min(by:{
+            ($0.recall ?? date).addingTimeInterval(RecallSpacing.delay($0.stage)) <
+            ($1.recall ?? date).addingTimeInterval(RecallSpacing.delay($1.stage))
+        }) {return (due.position,due)}
         let weak=goals.first{$0.issue != nil && $0.position.matches(last)}
         return (last,weak)
     }
@@ -45,15 +49,17 @@ struct SongProgress:Codable {
             goals.removeAll{$0.position.matches(position)}
             goals.insert(Goal(position:position,issue:issue,group:group),at:0)
         } else if recalled {
-            if previous?.due(date)==true {
+            if let previous,previous.due(date) {
                 goals.removeAll{$0.position.matches(position)}
-                return "隔天复测通过"
+                if let stage=RecallSpacing.advance(previous.stage) {
+                    goals.insert(Goal(position:position,recall:date,stage:stage),at:0)
+                }
+                return RecallSpacing.message(after:previous.stage)
             }
             // Same-day repetitions do not postpone tomorrow's test.
-            if previous?.recall==nil || (previous?.position.rate ?? 0)<position.rate {
-                goals.removeAll{$0.position.matches(position)}
-                goals.insert(Goal(position:position,recall:date),at:0)
-            }
+            if previous?.recall != nil {return nil}
+            goals.removeAll{$0.position.matches(position)}
+            goals.insert(Goal(position:position,recall:date),at:0)
             return "这句已背奏，24 小时后再试一次。"
         } else if previous?.issue != nil {
             goals.removeAll{$0.position.matches(position)}

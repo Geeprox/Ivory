@@ -13,6 +13,8 @@ lock=(cache/"build.lock").open("a")
 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
 manifest=cache/"manifest.json"
 mode=sys.argv[1] if len(sys.argv)>1 else "run"
+train_ear=mode=="--train-listener"
+if train_ear:mode="--pitch"
 baseline=mode=="--baseline"
 if baseline:mode="--benchmark"
 popmode=mode in ("--prepare-pop","--cover","--cover-test","--cover-preview","--prepare-singing","--melody-test","--melody-audit","--melody-render","--compare-covers","--reference","--reference-audit","--compare-reference","--legato-audit")
@@ -31,6 +33,8 @@ entry=dict(source=str(root),toolchain="swiftc / swift5 arm64 macOS 14+ / Metal r
            purpose="Ivory Mac build, score import, hosted library checks and piano practice verification",created=prior.get("created",stamp()),started=stamp(),
            command="./script/build_and_run.sh "+("--baseline" if baseline else mode),status="running",outputs=[str(app)],
            disposable=["work (compiler cache, icon build, compiled ML, validation binaries, MusicXML and MXL fixtures, reference snapshot, audio fixtures, temporary validation samples, feature matrices, separation probes, synthesized WAV, rendered test frames)"],retention="clean after validation, keep only receipt and lock")
+if train_ear:
+    entry.update(purpose="Offline chord detector training with isolated notes, never microphone input",command="./script/build_and_run.sh --train-listener",outputs=[str(work/"ear.json")])
 if mode=="--songs":
     entry.update(purpose="Compare full-song piano and vocal estimates with the shipping models",command=subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:]))
 pop=Path.home()/"Library/Application Support/Ivory/Pop2Piano-v1"
@@ -160,7 +164,22 @@ if task.startswith("ivory-search-"):
         if mode=="--projection":
             entry.update(purpose="Render and verify both end blocks, end-key shadows and all 88 keys",
                          reproduction="Tests/Projection.swift")
-for flag in ("IVORY_COACH_DEBUG","IVORY_VERIFY_EPHEMERAL"):
+if mode in ("--coach","--pitch") or "--personal-pop" in sys.argv:
+    entry["command"]=subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:])
+    if mode in ("--coach","--pitch") and not train_ear:
+        entry.update(purpose="Offline practice regression with synthetic test material",
+                     outputs=[str(work/("CoachTest" if mode=="--coach" else "Pitch"))])
+if mode=="--motion" and not entry.get("steps"):
+    flags=[k+"=1" for k in ("IVORY_TIMED","IVORY_KINEMATICS","IVORY_DIGITS") if os.getenv(k)=="1"]
+    entry.update(command=" ".join(flags+[subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:])]),
+                 purpose="Measure hand motion, landing accuracy and idle positions at 60 Hz",
+                 outputs=[str(work/"Movement")])
+if mode=="--release-test" and not entry.get("steps"):
+    flags=[k+"=1" for k in ("IVORY_C5","IVORY_MODEL_B","IVORY_TAILS") if os.getenv(k)=="1"]
+    entry.update(command=" ".join(flags+[subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:])]),
+                 purpose="Offline piano timing, pedal and release energy checks",
+                 outputs=[str(work/"ReleaseTest")])
+for flag in ("IVORY_COACH_DEBUG","IVORY_VERIFY_EPHEMERAL","IVORY_TUTOR_ONLY"):
     if os.getenv(flag)=="1":
         entry["command"]=flag+"=1 "+entry["command"]
         if entry.get("steps"):entry["steps"][-1]=entry["command"]
@@ -200,10 +219,16 @@ def verified_launch():
         run("open","-n",app,"--args","--verify-window="+nonce,
             *(["--no-save"] if os.getenv("IVORY_VERIFY_EPHEMERAL")=="1" else []))
         started=time.monotonic()
-        deadline=started+18
+        # HAL can take a minute to hand an output device to a new process.
+        # Keep verification attached to the same launch during that wait.
+        deadline=started+90
+        waiting=False
         while time.monotonic()<deadline:
             if lib.notify_check(token,ctypes.byref(changed)):sys.exit("Startup notification error")
             if changed.value:break
+            if not waiting and time.monotonic()-started>=18:
+                waiting=True
+                print("Still waiting for Ivory's window and audio output",flush=True)
             time.sleep(0.12)
         else:sys.exit("Timed out waiting for a visible window and running AVAudioEngine")
         print("Ivory visible window and audio engine ready",round(time.monotonic()-started,2),"s")
@@ -399,8 +424,11 @@ def main():
         run(work/"Mixtures",work,mode)
         return
     if mode=="--pitch":
-        run(*compiler,"-O","-whole-module-optimization",*bridge,"Services/Grand.swift","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Services/Listening.swift","Tests/Pitch.swift","-o",work/"Pitch")
-        run(work/"Pitch",work)
+        run(*compiler,"-O","-whole-module-optimization",*bridge,"Services/Grand.swift","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Services/Listening.swift","Services/ChordFollower.swift","Tests/Pitch.swift","Tests/Polyphony.swift","-o",work/"Pitch")
+        if train_ear:
+            run(work/"Pitch",work,"--export-notes")
+            run(runtime/"python/bin/python","-IB","Tests/TrainListener.py",work)
+        else:run(work/"Pitch",work)
         return
     if mode=="--release-test":
         compiler.extend(["Services/Sequence.swift","Services/MIDIReader.swift"])
@@ -496,7 +524,7 @@ def main():
     (app/"Contents/Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="Ivory",
         CFBundleIdentifier="studio.dailybits.Ivory",CFBundleIconFile="Ivory.icns",CFBundleName="Ivory",
         CFBundlePackageType="APPL",CFBundleShortVersionString="1.0",CFBundleVersion="1",
-        NSMicrophoneUsageDescription="在你开启听琴练习时，实时识别钢琴单音。音频只在本机处理，不保存录音。",
+        NSMicrophoneUsageDescription="在你开启听琴练习时，识别琴音与和弦。仅在本机分析，不保存录音。",
         NSPrincipalClass="NSApplication",NSHighResolutionCapable=True,LSMinimumSystemVersion="14.0",
         CFBundleDevelopmentRegion="zh_CN",CFBundleLocalizations=["zh_CN"],NSHumanReadableCopyright="Ivory · DailyBits",
         CFBundleDocumentTypes=[

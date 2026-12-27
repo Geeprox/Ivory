@@ -4,12 +4,13 @@ import Foundation
 /// its original note IDs, onset times and pitches in every comparison.
 struct Accompaniment {
     enum Pattern:String,CaseIterable {
-        case bass="低音",block="柱式",broken="分解",written="原谱"
+        case bass="低音",block="柱式",broken="分解",concert="演奏",written="原谱"
         var action:String {
             switch self {
             case .bass:return "弹最低音"
             case .block:return "一起轻弹"
             case .broken:return "依次弹开"
+            case .concert:return "听低音，保持共同音"
             case .written:return "左手轻，听旋律"
             }
         }
@@ -18,6 +19,7 @@ struct Accompaniment {
             case .bass:return "先弹最低音，听它怎样托住旋律"
             case .block:return "几个音一起落下，左手轻一点"
             case .broken:return "把同一组音依次弹开，保持低音的拍点"
+            case .concert:return "用转位衔接和弦，听低音怎样走到下一拍"
             case .written:return "回到谱上的节奏，听清右手旋律"
             }
         }
@@ -42,6 +44,10 @@ struct Accompaniment {
     let shapes:[Shape]
     let patterns:[Pattern:[Note]]
     var pattern=Pattern.bass
+    var concert:ConcertBacking?
+    func detail(at time:Double)->ConcertBacking.Position? {
+        pattern == .concert ? concert?.position(at:time):nil
+    }
     var guide:MelodyHarmony?
     var studyRange:Range<Double>?
     var available:[Pattern] {Pattern.allCases.filter{patterns[$0] != nil}}
@@ -109,7 +115,7 @@ struct Accompaniment {
                         let stop=j+1==count ? shape.end:song.time(beat:start+Double(j+1)*unit)
                         add(keys[sequence[j%sequence.count]],t,stop,j==0)
                     }
-                case .written:break
+                case .written,.concert:break
                 }
             }
             guard !part.isEmpty else {continue}
@@ -118,8 +124,10 @@ struct Accompaniment {
             parts[pattern]=part
         }
         guard parts[.bass] != nil else {return nil}
+        concert=ConcertBacking(shapes:groups,guide:guide,song:song,track:first.track,technique:technique,firstID:id)
+        parts[.concert]=concert?.left
         patterns=parts
-        pattern=parts[.block] != nil ? .block:.bass
+        pattern=concert != nil ? .concert:parts[.block] != nil ? .block:.bass
     }
 
     // Use only the actual left-hand pitches. A sparse or ambiguous figure

@@ -6,15 +6,15 @@ struct Curriculum:View {
     private var level:CourseLevel {selected ?? lesson.recommendedStudy.level}
 
     var body:some View {
-        let next=lesson.recommendedStudy
+        let task=lesson.dailyTask()
+        let next=task.study
         VStack(alignment:.leading,spacing:19){
             HStack {
                 Text("钢琴课程").font(.title2.weight(.medium))
                 Spacer()
-                if next.level != level {
-                    Button("继续 · "+next.title){lesson.selectStudy(next)}
-                        .buttonStyle(.borderless).foregroundStyle(Color.champagne)
-                }
+                Button("今日 · "+task.title){lesson.startDaily(task)}
+                    .buttonStyle(.borderless).foregroundStyle(Color.champagne).lineLimit(1)
+                    .help("按最近的练习安排，时长为建议用时")
                 CloseSheet{lesson.curriculum=false}
             }
             HStack(alignment:.top,spacing:20){
@@ -43,12 +43,12 @@ struct Curriculum:View {
                                 Text(String(format:"%02d",study.number)).monospacedDigit().foregroundStyle(Color.champagne)
                                 Text(study.title).fontWeight(lesson.song.study==study ? .semibold:.regular)
                                 Spacer()
-                                if lesson.independentStudies.contains(study.id) {Text("已独奏").foregroundStyle(Color.champagne)}
+                                if let reminder=lesson.nextReview(for:study) {
+                                    Text(reminder.passed==nil ? "接着练":"复测").foregroundStyle(Color.champagne)
+                                } else if lesson.independentStudies.contains(study.id) {Text("已独奏").foregroundStyle(Color.champagne)}
                                 else if study.isCheckpoint {Text("独奏检验").foregroundStyle(.secondary)}
                                 else if let speed=lesson.steady[String(study.id)] {
                                     Label(String(format:"%g×",speed),systemImage:"metronome").foregroundStyle(Color.frost)
-                                } else if let reminder=lesson.nextReview(for:study) {
-                                    Text(reminder.passed==nil ? "接着练":"隔天复测").foregroundStyle(Color.champagne)
                                 } else if lesson.song.study==study {
                                     Text("当前").foregroundStyle(.secondary)
                                 } else if study==next {
@@ -146,7 +146,7 @@ struct StudyCoach:View {
                     BassBench(lesson:lesson,practice:practice)
                 }
                 if let reminder,reminder.passed != nil {
-                    Button("隔天复测"){lesson.rate=reminder.speed;lesson.studyRun(.tempo)}
+                    Button("开始复测"){lesson.rate=reminder.speed;lesson.studyRun(.tempo)}
                 } else if study.isCheckpoint && (lesson.steady[String(study.id)] ?? 0)>=1 && !lesson.independentStudies.contains(study.id) {
                     Button("独奏检验"){lesson.rate=1;lesson.studyRun(.memory)}
                 }

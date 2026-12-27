@@ -98,7 +98,8 @@ struct PitchFollower {
                     strike=last;streak=0;continue
                 }
                 let harmonic=abs((candidate ?? spectralPitch)-spectralPitch)
-                if candidate==nil || harmonic==19 || harmonic==24 || harmonic>26 || candidate==current {
+                if candidate==nil || harmonic==1 || harmonic==19 || harmonic==24 || harmonic>26 ||
+                    (candidate==current && spectralPitch-current != 12) {
                     candidate=spectralPitch
                 }
             }
@@ -115,7 +116,8 @@ struct PitchFollower {
             if stamp-last<0.116 {continue}
             // Adjacent fundamentals beat against one another under pedal.
             // Only report a semitone change after a distinct attack or gap.
-            if current>0 && shifted==1 && !fresh && (t-brightAttack>0.09 || brightAttack-last<0.14) {continue}
+            if current>0 && shifted==1 && !fresh && (t-brightAttack>0.09 || brightAttack-last<0.14) &&
+                !(streak>=5 && spectralPitch==pitch && t-last>0.25 && peak<1.45*rms) {continue}
             if current>0 {events.append(Event(key:current,velocity:0,stamp:stamp))}
             current=pitch;last=stamp
             let velocity=min(115,max(34,Int(96+21*log10(rms/0.05))))
@@ -162,7 +164,15 @@ final class AcousticInput {
     private var observer:NSObjectProtocol?
     private final class Stream {
         var detector:PitchFollower
-        init(_ rate:Double) {detector=PitchFollower(rate:rate)}
+        let chords:ChordFollower?
+        init(_ rate:Double,polyphonic:Bool)throws {
+            detector=PitchFollower(rate:rate)
+            chords=polyphonic ? ChordFollower(rate:rate):nil
+            if polyphonic && chords==nil {throw ImportError.bad("和弦识别模型不可用。")}
+        }
+        func feed(_ audio:[Float],start:Double)->[PitchFollower.Event] {
+            chords?.feed(audio,start:start) ?? detector.feed(audio,start:start)
+        }
     }
     func stop() {
         generation+=1
@@ -170,20 +180,20 @@ final class AcousticInput {
         if let engine {engine.stop();engine.inputNode.removeTap(onBus:0);self.engine=nil}
     }
     deinit {stop()}
-    func start(key:@escaping (PitchFollower.Event)->Void,failure:@escaping (String)->Void)throws {
+    func start(polyphonic:Bool,key:@escaping (PitchFollower.Event)->Void,failure:@escaping (String)->Void)throws {
         stop()
         guard AVCaptureDevice.authorizationStatus(for:.audio) == .authorized else {throw ImportError.bad("没有麦克风权限")}
         let fresh=AVAudioEngine(),id=generation
         let input=fresh.inputNode,format=input.outputFormat(forBus:0)
         guard format.channelCount>0,(8000...192000).contains(format.sampleRate),format.commonFormat == .pcmFormatFloat32,
               !format.isInterleaved else {throw ImportError.bad("没有可用的麦克风输入。请在系统声音设置中选好设备。")}
-        let stream=Stream(format.sampleRate)
+        let stream=try Stream(format.sampleRate,polyphonic:polyphonic)
         input.installTap(onBus:0,bufferSize:512,format:nil){[weak self] buffer,when in
             guard let samples=buffer.floatChannelData?[0],buffer.frameLength>0 else {return}
             let copy=Array(UnsafeBufferPointer(start:samples,count:Int(buffer.frameLength)))
             let stamp=when.isHostTimeValid ? AVAudioTime.seconds(forHostTime:when.hostTime):CACurrentMediaTime()-Double(copy.count)/format.sampleRate
             self?.analysis.async { [weak self] in
-                let found=stream.detector.feed(copy,start:stamp)
+                let found=stream.feed(copy,start:stamp)
                 if !found.isEmpty {
                     DispatchQueue.main.async{[weak self] in
                         guard self?.generation==id else {return}

@@ -218,10 +218,12 @@ struct ScoreFinder:View {
     }
 
     private func row(_ item:PerformanceItem,alternate:Bool=false,comparing:Bool=false)->some View {
-        let saved=lesson.book.entry(for:item.id)?.next(at:Date())
+        let entry=lesson.book.entry(for:item.id)
+        let saved=entry?.next(at:Date())
+        let backing=saved?.goal==nil ? lesson.notebook.due(entry?.key,at:Date()):nil
         let practice=item.practiceEntry || scope == .pop || saved != nil
-        let action=saved == nil ? "练习":saved?.goal?.recall != nil ? "复测":saved?.goal?.issue != nil ? "练难点":"继续"
-        let detail=saved?.position.title ?? item.subtitle(comparing:comparing || alternate)
+        let action=backing != nil ? "复测伴奏":saved == nil ? "练习":saved?.goal?.recall != nil ? "复测":saved?.goal?.issue != nil ? "练难点":"继续"
+        let detail=backing?.task.title ?? saved?.position.title ?? item.subtitle(comparing:comparing || alternate)
         let playLabel=item.needsDownload ? "下载并演奏":item.downloaded != nil ? "离线演奏":item.needsAnalysis ? "本机转谱并演奏":"演奏"
         let spoken=(practice ? action:playLabel)+item.title+"，"+detail
         let hint:String
@@ -380,7 +382,7 @@ struct ScoreFinder:View {
     private var results:PerformanceLibrary.Results {
         var result=library?.search(query,in:scope,downloadedOnly:scope == .classic && downloadedOnly,
                                    online:online) ?? PerformanceLibrary.Results()
-        if query.isEmpty {result.prioritize(lesson.book)}
+        if query.isEmpty {result.prioritize(lesson.book,backing:lesson.notebook)}
         return result
     }
     var body:some View {

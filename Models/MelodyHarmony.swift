@@ -50,6 +50,7 @@ struct MelodyHarmony {
         let weight:Double
         let strong:Bool
         let duration:Double
+        var start:Double=0
     }
     struct Window {
         let bar:Int,slot:Int,beat:Int
@@ -106,15 +107,19 @@ struct MelodyHarmony {
         suggested=steps.map(\.chord)
     }
 
-    // A personal choice belongs to this audition only. Re-evaluate bass
-    // register and repeated-key releases all the way through the join.
+    // Re-evaluate bass register and repeated-key releases through the
+    // join. Restore a whole notebook in a single pass.
     func replacing(_ index:Int,with chord:Chord)->Self {
         guard decisions.indices.contains(index),choices.contains(chord) else {return self}
+        return replacing([index:chord])
+    }
+    func replacing(_ changes:[Int:Chord])->Self {
+        guard let index=changes.keys.min(),decisions.indices.contains(index) else {return self}
         var copy=self
         for j in index..<decisions.count {
             let step=decisions[j],w=step.window
             let prior=j>0 ? copy.decisions[j-1]:nil
-            let current=j==index ? chord:step.chord
+            let current=changes[j] ?? step.chord
             let tones=current.voicing(below:w.floor,near:prior?.pitches.first)
             let attack=prior?.chord != current || prior?.window.bar != w.bar ||
                 prior?.pitches != tones || w.start-(prior?.window.end ?? 0)>0.24
@@ -159,8 +164,8 @@ struct MelodyHarmony {
                 let length=(until-t)/unit
                 let accent=abs(t-boundary)<unit*0.09
                 let weight=(0.09+min(2,length))*(accent ? 1.65:1)*(t>onset+0.01 ? 0.85:1)
-                let tone=Tone(pitch:n.pitch,weight:weight,strong:accent,duration:length)
                 let seconds=score.time(beat:t),stop=score.time(beat:until)
+                let tone=Tone(pitch:n.pitch,weight:weight,strong:accent,duration:length,start:seconds)
                 if let last=result.last,last.bar==bar,last.slot==slot,seconds-last.end<max(0.2,unit*60/score.tempo(at:seconds).bpm) {
                     let j=result.count-1
                     result[j].end=stop

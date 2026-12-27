@@ -7,7 +7,7 @@ extension Lesson {
         let request=micRequest
         if !value {
             if micLive {pause()}
-            micEnabled=false;micNote=nil;return
+            micEnabled=false;return
         }
         let resume=playing && mode != .show
         if resume {pause()}
@@ -25,15 +25,10 @@ extension Lesson {
     }
     func startListening() {
         guard micEnabled,mode != .show,!original else {return}
-        guard !cues.contains(where:{(lower..<upper).contains($0.time) && $0.pitches.count>1}) else {
-            flash("这段有和弦，麦克风已暂停。可改用单手或选「只弹旋律」。")
-            return
-        }
+        let chords=cues.contains{(lower..<upper).contains($0.time) && $0.pitches.count>1}
         do {
-            micNote=nil
-            try microphone.start(key:{[weak self] event in
+            try microphone.start(polyphonic:chords,key:{[weak self] event in
                 guard let self,self.playing,self.micLive,!self.report else {return}
-                if event.velocity>0 {self.micNote=event.key}
                 self.key(event.key,event.velocity,stamp:event.stamp,acoustic:true)
             },failure:{[weak self] text in self?.pause();self?.message=text})
             micLive=true;results.acoustic=true
@@ -44,6 +39,11 @@ extension Lesson {
     }
     func stopListening() {
         if micLive {microphone.stop()}
-        micLive=false;micNote=nil
+        micLive=false
+    }
+    var heardNotes:String {
+        guard !memory,!pressed.isEmpty else {return "听琴"}
+        let keys=pressed.sorted().prefix(3).map(Keys.name).joined(separator:" ")
+        return pressed.count>3 ? keys+"…":keys
     }
 }

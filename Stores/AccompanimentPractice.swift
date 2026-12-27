@@ -9,13 +9,18 @@ extension Lesson {
 
     /// Start from the complete phrase even if the student selected just
     /// one hand. Borrow a neighbouring bar only for an isolated pickup.
-    func learnBacking() {
+    func learnBacking(retest:HarmonyNotebook.Task?=nil) {
         guard !loading,!report,route==nil,accompaniment==nil,!memory,!original,
-              canLearnBacking,let id=segment?.phrase ?? phraseAtPlayhead,
+              canLearnBacking else {return}
+        guard let id=segment?.phrase ?? phraseAtPlayhead,
               phrases.indices.contains(id) else {return}
         let phrase=phrases[id]
         let span=phrase.scoreRange ?? Segment(span:phrase.span,phrase:id).bounds(cues,duration:song.duration)
         var range=segment != nil || loop ? lower..<upper:span
+        if case let .play(start,stop,_,_,_,false)=retest {
+            guard start>=0,stop<=song.duration+0.001,start<stop else {return}
+            range=start..<stop
+        }
         var line=Array(notes[notes.lowerBound(range.lowerBound)..<notes.lowerBound(range.upperBound)])
         if (!line.contains(where:\.left) || !line.contains(where:{!$0.left})) {
             let meter=PracticeMeter(song.meter)
@@ -36,11 +41,17 @@ extension Lesson {
         pause();save()
         accompaniment=practice
         pedalMode = .off
-        rate=min(rate,0.75)
-        setBacking(.bass,hand:.left,activity:.wait)
+        if case let .play(_,_,pattern,hand,speed,false)=retest,
+           let texture=Accompaniment.Pattern(rawValue:pattern),practice.available.contains(texture) {
+            rate=speed
+            setBacking(texture,hand:hand,activity:.memory)
+        } else {
+            rate=min(rate,0.75)
+            setBacking(.bass,hand:.left,activity:.wait)
+        }
     }
 
-    func setBacking(_ pattern:Accompaniment.Pattern,hand:Part,activity:Mode,fromStart:Bool=false) {
+    func setBacking(_ pattern:Accompaniment.Pattern,hand:Part,activity:Mode,fromStart:Bool=false,autoplay:Bool=true) {
         guard var practice=accompaniment,practice.available.contains(pattern) else {return}
         let position=time
         if let range=practice.studyRange,hand == .right,
@@ -61,7 +72,7 @@ extension Lesson {
                 if let pitch=targets.first(where:{$0.start>=time})?.pitch {oct=max(0,min(7,pitch/12-1))}
             }
         }
-        play()
+        if autoplay {play()}
     }
     func switchAccompanimentHand(_ hand:Part) {
         guard let practice=accompaniment else {return}
@@ -70,6 +81,7 @@ extension Lesson {
     func finishBacking(restore:Bool=true) {
         guard let originalPart=accompaniment?.origin else {return}
         pause();save();guessingChord=false
+        clearHarmonyQuestion()
         report=false;route=nil;loop=false
         mode=originalPart.mode;part=originalPart.part;rate=originalPart.rate
         time=originalPart.time;pedalMode=originalPart.pedal;oct=originalPart.octave

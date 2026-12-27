@@ -32,7 +32,12 @@ extension Lesson {
                 revisits.insert(reminder,at:0)
                 reviewNote="24 小时后可在「课程」复测。"
             } else {
-                reviewNote="隔天复测通过"
+                if let stage=RecallSpacing.advance(item.stage) {
+                    var reminder=item
+                    reminder.stage=stage;reminder.passed=now
+                    revisits.insert(reminder,at:0)
+                }
+                reviewNote=RecallSpacing.message(after:item.stage)
             }
         }
         store?.set(try? JSONEncoder().encode(revisits),forKey:StudyReview.key)
@@ -105,9 +110,10 @@ extension Lesson {
             let span=(point.id-radius..<point.id+radius+1).clamped(to:bounds).clamped(to:context.section.span)
             let slow=repeatIssue ? max(0.25,min(0.5,rate*0.8)):skill.retryMode == .tempo ? 0.75:0.5
             let tip=skill.prompt(ms,change:song.study == .change,opening:point.id==span.lowerBound)
+            let pattern=profile.recurring(PracticeProfile.Skill(skill),at:now)
             coaching=Coaching(context:context,skill:skill,target:point.id,
                               span:song.study?.usesPedal==true ? bounds:span,rate:min(slow,rate),step:.drill,
-                              prompt:tip,evidence:comparison.isEmpty && repeatIssue ? "同一处又遇到了":comparison)
+                              prompt:tip,evidence:pattern ?? (comparison.isEmpty && repeatIssue ? "同一处又遇到了":comparison))
         }
     }
 

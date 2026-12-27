@@ -1,0 +1,25 @@
+Ivory acoustic chord detector
+The ear.json weights implement a small shared pitch classifier. The input
+has 48 relative harmonic features and a key index. Two ReLU layers (48,
+24 units) feed one sigmoid. Training used 156,288 randomly mixed examples
+of one to six isolated key strikes, with varied velocity, onset alignment,
+reflections, gain, noise and tuning. No song data, Apple sounds, user
+performance or microphone capture contributed to these weights.
+
+Sources for the isolated strikes
+* Ivory built-in synthesis
+* Salamander Grand Piano v3 by Alexander Holm, CC BY 3.0
+  https://sfzinstruments.github.io/pianos/salamander/
+  https://creativecommons.org/licenses/by/3.0/
+* VCSL Keys, Grand Piano S Model B 1895 by Versilian Studios, CC0 1.0
+  https://versilian-studios.com/vcsl-keys/
+  https://creativecommons.org/publicdomain/zero/1.0/
+
+With the two optional sample banks and local analysis Python + NumPy
+installed, run ./script/build_and_run.sh --train-listener. Tests/Polyphony.swift
+renders single notes at three velocities and Tests/TrainListener.py mixes
+them, fits the weights, and writes ear.json to the task work directory.
+Verify the candidate with --pitch after copying it to Resources. Inference
+uses Swift and Accelerate on the Mac. No samples are stored in ear.json.
+These estimates are for practice feedback. Closely overlapping notes,
+octaves and damped repetitions remain difficult. No endorsement implied.

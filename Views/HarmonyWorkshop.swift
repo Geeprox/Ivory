@@ -18,7 +18,7 @@ struct HarmonyStrip:View {
         HStack(spacing:10) {
             Button {open(i,blind:false)} label:{
                 HStack(spacing:7) {
-                    Text(lesson.guessingChord ? "？":step.chord.symbol)
+                    Text(lesson.guessingChord ? "？":lesson.accompaniment?.detail(at:lesson.time)?.symbol ?? step.chord.symbol)
                         .font(.system(size:19,weight:.semibold,design:.rounded)).foregroundStyle(Color.frost)
                     if !lesson.guessingChord {
                         ViewThatFits(in:.horizontal) {
@@ -30,7 +30,7 @@ struct HarmonyStrip:View {
                 }.padding(.horizontal,10).frame(height:32).contentShape(Capsule())
                     .background(.black.opacity(0.56),in:Capsule())
             }.buttonStyle(.plain)
-                .accessibilityLabel(lesson.guessingChord ? "听旋律":"为什么用 "+step.chord.symbol+"，"+guide.upcoming(i))
+                .accessibilityLabel(lesson.guessingChord ? "听旋律":"为什么用 "+(lesson.accompaniment?.detail(at:lesson.time)?.symbol ?? step.chord.symbol)+"，"+guide.upcoming(i))
                 .help("暂停，看这里为什么换或不换和弦")
             Button("自己配"){open(i,blind:true)}
                 .buttonStyle(.plain).foregroundStyle(Color.milk).help("先听旋律，再自己决定")
@@ -40,6 +40,12 @@ struct HarmonyStrip:View {
         }.font(.system(size:12,weight:.medium)).lineLimit(1)
         .popover(isPresented:$opened,arrowEdge:.top) {
             HarmonyWorkshop(lesson:lesson,guide:guide,index:start,blind:blind){opened=false}
+        }
+        .onAppear {
+            if let question=lesson.harmonyQuestion {
+                lesson.harmonyQuestion=nil
+                open(question,blind:true)
+            }
         }
         .onChange(of:opened){if !opened {lesson.guessingChord=false;lesson.stopExample()}}
         .onDisappear {lesson.guessingChord=false;lesson.stopExample()}
@@ -53,6 +59,7 @@ private struct HarmonyWorkshop:View {
     @State private var blind:Bool
     @State private var change:Bool?
     @State private var pick:MelodyHarmony.Chord?
+    @State private var choicesVisible=false
     let close:()->Void
     init(lesson:Lesson,guide:MelodyHarmony,index:Int,blind:Bool,close:@escaping ()->Void) {
         self.lesson=lesson;self.guide=guide
@@ -61,16 +68,23 @@ private struct HarmonyWorkshop:View {
     private var step:MelodyHarmony.Decision {guide.decisions[index]}
     private var prior:MelodyHarmony.Chord? {guide.preceding(index)}
     private var level:Int {lesson.harmonyRecall.count}
+    private var free:Bool {
+        !choicesVisible && (level>=7 || lesson.transferTest ||
+            lesson.notebook.pages.cards.contains{$0.source==lesson.practiceKey && $0.task == .decide(index) && $0.due<=Date()})
+    }
     private func visit(_ i:Int,quiz:Bool) {
         guard guide.decisions.indices.contains(i) else {return}
-        lesson.stopExample()
+        lesson.stopExample();lesson.releaseChord();choicesVisible=false
+        if !quiz {lesson.exposedChords.insert(i)}
         index=i;blind=quiz;change=nil;pick=nil
         lesson.guessingChord=quiz
         if quiz {lesson.hearHarmony(i,chord:nil)}
     }
-    private func choose(_ chord:MelodyHarmony.Chord) {
+    private func choose(_ chord:MelodyHarmony.Chord,keyboard:Bool=false) {
         pick=chord;blind=false
-        lesson.rememberHarmony(index,changed:change,pick:chord)
+        let changed=keyboard ? prior.map{$0 != chord}:change
+        lesson.rememberHarmony(index,changed:changed,pick:chord,free:keyboard && !choicesVisible)
+        lesson.releaseChord();lesson.guessingChord=false
         lesson.hearHarmony(index,chord:chord)
     }
     private func practise(_ chord:MelodyHarmony.Chord) {
@@ -93,28 +107,38 @@ private struct HarmonyWorkshop:View {
         }
         .lineLimit(nil).padding(18).frame(width:388,alignment:.leading)
         .preferredColorScheme(.dark).tint(Color.champagne)
-        .onAppear{if blind {lesson.hearHarmony(index,chord:nil)}}
-        .onDisappear{lesson.stopExample();lesson.guessingChord=false}
+        .onAppear {
+            if blind {lesson.hearHarmony(index,chord:nil)}
+            else {lesson.exposedChords.insert(index)}
+        }
+        .onChange(of:lesson.ready){if blind && lesson.ready {lesson.hearHarmony(index,chord:nil)}}
+        .onChange(of:lesson.harmonyAnswer){
+            if blind,let chord=lesson.harmonyAnswer {choose(chord,keyboard:true)}
+        }
+        .onDisappear{lesson.stopExample();lesson.releaseChord();lesson.guessingChord=false;lesson.transferTest=false}
     }
     @ViewBuilder private var question:some View {
         HStack {
-            Text(prior != nil && change==nil ? "这一拍要换和弦吗？":"你会用哪个和弦？").font(.title3.weight(.medium))
+            Text(free ? "给这段旋律配和弦":prior != nil && change==nil ? "这一拍要换和弦吗？":"你会用哪个和弦？").font(.title3.weight(.medium))
             Spacer()
             listen("听旋律",nil)
         }
-        if level<3,let prior,change==nil {
+        if free {
+            Text(lesson.chordPrompt ?? "一起按下三个和弦音，转位也可以。").foregroundStyle(.secondary)
+            Button("给我选项"){choicesVisible=true;lesson.exposedChords.insert(index)}
+        } else if level<3,let prior,change==nil {
             Text("上一组是 "+guide.tones(prior)+"。里面有"+guide.anchor(step.window)+" 吗？").foregroundStyle(.secondary)
         } else if level<7 {
             Text(level<3 ? "先找"+guide.anchor(step.window)+"，看看哪一组音里有它。":"先听重拍和长音，短音可以经过。").foregroundStyle(.secondary)
         }
-        if let prior,change==nil {
+        if !free,let prior,change==nil {
             HStack {
                 Button("保留 "+prior.symbol){change=false;choose(prior)}
                 Button("换和弦"){change=true}
                 Spacer()
                 listen("听上一处",prior,at:index-1)
             }.controlSize(.large)
-        } else {
+        } else if !free {
             let options=guide.options(index,mastery:level)
             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:7) {
                 ForEach(options,id:\.symbol){c in
@@ -142,6 +166,9 @@ private struct HarmonyWorkshop:View {
             Text(c==guide.suggested[index] ? "建议和弦":"你的配法").foregroundStyle(.secondary)
         }
         Text(guide.why(index,comparing:other)).fixedSize(horizontal:false,vertical:true)
+        if let position=lesson.accompaniment?.detail(at:step.window.start) {
+            Text(position.symbol+" · "+position.explanation).foregroundStyle(Color.frost)
+        }
         Text(guide.timing(index)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         HStack {
             listen("听旋律",nil)
@@ -150,14 +177,18 @@ private struct HarmonyWorkshop:View {
         }
         Divider()
         HStack {
-            if let pick,pick != c,!pick.voicing(below:step.window.floor).isEmpty {
+            if lesson.transferComplete {
+                Text("已独立配完").foregroundStyle(Color.champagne)
+            } else if let pick,pick != c,!pick.voicing(below:step.window.floor).isEmpty {
                 Button("用 "+pick.symbol+" 试弹"){practise(pick)}
             } else if c != guide.suggested[index] {
                 Button("还原建议"){practise(guide.suggested[index])}
             }
             if !step.pitches.isEmpty {Button("练这小节"){practise(c)}}
             Spacer()
-            if index+1<guide.decisions.count {
+            if lesson.transferComplete {
+                Button("听我的伴奏"){lesson.playTransfer();close()}.buttonStyle(.borderedProminent)
+            } else if index+1<guide.decisions.count {
                 Button("下一处我来"){visit(index+1,quiz:true)}.buttonStyle(.borderedProminent)
             } else {
                 Button("从头试配"){visit(0,quiz:true)}.buttonStyle(.borderedProminent)

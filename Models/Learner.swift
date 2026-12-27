@@ -1,5 +1,22 @@
 import Foundation
 
+/// Delays are relative to the last successful, unassisted retrieval.
+/// Missing stage in a v1 record is the existing next-day test.
+enum RecallSpacing {
+    static let days=[1,3,7,21]
+    static func delay(_ stage:Int?)->TimeInterval {
+        Double(days[min(days.count-1,max(0,stage ?? 0))])*86400
+    }
+    static func advance(_ stage:Int?)->Int? {
+        let i=min(days.count-1,max(0,stage ?? 0))+1
+        return days.indices.contains(i) ? i:nil
+    }
+    static func message(after stage:Int?)->String {
+        guard let next=advance(stage) else {return "四次复测通过，换一段新旋律试试。"}
+        return "复测通过，\(days[next]) 天后再试。"
+    }
+}
+
 struct StudyReview:Codable,Equatable {
     static let key="practice.revisit.v1"
     let lesson:Int
@@ -7,6 +24,7 @@ struct StudyReview:Codable,Equatable {
     let skill:TrainingSkill
     let speed:Double
     var passed:Date?
+    var stage:Int?
 
     static func decode(_ data:Data?)->[StudyReview] {
         let saved=data.flatMap{try? JSONDecoder().decode([Self].self,from:$0)} ?? []
@@ -19,7 +37,7 @@ struct StudyReview:Codable,Equatable {
     }
     func due(_ date:Date)->Bool {
         guard let passed else {return true}
-        return date.timeIntervalSince(passed)>=86400
+        return date.timeIntervalSince(passed)>=RecallSpacing.delay(stage)
     }
     var topic:String {"第 \(group) 组 · "+skill.title}
 }
