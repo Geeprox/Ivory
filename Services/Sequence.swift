@@ -19,7 +19,10 @@ extension Grand {
         func release(_ note:Note) {
             step(min(note.end,end),note.id,note.pitch,0)
             guard note.earlyLift>0,note.end<end else {return}
-            let plannedDamperContact=min(end,note.end+min(note.earlyLift,Keys.returnTime/2))
+            // A smooth transfer lets the damper ease back through the
+            // key's existing return motion. Never delay the note-off.
+            let contact=Keys.returnTime*(0.50+0.45*Double(min(1,max(0,note.connection))))
+            let plannedDamperContact=min(end,note.end+min(note.earlyLift,contact))
             events[events.count-1].returnFrames=frame(plannedDamperContact)-frame(note.end)
         }
         let down=plan.down(start)

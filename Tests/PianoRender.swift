@@ -12,27 +12,50 @@ import AVFoundation
         let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:44100,channels:2,interleaved:true)!
         let block=AVAudioPCMBuffer(pcmFormat:Grand.format,frameCapacity:4096)!
         let channels=block.floatChannelData!
-        let plain=args[3]=="--unshaped"
-        for (i,path) in args.dropFirst(plain ? 4:3).enumerated() {
-            let score=try MIDIReader.read(URL(fileURLWithPath:path))
-            let raw=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
-            let motion=Motion(raw,simplify:true,pedalEvents:score.pedalEvents)
-            let keys=motion.apply(raw)
-            let pedal=PedalPlan.performance(keys,score:score,focus:score.initialTracks)
-            let clock=PhraseClock(keys,score:score)
-            let line:[Note]
+        let plain=args[3]=="--unshaped",reference=args[3]=="--piano-track"
+        let right=args[3]=="--right-hand"
+        for (i,path) in args.dropFirst(plain || reference || right ? 4:3).enumerated() {
+            let score:Score,keys:[Note],pedal:PedalPlan,clock:PhraseClock
+            if reference {
+                // Listening reference only. Keep the original piano part's
+                // velocity, note lengths, tempo and supplied CC64 events.
+                let source=FileHandle.standardInput
+                let header=source.readData(ofLength:4)
+                let size=header.reduce(0){$0*256+Int($1)}
+                guard header.count==4,(15...2_000_000).contains(size) else {throw ImportError.bad("Missing input")}
+                score=try MIDIReader.decode(source.readData(ofLength:size),title:"")
+                guard let track=score.tracks.first(where:{$0.sourceName=="PIANO"}) else {
+                    throw ImportError.bad("No independent piano track")
+                }
+                keys=score.notes.filter{$0.track==track.id}
+                let events=score.pedalEvents.filter{$0.track==track.id}
+                pedal=events.isEmpty ? PedalPlan():PedalPlan.make(keys,events:events,focus:[track.id],
+                    duration:score.duration,bpm:score.tempos[0].bpm)
+                clock=PhraseClock()
+            } else {
+                score=try MIDIReader.read(URL(fileURLWithPath:path))
+                let raw=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
+                keys=Motion(raw,simplify:true,pedalEvents:score.pedalEvents).apply(raw)
+                pedal=PedalPlan.performance(keys,score:score,focus:score.initialTracks)
+                clock=PhraseClock(keys,score:score)
+            }
+            let voiced:[Note]
             #if LEGACY
-            line=keys
+            voiced=keys
             #else
-            line=plain ? keys:Voicing.perform(keys,score)
+            voiced=plain || reference ? keys:Voicing.perform(keys,score)
             #endif
-            guard !keys.isEmpty,keys.count==line.count else {throw ImportError.bad("Empty comparison")}
+            // Isolate the hand only after the complete plan. Keep the
+            // original pedal, balance and clock of the two-hand take.
+            let line=right ? voiced.filter{!$0.left}:voiced
+            let sourceKeys=right ? keys.filter{!$0.left}:keys
+            guard !line.isEmpty,sourceKeys.count==line.count else {throw ImportError.bad("Empty comparison")}
             let events=Grand.sequence(line,plan:pedal,from:0,within:0..<score.duration,timing:clock)
             let attacks=events.filter{$0.id>=0 && $0.velocity>0}
             precondition(attacks.count==line.count)
             let index=Dictionary(uniqueKeysWithValues:attacks.map{(Int($0.id),$0)})
             let starts=Dictionary(uniqueKeysWithValues:score.notes.map{($0.id,$0.start)})
-            let rows=zip(keys,line).map { pair -> [Double] in
+            let rows=zip(sourceKeys,line).map { pair -> [Double] in
                 let (k,n)=pair
                 precondition(k.start==n.start && k.pitch==n.pitch && k.end==n.end && starts[k.id]==n.start)
                 let frame=Double(index[n.id]!.frame)/44100

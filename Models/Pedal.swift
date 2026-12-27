@@ -141,9 +141,21 @@ struct PhraseClock {
         // in both directions and avoids a second free-running clock.
         // Phrase-scale timing only. Closely spaced impulses must not make
         // successive sixteenths alternate between dragging and rushing.
+        let pop=PopTouch.applies(line,score)
+        if pop {
+            // Follow the pop score's pulse. Place the breath across an
+            // entire line rather than importing a mazurka tempo response.
+            let lane=PopContext(line,score:score,lead:true)
+            for range in lane.phrases where range.count>=4 {
+                let a=lane.groups[range.lowerBound].time,b=lane.groups[range.upperBound-1].time
+                guard b-a>=1.25 else {continue}
+                impulse(a+(b-a)*0.42,(b-a)*0.43,-0.016)
+                impulse(b,min(1.4,(b-a)*0.36),0.024)
+            }
+        }
         let raw=offset
         let radius=14
-        let shape=PhraseShape(line,score:score)
+        let shape=pop ? nil:PhraseShape(line,score:score)
         var tempoIndex=0
         for i in 1..<end {
             var sum=0.0
@@ -191,7 +203,7 @@ struct PedalPlan {
     var coordinated=false
 
     // The generated two-hand reduction inherits CC64 from a different
-    // performance. Keep the pedal count and the long dry passages. Within
+    // performance. Preserve the recorded changes and long dry passages. Within
     // a short change, try lifting just after the incoming attack and
     // catching it again while the new chord is under the fingers.
     static func performance(_ keys:[Note],score:Score,focus:Set<Int>,natural:Bool=true)->Self {
@@ -259,7 +271,48 @@ struct PedalPlan {
                 }
             }
         }
+        // The accompaniment's first CC64 starts at the bass. It says
+        // nothing about the melodic pickup added by the reduction.
+        if let melody=score.melodyTrack,result.events[0].time==firstDown {
+            result.supportPickup(groups,melody:melody,written:original)
+        }
         return result
+    }
+
+    // Catch only a connected, unaccompanied sweep of one major/minor
+    // triad. The new bass and melody must still be held when we re-pedal.
+    // This lets a repeated top note lift and strike again independently.
+    private mutating func supportPickup(_ groups:[Cue],melody:Int,written:[Int:Double]) {
+        guard let j=groups.prefix(7).firstIndex(where:{$0.notes.contains(where:{$0.left})}),
+              j>=3,abs(events[0].time-groups[j].time)<0.11 else {return}
+        let bass=groups[j],retake=bass.time+0.110
+        guard events[1].time>retake+0.16,bass.time-groups[0].time<=2.4,
+              bass.notes.allSatisfy({$0.end>=retake+0.025}),
+              groups.count==j+1 || groups[j+1].time>retake else {return}
+        let pickup=groups.prefix(j).flatMap(\.notes)
+        guard pickup.count==j else {return}
+        let rising=pickup[1].pitch>pickup[0].pitch
+        for (i,n) in pickup.enumerated() {
+            let next=groups[i+1].time
+            guard n.track==melody,!n.left,let end=written[n.id],
+                  (0.14...0.75).contains(next-n.start),
+                  next-end<=min(0.085,(next-n.start)*0.24),
+                  n.end>=n.start+0.09,n.end<=bass.time+0.01 else {return}
+            if i>0 {
+                let jump=(rising ? 1:-1)*(n.pitch-pickup[i-1].pitch)
+                guard (3...7).contains(jump) else {return}
+            }
+        }
+        let pcs=Set(pickup.map{$0.pitch%12})
+        guard pcs.count==3,pcs.contains(where:{r in
+            pcs.contains((r+7)%12) && (pcs.contains((r+3)%12) || pcs.contains((r+4)%12))
+        }) else {return}
+        // Lift only after the new attack. Keep the reset longer than
+        // the engine's recapture window even at 1.5x.
+        events[0]=PedalEvent(time:retake,down:true)
+        events.insert(contentsOf:[PedalEvent(time:pickup[0].start+0.050,down:true),
+                                  PedalEvent(time:bass.time+0.012,down:false)],at:0)
+        coordinated=true
     }
     // Index of the first event strictly after t, also works after a seek.
     func nextIndex(_ t:Double)->Int {
@@ -413,6 +466,9 @@ enum Voicing {
         guard supports(score),notes.count>=12 else {return notes}
         let line=leaders(notes,score)
         guard line.count>=4 else {return notes}
+        if PopTouch.applies(line,score),let model=PopTouch.shared {
+            return model.interpret(notes,line:line,score:score)
+        }
         let beat=60/max(30,min(220,score.tempos[0].bpm))
         let variation=Set(line.map(\.velocity)).count
         // A second accent for every dense chord and abrupt ducking at

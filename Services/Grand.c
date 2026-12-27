@@ -139,7 +139,15 @@ int ivorySample(IvoryPiano *p,int root,int layer,int pedalled,const int16_t *ste
             energy+=x*x;
         }
         double tail=sqrt(energy/(2*(41895-28665)));
-        if(tail>.001) late=fmin(1.,fmax(0.,(20*log10(rms/tail)-10.)/8.));
+        if(tail>.001) {
+            double loss=20*log10(rms/tail);
+            late=fmin(1.,fmax(0.,(loss-10.)/8.));
+            // A pedal take can lose over 22 dB in 800 ms. A fixed
+            // ceiling masked the difference between these notes and
+            // ordinary treble decay. Recover at most another 3 dB of
+            // the recorded tail, smoothly, only while it still rings.
+            late+=0.80*fmin(1.,fmax(0.,(loss-18.)/5.));
+        }
     }
     *added=(Sample){root,layer,pedalled,frames,copy,trim,0,fall,late};
     if(!pedalled && layer>=p->dryLayers)p->dryLayers=layer+1;
@@ -522,8 +530,14 @@ static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
             float loss=1-v->damping;
             float travel=3175.f+v->connection*1640.f;
             if(contact<0) loss=0;
-            else if(!v->stopped && !v->restruck && contact<travel)
-                loss*=0.12f+0.88f*(contact/travel);
+            else if(!v->stopped && !v->restruck && contact<travel) {
+                float phase=contact/travel;
+                // A moving key has a lighter initial felt contact than
+                // an abrupt pedal lift. Only interpolate within the
+                // seating interval. Never extend the pedal catch window.
+                if(v->returnFrames>0) phase*=1-0.75f*v->connection*(1-phase);
+                loss*=0.12f+0.88f*phase;
+            }
             v->gain*=1-loss;
             if(v->damping<1) v->releaseAgeFrames++;
             v->position+=v->step;

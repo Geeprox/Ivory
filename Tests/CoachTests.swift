@@ -1866,10 +1866,21 @@ import AVFoundation
                 let raw=PedalPlan.make(lesson.notes,events:score.pedalEvents,focus:score.initialTracks,duration:score.duration,bpm:score.tempos[0].bpm)
                 let unshaped=PedalPlan.performance(lesson.notes,score:score,focus:score.initialTracks,natural:false)
                 precondition(unshaped.events.map(\.time)==raw.events.map(\.time))
-                precondition(lesson.pedalPlan.events.map(\.down)==raw.events.map(\.down))
+                let plan=lesson.pedalPlan
+                let extra=plan.events.count-raw.events.count
+                precondition(extra==0 || extra==2)
+                precondition(plan.events.dropFirst(extra).map(\.down)==raw.events.map(\.down))
+                if extra==2 {
+                    let bass=lesson.notes.first(where:{$0.left})!.start
+                    let opening=lesson.notes.prefix(while:{$0.start<bass})
+                    precondition(plan.events.prefix(3).map(\.down)==[true,false,true])
+                    precondition(opening.count>=3 && opening.allSatisfy{plan.down($0.end)})
+                    precondition(plan.down(bass) && !plan.down(bass+0.04) && plan.down(bass+0.12))
+                }
                 if file.lastPathComponent=="蒲公英的约定-校订版.mid" {
                     let line=lesson.notes.filter{!$0.left}
                     precondition(line[3].pitch==line[4].pitch && line[3].end<line[4].start)
+                    precondition(extra==2 && !raw.down(line[1].end) && plan.down(line[4].start))
                     precondition(abs(line[3].start-1.82)<0.01 && abs(line[4].start-2.26)<0.01)
                 }
                 if file.lastPathComponent=="蒲公英的约定-和声版.mid",

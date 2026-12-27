@@ -16,6 +16,33 @@ import AVFoundation
                                     start:t,end:t+0.22,release:t+0.22))
         }
         let notes=Voicing.perform(score.notes,score)
+        guard let pop=PopTouch.shared else {fatalError("Missing or invalid pop parameters")}
+        let lane=PopContext(score.notes,score:score,lead:true)
+        let direct=pop.interpret(score.notes,line:score.notes,score:score)
+        precondition(notes.map(\.velocity)==direct.map(\.velocity))
+        precondition(zip(notes,score.notes).allSatisfy{n,src in
+            n.id==src.id && n.start==src.start && n.end==src.end && n.pitch==src.pitch &&
+            n.release==src.release && abs(n.velocity-src.velocity)<=9 &&
+            n.connection==0  // Repeated keys do not acquire fictitious legato.
+        })
+        // Neither velocity nor key release is available to the trained
+        // heads as a feature. Changing the targets must leave inputs fixed.
+        var changed=score.notes
+        for j in changed.indices {changed[j].velocity=50;changed[j].end=changed[j].start+0.1}
+        func features(_ lane:PopContext)->[[Float]] {
+            var rows=[[Float]]()
+            lane.visit {_,_,x in rows.append(x)}
+            return rows
+        }
+        precondition(features(lane)==features(PopContext(changed,score:score,lead:true)))
+        for i in 32..<132 {
+            let t=score.time(beat:Double(i)/2+4)
+            changed.append(Note(id:i,track:0,pitch:60,velocity:60,start:t,end:t+0.1,release:t+0.1))
+        }
+        let spaced=PopContext(changed,score:score,lead:true)
+        precondition(spaced.phrases.first==0..<32 && spaced.phrases.count>=3)
+        precondition(spaced.phrases.flatMap{Array($0)}==Array(changed.indices))
+        print("Pop model, feature isolation, phrase boundaries and repeats passed")
         func movement(_ line:[Note])->Int {
             zip(line,line.dropFirst()).reduce(0){$0+abs($1.0.velocity-$1.1.velocity)}
         }
@@ -30,7 +57,39 @@ import AVFoundation
             last=stamp
         }
         precondition(last==score.duration)
+        var pickup=score
+        pickup.notes=[72,67,63,60,48,60].enumerated().map { i,pitch in
+            let t=Double(min(4,i))*0.35
+            return Note(id:i,track:i==4 ? 1:0,pitch:pitch,velocity:72,start:t,
+                        end:t+0.30,release:t+0.30,left:i==4)
+        }
+        pickup.pedalEvents=[PedalEvent(time:1.37,down:true),PedalEvent(time:2.4,down:false)]
+        func plan(_ s:Score,_ natural:Bool=true)->PedalPlan {
+            PedalPlan.performance(s.notes,score:s,focus:s.initialTracks,natural:natural)
+        }
+        let foot=plan(pickup)
+        precondition(foot.coordinated && foot.events.map(\.down)==[true,false,true,false])
+        precondition(foot.down(0.29) && foot.down(1.40) && !foot.down(1.46) && foot.down(1.52))
+        precondition(!plan(pickup,false).down(0.29))
+        var scale=pickup
+        scale.notes[1].pitch=70
+        precondition(plan(scale).events.count==2)
+        var rest=pickup
+        rest.notes[1].end-=0.15
+        precondition(plan(rest).events.count==2)
+        var detached=pickup
+        detached.notes[4].end=1.47
+        precondition(plan(detached).events.count==2)
+        var long=score
+        long.notes[2].end=long.notes[2].start+1.0
+        long.notes[2].release=long.notes[2].end
+        long.notes[2].earlyLift=0.045
+        long.notes.removeSubrange(3...5)
+        let repeated=Voicing.perform(long.notes,long)
+        precondition(repeated[2].connection>0.70 && repeated[1].connection==0)
+        precondition(repeated[1].end<repeated[2].start)
         score.printed=PrintedScore()
+        precondition(!PopTouch.applies(score.notes,score))
         precondition(Voicing.perform(score.notes,score).map(\.velocity)==score.notes.map(\.velocity))
         print("Phrase continuity, crescendo, clock bounds and printed score passed")
     }
@@ -217,7 +276,7 @@ import AVFoundation
                         recaught+=1
                     }
                 }
-                if loss>6,ProcessInfo.processInfo.environment["IVORY_TAILS"]=="1" {
+                if loss>3,ProcessInfo.processInfo.environment["IVORY_TAILS"]=="1" {
                     let events=pedal.events[max(0,next-2)..<min(next+2,pedal.events.count)]
                     let nextHand=notes.first{$0.left==n.left && $0.start>n.start+0.025}
                     print("Loss",rate,hand ? "LH":"RH",n.start,"dB",loss,"length",n.end-n.start,

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-Hans"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ivory · 流行钢琴盲听</title>
+<style>
+:root{color-scheme:dark;--gold:#fcd59d;--text:#fff1dc;--line:#e8ce9a30;--muted:#cbbca9;font:16px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 10% 0,#50372577,transparent 60%),radial-gradient(ellipse at right 90%,#35251d6b,transparent 60%),#100e0d;color:var(--text);min-height:100vh;display:grid;place-items:center}
+main{max-width:820px;width:92%;padding:42px 0}
+header,.row,nav,footer,.sides{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding-bottom:21px;border-bottom:1px solid var(--line);color:var(--muted);font-size:14px}
+b{font:24px Georgia,serif;color:var(--gold);letter-spacing:.24em}
+button,a{cursor:pointer;color:var(--muted);border:0;background:transparent;font:inherit;text-decoration:none;text-underline-offset:5px}
+a:hover{text-decoration:underline}
+button:focus-visible,a:focus-visible{outline:2px solid #ffc77a;outline-offset:3px}
+button{border-radius:100px;padding:10px 17px;transition:box-shadow .15s}
+button:hover{color:var(--text);background:#ffffff09}
+button[aria-pressed="true"]{color:#251b0e;background:var(--gold);font-weight:600}
+nav{margin:28px auto 40px;justify-content:flex-start;gap:7px}
+nav button{border:1px solid var(--line);font-size:15px}
+h1{font:500 clamp(30px,5vw,44px) "Songti SC",serif;margin:0 0 12px}
+p{font-size:15px;margin:0;color:var(--muted);line-height:1.65}
+.sides{border:1px solid var(--line);gap:4px;padding:4px;border-radius:38px;flex-shrink:0;background:#0003}
+.sides button{font-size:16px;padding:13px 21px}
+#sound{margin:40px 0 14px;position:relative;height:100px;cursor:pointer}
+#wave{width:100%;height:100%;display:flex;align-items:center;gap:2px}
+i{display:block;flex:1;background:#69594a;border-radius:3px} i.on{background:var(--gold)}
+#needle{position:absolute;top:0;height:100%;width:2px;background:#ffedcf;box-shadow:0 0 8px #f7b25c}
+input{opacity:0;position:absolute;inset:0;width:100%;height:100%;cursor:pointer;margin:0}
+#sound:focus-within{outline:2px solid #a0835c;outline-offset:6px}
+.time{font:14px ui-monospace,monospace;color:var(--muted)}
+.actions{display:flex;justify-content:center;align-items:center;gap:18px;margin:6px 0 42px}
+.actions button{width:100px;font-size:15px;padding:12px 2px}
+#play{font-size:24px;padding:0;width:68px;height:68px;background:linear-gradient(135deg,#ffefd1,#f4bb6c);color:#2c1c0d;display:grid;place-items:center;box-shadow:0 10px 34px #eda95724}
+#play svg{width:26px;fill:currentColor}
+footer{border-top:1px solid var(--line);padding-top:22px;font-size:14px;color:var(--muted)}
+footer a{color:var(--gold)}
+.links{display:flex;flex-wrap:wrap;gap:14px}
+@media(max-width:630px){main{padding:24px 0}nav{margin:20px 0 28px}nav button{font-size:14px;padding:9px 12px}.title,footer{align-items:flex-start;flex-direction:column;gap:18px}.sides{width:100%;margin-top:4px}.sides button{flex:1}#sound{margin:25px 0 10px;height:72px}#wave{gap:1px}.actions{margin:14px 0 28px;gap:8px}header{font-size:12px}b{font-size:19px}}
+[hidden]{display:none!important}
+nav{flex-wrap:wrap}
+#vote,#result{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:18px;color:var(--muted);font-size:15px}
+#vote button:not(.plain){border:1px solid var(--line);min-width:76px}
+.plain{margin-left:auto;color:var(--gold);font-size:14px;padding-inline:7px}
+.sides button{min-width:90px;white-space:nowrap}
+.actions{margin-bottom:24px}
+#result span{color:var(--text)}
+@media(max-width:630px){
+ #vote,#result{font-size:14px;gap:6px}
+ #vote span{width:100%}
+ #vote button:not(.plain){min-width:46px;padding-inline:13px}
+ .sides button{min-width:0;font-size:14px;padding:12px 4px}
+ #result span{max-width:75%}
+ footer{gap:12px;padding-top:16px}
+}
+</style>
+<main>
+<header><b>IVORY</b><span>流行钢琴 &nbsp; · &nbsp; 同音源盲听</span></header>
+<nav aria-label="选择曲目"></nav>
+<div class="row title"><div><h1></h1><p id="cue"></p></div><div class="sides" aria-label="同位置切换版本"><button>A</button><button>B</button><button hidden>参考伴奏</button></div></div>
+<div id="sound"><div id="wave"></div><div id="needle"></div><input type="range" aria-label="播放位置" min="0" max="1" value="0" step=".001"></div>
+<div class="row time"><span id="now">00:00</span><span id="end"></span></div>
+<div class="actions"><button id="back">回退 5 秒</button><button id="play" aria-label="播放"></button><button id="mark">听选段</button></div>
+<div id="vote"><span>你更喜欢哪一版？</span>
+<button>A</button><button>听不出差别</button><button>B</button><button class="plain">直接揭晓</button></div>
+<div id="result" hidden><span role="status"></span><button class="plain">再盲听</button></div>
+<footer><span id="tip" role="status">按 A / B 原位切换，空格播放或暂停。</span>
+<div class="links"><a id="solo" hidden target="_blank" rel="noopener">右手前五音　8 秒 ↗</a>
+<a id="short" hidden target="_blank" rel="noopener">连续听优化前 → 优化后　41 秒 ↗</a></div></footer>
+<audio preload="auto"></audio><audio preload="auto"></audio><audio preload="auto"></audio>
+</main>
+<script>
+const data=__DATA__;
+const q=s=>document.querySelector(s);
+const deck=[...document.querySelectorAll("audio")], buttons=[...document.querySelectorAll(".sides button")];
+const simpleTip=q("#tip").textContent;
+const fresh=()=>({order:crypto.getRandomValues(new Uint8Array(1))[0]%2 ? ["B","A"]:["A","B"],open:false});
+const tests=data.map(fresh);
+let current=0,side=0,position=0,rolling=false,token=0;
+const clock=t=>[Math.floor(t/60),Math.floor(t%60)].map(x=>String(x).padStart(2,"0")).join(":");
+const safe=t=>Math.max(0,Math.min(t, data[current].seconds));
+const icon=()=>{q("#play").innerHTML='<svg viewBox="0 0 24 24"><path d="'+(rolling?'M5 3h5v18H5zM14 3h5v18h-5z':'M5 2L22 12L5 22Z')+'"/></svg>';q("#play").setAttribute("aria-label",rolling?"暂停":"播放")};
+function draw(t){
+ const progress=safe(t)/data[current].seconds;
+ q("#now").textContent=clock(t);q("input").value=String(progress);
+ q("#needle").style.left=100*progress+"%";
+ const bars=q("#wave").children;
+ for(let j=0;j<bars.length;j++)bars[j].classList.toggle("on",j<bars.length*progress)
+}
+function playAt(t,play){
+ const id=++token, player=deck[side];position=safe(t);rolling=play;icon();draw(position);
+ q("#tip").textContent=side===2 ? "仅回放钢琴伴奏分轨，不含主旋律。" : simpleTip;
+ if(!play)player.pause();
+ if(player.readyState>0)player.currentTime=position;
+ else player.onloadedmetadata=()=>{if(token===id)player.currentTime=position};
+ if(play)player.play().catch(()=>{if(token===id){rolling=false;icon();q("#tip").textContent="无法播放，请把音频文件和试听页放在同一文件夹。"}})
+}
+
+function swap(i){
+ if(buttons[i].hidden)return;
+ if(i!==side){
+  const p=deck[side];
+  if(rolling&&!p.seeking&&p.readyState>=2)position=safe(p.currentTime);
+  p.pause();side=i;playAt(position,rolling)
+ }
+ buttons.forEach((b,j)=>b.setAttribute("aria-pressed",String(i===j)))
+}
+function updateLabels(){
+ const s=tests[current], d=data[current];
+ q("#vote").hidden=s.open;q("#result").hidden=!s.open;
+ q("#result span").textContent=s.choice||"";
+ q("#solo").hidden=!s.open||!d.solo;
+ if(!q("#solo").hidden)q("#solo").href=encodeURIComponent(d.name+"-右手前五音.mp3");
+ else q("#solo").removeAttribute("href");
+ q("#short").hidden=!s.open||!d.clip;
+ if(s.open&&d.clip)q("#short").href=encodeURIComponent(d.name+"-AB.mp3");
+ else q("#short").removeAttribute("href");
+ for(let j=0;j<2;j++){
+  buttons[j].textContent="AB"[j]+(s.open ? (s.order[j]==="A"?" · 优化前":" · 优化后") : "")
+ }
+ buttons[2].hidden=!s.open||!d.reference;
+ if(!buttons[2].hidden&&!deck[2].hasAttribute("src")){
+  deck[2].src=encodeURIComponent(d.name+"-参考伴奏.mp3");deck[2].load()
+ }
+}
+function choose(i,t=0){
+ current=i;side=0;token++;const d=data[i];
+ Array.from(q("nav").children).forEach((b,j)=>b.setAttribute("aria-pressed",String(j===i)));
+ q("h1").textContent=d.name;q("#cue").textContent=d.cue;q("#end").textContent=clock(d.seconds);
+ q("#wave").innerHTML=d.peaks.map(v=>'<i style="height:'+v+'%"></i>').join("");
+ deck.forEach((p,j)=>{
+  p.pause();p.onloadedmetadata=null;
+  if(j<2)p.src=encodeURIComponent(d.name+"-"+tests[i].order[j]+".mp3");
+  else p.removeAttribute("src");
+  p.load()
+ });
+ updateLabels();swap(0);playAt(t,false)
+}
+q("#vote").querySelectorAll("button").forEach((b,i)=>b.onclick=()=>{
+ const s=tests[current], pick=i===0?0:1;
+ s.open=true;
+ s.choice=i===3?"版本已揭晓":i===1?"你没有听出明显差别":"你选了 "+"AB"[pick]+" · "+(s.order[pick]==="A"?"优化前":"优化后");
+ updateLabels()
+});
+q("#result button").onclick=()=>{tests[current]=fresh();choose(current,position)};
+data.forEach((d,i)=>{let b=document.createElement("button");b.textContent=d.name;b.onclick=()=>choose(i);q("nav").appendChild(b)});
+buttons.forEach((b,i)=>b.onclick=()=>swap(i));
+deck.forEach((p,i)=>{p.onended=()=>{if(side===i)playAt(0,false)}});
+q("#play").onclick=()=>playAt(position,!rolling);
+q("#mark").onclick=()=>playAt(data[current].start,true);
+q("#back").onclick=()=>playAt(position-5,rolling);
+q("input").oninput=e=>playAt(Number(e.target.value)*data[current].seconds,rolling);
+document.addEventListener("keydown",e=>{
+ if(e.altKey||e.metaKey||e.ctrlKey||e.repeat)return;
+ if(e.code==="Space"&&(!e.target.closest("button,a")||e.target===q("#play")||!e.target.matches(":focus-visible"))){e.preventDefault();q("#play").click()}
+ if(e.code==="KeyA"||e.code==="KeyB"){swap(e.code==="KeyA"?0:1);q("#play").focus({preventScroll:true})}
+});
+function tick(){
+ const p=deck[side];
+ if(rolling&&!p.seeking&&p.readyState>=2&&!p.paused){position=safe(p.currentTime);draw(position)}
+ requestAnimationFrame(tick)
+}
+choose(0);tick();
+</script></html>
