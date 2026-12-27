@@ -15,7 +15,7 @@ Sources for the isolated strikes
   https://versilian-studios.com/vcsl-keys/
   https://creativecommons.org/publicdomain/zero/1.0/
 
-With the two optional sample banks and local analysis Python + NumPy
+With the bundled Model B, optional Salamander and local analysis Python + NumPy
 installed, run ./script/build_and_run.sh --train-listener. Tests/Polyphony.swift
 renders single notes at three velocities and Tests/TrainListener.py mixes
 them, fits the weights, and writes ear.json to the task work directory.

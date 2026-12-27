@@ -1,0 +1,8 @@
+Steinway Model B · VCSL Keys · Versilian Studios
+Source bank: Grand Piano, S Model B 1895. Close stereo, three velocities, pedal up/down.
+https://versilian-studios.com/vcsl-keys/
+https://versilian-studios.com/Distro/VCSL_Keys.zip
+SHA256 2e91c9aa7b16d936f035963149df1fe4cbd65911116fb3e3ea6daca52e92024b
+CC0 1.0 Universal · https://creativecommons.org/publicdomain/zero/1.0/
+Ivory: isolated strikes only, level ceiling, edge fades, limited to 10 s, 44.1 kHz 16-bit FLAC.
+No Apple recordings or sampler programs. Brand names identify the recorded instrument only.

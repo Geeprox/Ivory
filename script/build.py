@@ -473,10 +473,12 @@ def main():
     banks={c5:{f"{k}-{v}.flac" for k in range(21,109,3) for v in range(1,17)},
            model_b:{f"{k}-{v}-{p}.flac" for k in range(22,105,2) for v in range(1,4) for p in (0,1)}}
     for bank,expected in banks.items():
-        if not bank.exists():continue
+        if bank==c5 and not bank.exists():continue
+        if bank.is_symlink() or not bank.is_dir() or any(f.is_symlink() or not f.is_file() for f in bank.iterdir()):
+            sys.exit("Missing or invalid sample bank: "+bank.name)
         hashes=json.loads((bank/"SHA256.json").read_bytes())
         if set(hashes)!=expected or {f.name for f in bank.iterdir()}!=expected|{"Attribution.txt","SHA256.json"}:
-            sys.exit("Incomplete optional bank: "+bank.name)
+            sys.exit("Incomplete sample bank: "+bank.name)
         for file,digest in hashes.items():
             if hashlib.sha256((bank/file).read_bytes()).hexdigest()!=digest:sys.exit("Invalid sample: "+file)
     if len((root/"Resources/POP909.tsv").read_text().splitlines())!=909:sys.exit("Incomplete POP909 metadata")

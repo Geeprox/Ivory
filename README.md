@@ -66,7 +66,8 @@ GarageBand 的 `.band` 可以拖到琴台直接打开，或拖到「找谱」关
 - 搜索框默认查询本地索引。点击「联网查找」会将查询词发送给 Mutopia，点选在线谱时才请求文件。已下载的谱保存在 `~/Library/Application Support/Ivory/OnlineScores-v1/`。
 - 练习支持 MIDI 键盘。主动开启「麦克风听琴」时，单音与和弦均在本机识别，不保存录音。八度、同音再击与踏板余响可能引起误判，听琴反馈不计入能力档案和复测。随包附带[和弦识别模型及来源](Resources/Ear-Source.txt)。导入整段歌曲估谱另需[本地模型与运行环境](Resources/Piano-Models.txt)。
 - 曲目进度和复测计划只保存在本机，最多记住 64 份编排，每份最多保留 64 个复习目标。新记录不含录音或逐音演奏数据。重新打开时会核对实际编排，音符或分句改变时从新谱开始。
-- 公开源码与本机共用 Blender Studio 的写实手部网格、Ivory 蒙皮与动作求解器。钢琴可以使用本机音色库或内置弦振合成。可选的 C5、Model B 采样库、Core ML 模型和个人练习文件均未随仓库分发。Apple 音色只从本机读取。
+- 公开版和本机共用 Blender Studio 写实手部网格、Ivory 蒙皮与动作求解器。随附 [VCSL Keys 的 Steinway Model B 实录](Resources/ModelB/Attribution.txt)，包含 42 个采样键位、三层力度和踏板松开与踩下的独立立体声录音。构建时会逐个校验这 252 份单键采样。全新安装无需 GarageBand 即可使用。点右下角喇叭可切换音源。
+- 这套录音由 Versilian Studios 以 [CC0](https://versilian-studios.com/vcsl-keys/) 发布，和 Apple 的 Steinway Grand Piano 2 是两套独立音源。本机安装的可选 C5 在自动模式下仍然优先。Apple 音色只从本机读取。C5、可选 Core ML 模型和个人练习文件没有随仓库分发。
 
 ## 开发与验证
 

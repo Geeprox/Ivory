@@ -11,7 +11,7 @@
 !/SheetMusic/POP909/LICENSE
 /Resources/Hand.glb
 /Resources/Salamander/
-/Resources/ModelB/
+/Resources/ModelB/*
 /Models/*.mlpackage/
 *.mlmodelc/
 *.mid
@@ -19,6 +19,11 @@
 *.mxl
 *.musicxml
 *.flac
+!/Resources/ModelB/2[2468]-[123]-[01].flac
+!/Resources/ModelB/[3-9][02468]-[123]-[01].flac
+!/Resources/ModelB/10[024]-[123]-[01].flac
+!/Resources/ModelB/Attribution.txt
+!/Resources/ModelB/SHA256.json
 *.mp3
 *.wav
 *.m4a
