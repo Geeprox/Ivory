@@ -30,8 +30,8 @@ struct IvoryPiano {
     Voice active[voices];
     Event events[capacity];
     _Atomic uint32_t read,write,overflow;
-    IvoryStep timeline[2][maxSteps];
-    _Atomic int owner[2];
+    IvoryStep timeline[3][maxSteps];
+    _Atomic int owner[3];
     int current,cursor,countSteps,automatic;
     double clock,speed,tuning;
 };
@@ -276,20 +276,29 @@ static int post(IvoryPiano *p,Event e) {
 }
 // Single producer. A positive ticket can be superseded until the renderer
 // claims it (-1). A ticket outlives every older event still in the ring.
-int ivorySchedule(IvoryPiano *p,const IvoryStep *steps,int count,double speed,int automatic) {
+static int enqueueTimeline(IvoryPiano *p,const IvoryStep *steps,int count,double speed,int automatic,int retime) {
     if(!steps || count<=0 || count>maxSteps || !(speed>=.05 && speed<=5))return 0;
     for(int i=0;i<count;i++) if(steps[i].frame<0 || (i && steps[i].frame<steps[i-1].frame))return 0;
     int ticket=1+(int)(atomic_load_explicit(&p->write,memory_order_relaxed)%(capacity*2));
-    for(int pass=0;pass<4;pass++) {
-        int i=pass%2,prior=atomic_load(&p->owner[i]);
+    for(int pass=0;pass<6;pass++) {
+        int i=pass%3,prior=atomic_load(&p->owner[i]);
+        // A tempo edit must never take ownership from a pending seek
+        // or the currently audible score.
+        if(retime && prior>0)continue;
         if(prior<0 || !atomic_compare_exchange_strong(&p->owner[i],&prior,ticket))continue;
         memcpy(p->timeline[i],steps,count*sizeof(IvoryStep));
-        Event replacement={.kind=7,.id=i,.pitch=count,.velocity=(int)round(speed*100000)*(automatic?1:-1),.ticket=ticket};
+        Event replacement={.kind=retime?11:7,.id=i,.pitch=count,.velocity=(int)round(speed*100000)*(automatic?1:-1),.ticket=ticket};
         if(post(p,replacement))return 1;
         atomic_store(&p->owner[i],0);
         return 0;
     }
     return 0;
+}
+int ivorySchedule(IvoryPiano *p,const IvoryStep *steps,int count,double speed,int automatic) {
+    return enqueueTimeline(p,steps,count,speed,automatic,0);
+}
+int ivoryRetime(IvoryPiano *p,const IvoryStep *steps,int count,double speed) {
+    return enqueueTimeline(p,steps,count,speed,1,1);
 }
 void ivorySpeed(IvoryPiano *p,double speed){if(speed>=.05 && speed<=5)post(p,(Event){8,0,0,(int)round(speed*100000)});}
 void ivoryAutomatic(IvoryPiano *p,int automatic){post(p,(Event){9,0,0,automatic});}
@@ -323,6 +332,24 @@ static void damping(Voice *v,int pedal) {
     v->cutoff=0.38f+open*0.60f;
 }
 static void dispatch(IvoryPiano *p,Event e) {
+    if(e.kind==11){
+        if(!atomic_compare_exchange_strong(&p->owner[e.id],&e.ticket,-1))return;
+        // Swift changes only releases beyond the lookahead. Preserve
+        // the sample clock, live voices, pedal and the consumed prefix.
+        p->speed=e.velocity/100000.;
+        int ok=p->current>=0 && p->countSteps==e.pitch;
+        if(ok && p->cursor>0) {
+            IvoryStep a=p->timeline[p->current][p->cursor-1],b=p->timeline[e.id][p->cursor-1];
+            ok=a.frame==b.frame && a.id==b.id && a.velocity==b.velocity;
+        }
+        if(ok && p->cursor<p->countSteps)
+            ok=p->timeline[e.id][p->cursor].frame>=p->clock-1;
+        if(ok) {
+            atomic_store(&p->owner[p->current],0);
+            p->current=e.id;
+        } else atomic_store(&p->owner[e.id],0);
+        return;
+    }
     if(e.kind==7 || e.kind==4 || e.kind==10) {
         if(p->current>=0)atomic_store(&p->owner[p->current],0);
         p->current=-1;
@@ -522,7 +549,7 @@ void ivoryRender(IvoryPiano *p,float *l,float *r,int frames) {
     while(at!=end) {
         Event e=p->events[at++%capacity];
         if(!overflow)dispatch(p,e);
-        else if(e.kind==7)atomic_compare_exchange_strong(&p->owner[e.id],&e.ticket,0);
+        else if(e.kind==7 || e.kind==11)atomic_compare_exchange_strong(&p->owner[e.id],&e.ticket,0);
     }
     if(overflow)dispatch(p,(Event){4,0,0,0});
     atomic_store_explicit(&p->read,at,memory_order_release);

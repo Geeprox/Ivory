@@ -21,6 +21,7 @@ typedef struct {
     int32_t returnFrames;
 } IvoryStep;
 int ivorySchedule(IvoryPiano *,const IvoryStep *,int count,double speed,int automatic);
+int ivoryRetime(IvoryPiano *,const IvoryStep *,int count,double speed);
 void ivorySpeed(IvoryPiano *,double speed);
 void ivoryAutomatic(IvoryPiano *,int automatic);
 void ivoryEnd(IvoryPiano *);

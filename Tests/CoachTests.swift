@@ -579,6 +579,17 @@ import Metal
         piece.pause();piece.loop=false;piece.mode = .show;piece.rebuild()
         let changed=piece.notes.filter{piece.voiced[$0.id]?.velocity != $0.velocity}
         guard !changed.isEmpty,piece.voiced.count==piece.notes.count else {throw ImportError.bad("No phrase shape for offline piano")}
+        let originalEnds=piece.notes.map(\.end)
+        piece.changeRate(0.5);piece.play()
+        let slowEnds=Dictionary(uniqueKeysWithValues:piece.notes.map{($0.id,$0.end)})
+        guard piece.playing,zip(piece.notes,originalEnds).allSatisfy({$0.end>=$1}),
+              piece.stream.allSatisfy({slowEnds[$0.id]==$0.end}),
+              piece.cues.flatMap(\.notes).allSatisfy({slowEnds[$0.id]==$0.end}),
+              piece.voiced.values.allSatisfy({slowEnds[$0.id]==$0.end}) else {
+            throw ImportError.bad("Slow motion and piano releases disagree")
+        }
+        piece.changeRate(1);piece.pause();piece.play();piece.pause()
+        guard piece.notes.map(\.end)==originalEnds else {throw ImportError.bad("Speed changes accumulated release drift")}
         let clock=piece.demonstrationClock
         for t in stride(from:0.0,to:score.duration,by:0.01) {
             guard abs(clock.score(clock.play(t))-t)<1e-5,abs(clock.play(t)-t)<0.01001,clock.play(t+0.01)>clock.play(t)

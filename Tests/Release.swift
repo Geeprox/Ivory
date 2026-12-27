@@ -85,7 +85,8 @@ import AVFoundation
     static func checkTails(_ url:URL,_ g:Grand)throws {
         let score=try MIDIReader.read(url)
         let keys=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
-        let baseline=Motion(keys,simplify:true,pedalEvents:score.pedalEvents).apply(keys)
+        var motion=Motion(keys,simplify:true,pedalEvents:score.pedalEvents)
+        let baseline=motion.apply(keys)
         let notes=Voicing.perform(baseline,score)
         let changed=zip(baseline,notes).filter{$0.velocity != $1.velocity}.count
         precondition(baseline.count==notes.count)
@@ -94,8 +95,8 @@ import AVFoundation
         }
         print("Phrasing",url.lastPathComponent,changed,"of",notes.count,"attacks voiced")
         let written=Dictionary(uniqueKeysWithValues:score.notes.map{($0.id,$0)})
-        let clock=PhraseClock(notes,score:score)
-        let pedal=PedalPlan.performance(notes,score:score,focus:score.initialTracks)
+        var clock=PhraseClock(notes,score:score)
+        var pedal=PedalPlan.performance(notes,score:score,focus:score.initialTracks)
         var nextStrike=[Int:Double](),nextPitch=[Int:Double]()
         for n in notes.reversed() {
             nextStrike[n.id]=nextPitch[n.pitch]
@@ -145,12 +146,14 @@ import AVFoundation
         precondition(power.isFinite && power>0 && delta.isFinite)
         if changed>0 {precondition(delta>0)}
         print("PCM",url.lastPathComponent,"peak",peak,"relative difference",sqrt(delta/power))
-        func compare(_ hand:Bool,_ rate:Double) {
+        func compare(_ hand:Bool,_ rate:Double,_ take:[Note]) {
             var early=0,carried=0,quiet=0,skipped=0
             var losses=[Double](),instant=[Double]()
             var exposed=0,recaught=0
-            for n in notes where n.left==hand {
-                guard let target=written[n.id],target.end-n.end>0.040 else {continue}
+            // Keep the exact same reference set at all speeds, including
+            // keys whose previously shortened duration has been restored.
+            for (n,normal) in zip(take,notes) where n.left==hand {
+                guard let target=written[n.id],target.end-normal.end>0.040 else {continue}
                 early+=1
                 // A repeated pitch replaces the string. Don't count the
                 // second strike as either decay or recovery of the first.
@@ -201,9 +204,16 @@ import AVFoundation
             precondition(early==losses.count+skipped+quiet && losses.allSatisfy(\.isFinite) && instant.allSatisfy(\.isFinite))
         }
         for rate in [1.0,0.5] {
-            compare(false,rate)
-            compare(true,rate)
+            _=motion.pace(rate)
+            let take=Voicing.perform(motion.apply(keys),score)
+            precondition(zip(take,notes).allSatisfy{$0.id==$1.id && $0.start==$1.start && $0.end>=$1.end})
+            clock=PhraseClock(take,score:score)
+            pedal=PedalPlan.performance(take,score:score,focus:score.initialTracks)
+            compare(false,rate,take)
+            compare(true,rate,take)
         }
+        _=motion.pace(1)
+        precondition(zip(motion.apply(keys),baseline).allSatisfy{$0.end==$1.end && $0.release==$1.release})
         g.reset()
         ivoryAcoustics(g.piano,1)
     }
@@ -313,6 +323,29 @@ import AVFoundation
         precondition(rms(render(0.05))<0.00001 && rms(render(0.08))>0.01)
         g.reset();_=render(0.15);ivoryAcoustics(g.piano,1)
         print("Variable audio blocks identical, rate change passed")
+        // Change tempo under a sounding note. Compare against the exact
+        // same score with the later releases planned from the start.
+        func switchSpeed(_ live:Bool)->[Float] {
+            g.reset();_=render(0.18)
+            let next=[IvoryStep(frame:0,id:11,pitch:53,velocity:73),
+                      IvoryStep(frame:9831,id:12,pitch:60,velocity:78),
+                      IvoryStep(frame:13000,id:11,pitch:53,velocity:0),
+                      IvoryStep(frame:13720,id:12,pitch:60,velocity:0)]
+            var earlier=next
+            earlier[3].frame=11250
+            earlier.swapAt(2,3)
+            precondition(g.schedule(live ? earlier:next,rate:1,automatic:true))
+            let before=render(0.08)
+            if live {precondition(ivoryRetime(g.piano,next,Int32(next.count),0.5)==1)}
+            else {ivorySpeed(g.piano,0.5)}
+            return before+render(0.8)
+        }
+        // Key action noise has a fresh random phase on each playback.
+        ivoryAcoustics(g.piano,0)
+        let edited=switchSpeed(true),reference=switchSpeed(false)
+        let liveError=zip(edited,reference).map{abs($0-$1)}.max()!
+        print("Live tempo edit with ongoing attacks and revised releases, peak difference",liveError)
+        precondition(rms(edited)>0.0001 && liveError<0.00001)
         checkFingerChange(g)
         // Let the render thread run past a practice boundary with no UI tick.
         // Reference: a pianist releases the held key and pedal at the mark,

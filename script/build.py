@@ -171,6 +171,7 @@ if mode in ("--coach","--pitch") or "--personal-pop" in sys.argv:
                      outputs=[str(work/("CoachTest" if mode=="--coach" else "Pitch"))])
 if mode=="--motion" and not entry.get("steps"):
     flags=[k+"=1" for k in ("IVORY_TIMED","IVORY_KINEMATICS","IVORY_DIGITS") if os.getenv(k)=="1"]
+    if os.getenv("IVORY_SLOW"):flags.append("IVORY_SLOW="+str(float(os.environ["IVORY_SLOW"])))
     entry.update(command=" ".join(flags+[subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:])]),
                  purpose="Measure hand motion, landing accuracy and idle positions at 60 Hz",
                  outputs=[str(work/"Movement")])

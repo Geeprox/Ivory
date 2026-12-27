@@ -12,6 +12,7 @@ struct Motion {
         var clear:Pose
         var safe:Bool
         var flight=0.0
+        var normalFlight=0.0
         var handoff=false
         var wrist:V3 {pose.wrist}
 
@@ -55,6 +56,54 @@ struct Motion {
     private(set) var reassigned=[Int:Bool]()
     var limitedNotes=Set<Int>()
     private var lifts=[Int:Double]()
+    // Keep the unmodified score release and the original transfer. The
+    // time a leap needs in seconds does not double at half tempo.
+    private struct Transfer {
+        let leave:Double,end:Double,release:Double
+    }
+    private var transfers=[Int:Transfer]()
+    private(set) var practiceSpeed=1.0
+    private var partial=false
+    mutating func pace(_ rate:Double,after boundary:Double?=nil)->[Int:Note] {
+        let speed=max(0.25,min(1,rate))
+        guard !transfers.isEmpty,speed != practiceSpeed || (partial && boundary==nil) else {return [:]}
+        let cutoff=boundary ?? -.infinity
+        let sources=transfers
+        var replacements=[Int:Note]()
+        func adjust(_ frames:inout [Anchor]) {
+            for i in frames.indices.dropLast() where frames[i].normalFlight>0 && frames[i].t>=cutoff {
+                let arrive=frames[i+1].t
+                var fraction=1.0
+                for j in frames[i].notes.indices {
+                    var n=frames[i].notes[j]
+                    guard let source=sources[n.id] else {continue}
+                    let gap=arrive-source.leave
+                    // Keep a small score-time floor for key rebound and
+                    // anticipatory motion even at quarter speed.
+                    let travel=max(0.114,gap*max(0.44,speed))
+                    let end=speed==1 ? source.leave:min(source.end,max(source.leave,arrive-travel))
+                    fraction=min(fraction,(arrive-end)/gap)
+                    if n.end==end {continue}
+                    n.end=end
+                    n.earlyLift=source.end-end
+                    n.release=end<source.end ? min(source.release,end):source.release
+                    frames[i].notes[j]=n
+                    replacements[n.id]=n
+                }
+                frames[i].flight=frames[i].normalFlight*fraction
+            }
+        }
+        adjust(&left);adjust(&right)
+        for (id,n) in replacements {lifts[id]=n.earlyLift>0 ? n.end:nil}
+        // The motor command still starts in anticipation of a leap.
+        // Replan the actual load envelope at a new run, never reintegrate
+        // 180 Hz muscle dynamics on every sample of the speed slider.
+        if boundary==nil && (partial || !replacements.isEmpty) {
+            leftDrive=TendonPath(left);rightDrive=TendonPath(right)
+        }
+        practiceSpeed=speed;partial=boundary != nil
+        return replacements
+    }
     func apply(_ source:[Note])->[Note] {
         source.compactMap{n in
             guard !omitted.contains(n.id) else {return nil}
@@ -87,6 +136,7 @@ struct Motion {
         // A key may not stay down after its finger has to leave. Calculate
         // the needed flight once and use the same release for audio, geometry,
         // keyboard travel and assessment. Chords with held voices are exempt.
+        var dry=[Int:Transfer]()
         func prepare(_ anchors:inout [Anchor])->[Int:Double] {
             var corrected=[Int:Double]()
             for i in anchors.indices.dropLast() {
@@ -166,14 +216,22 @@ struct Motion {
                     if leave<n.end {
                         corrected[n.id]=leave
                         anchors[i].notes[index].end=leave
+                        let nextEvent=pedal.nextIndex(leave)
+                        let held=pedal.down(leave) && (nextEvent==pedal.events.count || pedal.events[nextEvent].time>=n.end)
+                        if !held && q.t-leave>0.114 {
+                            dry[n.id]=Transfer(leave:leave,end:n.end,release:n.release)
+                            anchors[i].normalFlight=available
+                        }
                     }
                 }
                 anchors[i].flight=available
+                if anchors[i].normalFlight>0 {anchors[i].normalFlight=available}
             }
             return corrected
         }
         lifts=prepare(&left)
         lifts.merge(prepare(&right),uniquingKeysWith:min)
+        transfers=dry
         leftDrive=TendonPath(left)
         rightDrive=TendonPath(right)
         for frame in left+right {
@@ -707,18 +765,21 @@ struct Motion {
         }
         let prepare=transition((lead-0.04)/0.38)
         let unloaded=settle(release,0.107)*prepare
-        let quiet=settle(age,0.18)*prepare
+        let elapsed=age/practiceSpeed
+        let quiet=settle(elapsed,0.18)*prepare
         let load=Float(prev?.notes.map(\.velocity).max() ?? 0)/96
         let wrist=live.drive.wrist
         // A sustained isometric load still has a transient yield from the
         // forearm as weight settles into the key. Preserve that displacement
         // even after the wrist flexors and extensors reach equilibrium.
         let compression=(settle(age,0.055)-settle(age,0.20))*transition(lead/0.24)*load*0.90+wrist.z*0.29
-        let driftTime=Float(t)
+        // A sustained note at practice tempo still transfers weight in
+        // real time. Restart the clock only where the gesture vanishes.
+        let driftTime=Float(t+elapsed-age)
         let torso=1.41*driftTime+0.28*sin(0.69*driftTime)
         // A common slow postural shift comes through the shoulders. Its
         // range is smaller under load and vanishes before the landing.
-        let weightShift=quiet*0.049+unloaded*0.082
+        let weightShift=quiet*0.057+unloaded*0.082
         let breathe=sin(torso)*weightShift
         let lateral=cos(torso+side*0.32)*weightShift
         center+=V3(lateral,0.098*unloaded-0.145*compression+0.68*breathe,
@@ -1067,7 +1128,7 @@ extension Pose {
                 // upwards. Choose an arch first, then solve for horizontal
                 // reach. More vertical room permits more flexion.
                 let extensionBias=(fit.neutral[j][1]-0.86)*0.4+0.07*tanh(phase.y/0.12)
-                func placement(_ height:Float)->V3 {
+                func placement(_ height:Float,curl:Float=0)->V3 {
                     let drop=base.y-height
                     // Fit the downhill direction at the MCP and the
                     // measured bend of this finger together. A high black
@@ -1076,7 +1137,7 @@ extension Pose {
                     let fraction=drop/length.sum()
                     let limit=max(0.29,(fraction+0.52*relaxed.x-0.23*tendon.x)*1.78)
                     let target=relaxed.y-0.058+0.17*(fraction-0.45)-extensionBias
-                    let flex=max(0.24,min(limit,target+0.025+0.16*wide+0.58*tendon.y+0.20*tendon.z))
+                    let flex=max(0.24,min(limit,target+0.025+0.16*wide+0.58*tendon.y+0.20*tendon.z+curl))
                     let dx=length.x+length.y*cos(flex)+length.z*cos(1.54*flex)
                     let dy=length.y*sin(flex)+length.z*sin(1.54*flex)
                     let span=sqrt(max(0.16,dx*dx+dy*dy-drop*drop))
@@ -1085,15 +1146,23 @@ extension Pose {
                 // Sweep the pad over the upcoming transfer. Keep one low
                 // arc over a row of black keys instead of dipping between
                 // each pair. The wrist carries the fingers during a leap.
-                let probe=placement(pad.w+gap)
+                // Let the interphalangeal joints fold a little further
+                // when an unloaded pad can settle in front of a black key.
+                // Follow the swept row, never chase individual key edges.
+                let rest=placement(pad.w+gap)
+                let front=(rest.z-4.16)/0.62
+                let room=1/(1+front*front*front*front)
+                let calm=1/(1+6*simd_length_squared(sweep))
+                let curl=0.076*room*calm*free[j]*(1-0.48*wide)
+                let probe=placement(pad.w+gap,curl:curl)
                 let floor=HandRig.obstacle(V4(probe,pad.w),travel:sweep)
                 let lift=max(0,base.y-2.49)*0.14
                 let height=pad.w+max(0.032,gap+change.x*0.86)+floor+lift
-                let target=placement(height)
+                let target=placement(height,curl:curl)
                 let edge=HandRig.obstacle(V4(target,pad.w))
-                let settle=load*free[j]/(1+36*simd_length_squared(sweep))
+                let settle=load*free[j]/(1+13*simd_length_squared(sweep))
                 let spare=max(0,floor-edge)
-                let relief=0.18*spare*spare/(0.15*0.15+spare*spare)
+                let relief=0.25*spare*spare/(0.15*0.15+spare*spare)
                 let drop=base.y-height+settle*relief
                 let span=sqrt(max(0.16,simd_length_squared(target-base)-drop*drop))
                 let rested=base+direction*span-V3(0,drop,0)
@@ -1242,6 +1311,27 @@ extension Pose {
             correction.y=max(rest,correction.y)
             if simd_length_squared(correction)>0.000001 {
                 reach(j,xyz(p)+correction,left:left)
+            }
+        }
+        // Key clearance can widen an already extended finger. Roll its
+        // bend plane around the MCP-to-pad axis, preserving the contact
+        // and both hinge angles, including during the loaded transition.
+        for j in 1..<5 {
+            let k=4*j,root=HandRig.roots[j],a=xyz(joints[k])*mirror
+            let ray=simd_normalize(xyz(joints[k+1])*mirror-a)
+            let offset=simd_dot(ray,lateral)
+            let soft=(HandRig.abduction[j]-0.85)*Float.pi/180
+            guard abs(offset)>sin(soft) else {continue}
+            let axis=simd_normalize(xyz(joints[k+3])*mirror-a)
+            let slope=simd_dot(simd_cross(axis,ray),lateral)
+            let excess=abs(offset)-sin(soft)
+            let steer=excess*excess/(excess+0.004)
+            let amount=(offset>0 ? -steer:steer)*slope/(slope*slope+0.0016)
+            let roll=simd_quatf(angle:0.10*tanh(amount/0.10),axis:axis)
+            for i in 0...2 {
+                let point=a+roll.act(xyz(joints[k+i])*mirror-a)
+                bind(root+i,roll*rotations[root+i],point,side)
+                joints[k+i]=V4(point*mirror,joints[k+i].w)
             }
         }
     }

@@ -355,7 +355,19 @@ enum Movement {
             for path in CommandLine.arguments.dropFirst(2) where path != "--strict" {
                 let score=try MIDIReader.read(URL(fileURLWithPath:path))
                 let keys=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
-                let motion=Motion(keys,simplify:true,pedalEvents:score.pedalEvents)
+                var motion=Motion(keys,simplify:true,pedalEvents:score.pedalEvents)
+                if let rate=ProcessInfo.processInfo.environment["IVORY_SLOW"].flatMap(Double.init),rate>=0.25,rate<1 {
+                    let normal=motion.apply(keys)
+                    _=motion.pace(rate)
+                    let slow=motion.apply(keys)
+                    precondition(slow.count==normal.count && zip(normal,slow).allSatisfy{
+                        $0.id==$1.id && $0.pitch==$1.pitch && $0.start==$1.start && $0.end<=$1.end
+                    })
+                    if score.hasHarmony {precondition(motion.limitedNotes.isEmpty && motion.omitted.isEmpty)}
+                    print(path,"Real-time phrase clock at",rate)
+                    audit(slow,motion,timing:PhraseClock(slow,score:score),rate:rate)
+                    continue
+                }
                 print(path,keys.count,"notes",motion.limitedNotes.count,"limited",motion.omitted.count,"omitted")
                 let played=motion.apply(keys)
                 print("Staggered onsets",(motion.left+motion.right).reduce(0){ count,anchor in
@@ -451,7 +463,7 @@ enum Movement {
             assess(human,motion)
         }
     }
-    static func audit(_ notes:[Note],_ motion:Motion,timing:PhraseClock=PhraseClock()) {
+    static func audit(_ notes:[Note],_ motion:Motion,timing:PhraseClock=PhraseClock(),rate:Double=1) {
         var frozen=0, moving=0
         for (left,anchors) in [(true,motion.left),(false,motion.right)] {
             for i in anchors.indices.dropFirst().dropLast() {
@@ -504,8 +516,8 @@ enum Movement {
         var liftAxes=Array(repeating:[Float](),count:3)
         var releaseSlices=Array(repeating:[Float](),count:6)
         var curls=[Float](),raised=[Float](),reach=[Float](),tail=[Float](),idleChange=[Float]()
-        for i in 0...Int(60*notes.map(\.end).max()!) {
-            let t=timing.score(Double(i)/60)
+        for i in 0...Int(60*timing.play(notes.map(\.end).max()!)/rate) {
+            let t=timing.score(Double(i)*rate/60)
             let f=Performance(StageInput(time:t,notes:notes,motion:motion),size:V2(1600,1000))
             let now=f.joints,alpha=f.uniforms[5]
             samples.append((now,alpha))
@@ -665,7 +677,7 @@ enum Movement {
                     if step>peak {peak=step;at=t}
                     steps.append(step)
                     if visible[h+2]>0.5 {
-                        let middle=timing.score(Double(i-1)/60)
+                        let middle=timing.score(Double(i-1)*rate/60)
                         func accel(_ k:Int)->Float {simd_length(now[k]-2*history[1][k]+history[0][k])}
                         changes.append(accel(w))
                         if changes.last!>0.19 {fastest.append((changes.last!,t,h))}
@@ -692,7 +704,7 @@ enum Movement {
                                 releaseMotion.append(accel(k))
                                 let second=now[k]-2*history[1][k]+history[0][k]
                                 for c in 0..<3 {liftAxes[c].append(abs(second[c]))}
-                                let slice=Int(floor((middle-note.end)*60))+2
+                                let slice=Int(floor((middle-note.end)*60/rate))+2
                                 if releaseSlices.indices.contains(slice) {releaseSlices[slice].append(accel(k))}
                             }
                             if accel(k)>0.80 && ProcessInfo.processInfo.environment["IVORY_DIGITS"]=="1" {
@@ -800,7 +812,7 @@ enum Movement {
         if ProcessInfo.processInfo.environment["IVORY_KINEMATICS"] != nil {
             for (magnitude,t,h) in fastest.sorted(by:{$0.0>$1.0}).prefix(5) {
                 let a=h==0 ? motion.left:motion.right
-                guard let i=a.lastIndex(where:{$0.t<=t-1/60}),i+1<a.count else {continue}
+                guard let i=a.lastIndex(where:{$0.t<=t-rate/60}),i+1<a.count else {continue}
                 let p=a[i],q=a[i+1]
                 print("peak",magnitude,t,h,"jump",simd_distance(p.wrist,q.wrist),"flight",p.flight,"start",p.t,"end",p.notes.map(\.end),"ped",p.notes.map(\.release),"next",q.t)
             }

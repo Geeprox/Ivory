@@ -134,6 +134,13 @@ final class PianoAudio {
     func speed(_ rate:Double) {
         queue.async { [self] in if let grand {ivorySpeed(grand.piano,rate)} }
     }
+    func retime(_ events:[IvoryStep],rate:Double)->Bool {
+        guard !events.isEmpty,events.count<=16384 else {return false}
+        return queue.sync { [self] in
+            guard let grand,connected,engine.isRunning else {return false}
+            return ivoryRetime(grand.piano,events,Int32(events.count),rate)==1
+        }
+    }
     func automatic(_ flag:Bool) {
         queue.async { [self] in if let grand {ivoryAutomatic(grand.piano,flag ? 1:0)} }
     }

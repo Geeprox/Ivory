@@ -107,6 +107,7 @@ enum ComparisonSource:String,CaseIterable {
     var rate=1.0
     var playing=false
     @ObservationIgnored var sequenced=false
+    @ObservationIgnored private var sequenceStart=0.0
     @ObservationIgnored private var phraseClock=PhraseClock()
     var ready=false
     private(set) var audioFailed=false
@@ -721,7 +722,8 @@ enum ComparisonSource:String,CaseIterable {
     }
     private func prepareAccompaniment(_ practice:Accompaniment) {
         let line=practice.scoreNotes
-        let plan=Motion(line,fixed:Set(practice.melody.map(\.id)),simplify:false,maxSpan:technique.reach.width)
+        var plan=Motion(line,fixed:Set(practice.melody.map(\.id)),simplify:false,maxSpan:technique.reach.width)
+        _=plan.pace(rate)
         motion=plan;notes=plan.apply(line)
         hasTwoHands=true;canHarmonize=false
         targets=notes.filter(part.accepts)
@@ -764,8 +766,9 @@ enum ComparisonSource:String,CaseIterable {
            let position=Score.fivePosition(notes) {fixed.formUnion(notes[position].map(\.id))}
         if song.study != nil {fixed=Set(notes.map(\.id))}
         if let range=song.exercise {fixed.formUnion(song.notes[range].map(\.id))}
-        let plan=Motion(notes,fixed:fixed,simplify:version == .playable && song.study==nil,maxSpan:song.study==nil ? technique.reach.width:7.05,
+        var plan=Motion(notes,fixed:fixed,simplify:version == .playable && song.study==nil,maxSpan:song.study==nil ? technique.reach.width:7.05,
                         pedalEvents:song.pedalEvents)
+        if version != .original {_=plan.pace(rate)}
         notes=plan.apply(notes)
         hasTwoHands=notes.contains{$0.left} && notes.contains{!$0.left}
         targets=notes.filter(part.accepts)
@@ -951,6 +954,35 @@ enum ComparisonSource:String,CaseIterable {
         if time>=upper-0.033 {time=lower}
         if new == .wait {play()}
     }
+    // Timing changes keep cue IDs, learner progress and existing voices.
+    // Never re-attack a sustained note to modify a later hand transfer.
+    @discardableResult private func paceHands(live:Bool)->Bool {
+        guard !original,version != .original || accompaniment != nil,var plan=motion else {return false}
+        let changed=plan.pace(rate,after:live ? max(time,mark)+0.55:nil)
+        guard !changed.isEmpty else {
+            if !live {motion=plan}
+            return false
+        }
+        func apply(_ n:Note)->Note {
+            guard let timing=changed[n.id] else {return n}
+            var v=n
+            v.end=timing.end;v.release=timing.release;v.earlyLift=timing.earlyLift
+            return v
+        }
+        let adjusted=stream.map(apply)
+        if live && sequenced {
+            let audible=melodyPreview ? adjusted.filter{!$0.left}:adjusted
+            let steps=Grand.sequence(audible,plan:pedalPlan,from:sequenceStart,within:lower..<upper,timing:phraseClock)
+            guard audio.retime(steps,rate:rate) else {return false}
+        }
+        motion=plan;stream=adjusted;notes=notes.map(apply);targets=targets.map(apply)
+        cues=cues.map {cue in
+            guard cue.notes.contains(where:{changed[$0.id] != nil}) else {return cue}
+            return Cue(time:cue.time,notes:cue.notes.map(apply))
+        }
+        voiced=voiced.mapValues(apply)
+        return true
+    }
     func changeRate(_ value:Double) {
         if mode != .wait && results.total>0 && rate != value {results.interrupted=true}
         let now=CACurrentMediaTime()
@@ -958,7 +990,9 @@ enum ComparisonSource:String,CaseIterable {
         beatClock=now;rate=original ? max(0.5,value):value
         rememberPosition()
         if original {playback?.rate=Float(rate)}
-        if sequenced {audio.speed(rate)}
+        if playing && !original {
+            if !paceHands(live:true) && sequenced {audio.speed(rate)}
+        }
     }
     private func pauseForTimelineChange(leavingLoop:Bool)->Bool {
         let wasPlaying=playing
@@ -1006,6 +1040,7 @@ enum ComparisonSource:String,CaseIterable {
     }
     func play(keepTail:Bool=false) {
         guard (ready || visualDemo || visualPractice) && !loading && !report && !desk else {return}
+        paceHands(live:false)
         if time<lower || time>=upper-0.001 {time=lower;resetPractice()}
         if mode != .show && !targets.contains(where:{$0.start>=lower-0.002 && $0.start<upper}) {
             flash("这一段没有要练的音符，请更换片段或音轨")
@@ -1031,6 +1066,7 @@ enum ComparisonSource:String,CaseIterable {
         let pianoTracks=version == .original && accompaniment==nil ? Set(song.tracks.filter{$0.instrument == .piano}.map(\.id)):focus
         let solo = !original && mode == .show && !micLive && stream.allSatisfy{focus.contains($0.track) && pianoTracks.contains($0.track)}
         phraseClock=solo ? demonstrationClock:PhraseClock()
+        sequenceStart=time
         let audible=melodyPreview ? stream.filter{!$0.left}:stream
         sequenced = ready && solo && audio.sequence(audible,plan:pedalPlan,start:time,rate:rate,automatic:pedalMode == .auto,within:lower..<upper,timing:phraseClock)
         if !sequenced && !visualDemo {phraseClock=PhraseClock()}
