@@ -345,10 +345,20 @@ import Metal
               app.scoreLinks.count==1,!app.loading else {throw ImportError.bad("Stage treated ZIP as one song")}
         app.scoreQuery="#909"
         let before=PerformanceLibrary(linked:app.scoreLinks)
-        guard before.pop.count==2,before.search(app.scoreQuery,in:.pop).returnItem==nil,
-              app.dropScores([folder,archive,partial]),app.scoreLinks.count==3,
-              app.scoreQuery=="#909",!app.dropScores([file]) else {throw ImportError.bad("Lost query during library drop")}
+        guard before.pop.count==2,before.search(app.scoreQuery,in:.pop).returnItem==nil else {
+            throw ImportError.bad("Partial library returned the missing score")
+        }
+        guard app.dropScores([folder,archive,partial]),app.scoreLinks.count==3,
+              app.scoreQuery=="#909",app.scoreScope == .pop else {throw ImportError.bad("Lost query during library drop")}
+        // A named MIDI can now join the personal collection while the finder
+        // is open. It must never take over the pending numbered selection.
+        guard app.dropScores([file]),app.scoreLinks.count==4,app.scoreQuery=="#909",app.scoreScope == .pop,
+              app.findingScore,!app.loading,!app.dropScores([folder.appendingPathComponent("invalid.mp3")]),
+              app.scoreLinks.count==4 else {throw ImportError.bad("Named score drop changed the active request")}
         let full=PerformanceLibrary(linked:app.scoreLinks)
+        guard full.search("single",in:.personal).returnItem?.title=="single" else {
+            throw ImportError.bad("Dropped MIDI missing from personal scores")
+        }
         guard full.pop.count==909,full.search(app.scoreQuery,in:app.scoreScope).returnItem?.title==PopScore.all.last?.title,
               app.setScoreLinks([partial]),PerformanceLibrary(linked:app.scoreLinks).pop.count==2,
               app.setScoreLinks([]),app.scoreLinks.isEmpty else {throw ImportError.bad("Full catalog search or unlink")}
