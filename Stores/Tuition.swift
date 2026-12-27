@@ -154,6 +154,19 @@ extension Lesson {
         if song.study==study && testItem==nil {curriculum=false}
         else {load(study.score)}
     }
+    var offersTouchDrills:Bool {
+        song.study == .staccato && testItem==nil && !freshTest && pendingTest==nil && !earPreview &&
+        !loop && !choosingEnd && segment==nil && cues.count==8
+    }
+    var touchDrill:TouchDrill? {
+        guard song.study == .staccato,let segment,segment.drill,exercise==nil else {return nil}
+        return TouchDrill.allCases.first{$0.span==segment.span}
+    }
+    func practiceTouch(_ drill:TouchDrill) {
+        guard offersTouchDrills,ready,!loading else {return}
+        phraseReturn=(.show,rate)
+        begin(Segment(span:drill.span,phrase:nil,drill:true),mode:.tempo,rate:rate)
+    }
     func studyRun(_ mode:Mode) {
         guard let study=song.study else {return}
         if mode != .show && needsHarmony() {return}

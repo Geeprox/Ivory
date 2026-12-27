@@ -221,9 +221,6 @@ struct PanelView:View {
                         ForEach(Reach.allCases,id:\.self){Text($0.rawValue).tag($0)}
                     }.labelsHidden().pickerStyle(.segmented)
                 }
-                Picker("触键",selection:techniqueBinding(\.touch)) {
-                    ForEach(Articulation.allCases,id:\.self){Text($0.rawValue).tag($0)}
-                }.pickerStyle(.segmented).labelsHidden()
                 Toggle("初学指法",isOn:techniqueBinding(\.beginner)).help("尽量减少穿指和换位")
             }
         }

@@ -172,7 +172,7 @@ struct Review {
         steady=finished && !take.interrupted && take.total>0 && take.wrong==0 && take.missed==0 &&
             take.pedalErrors.isEmpty && points.count==ids.count &&
             points.allSatisfy{$0.priority==0 && $0.signed.count==$0.cue.notes.count}
-        guard steady,!take.acoustic,let study,ids.count==cues.count else {return}
+        guard steady,!take.acoustic,let study else {return}
         // Durations are measured in score seconds. Free play, microphone
         // guesses and extra/missed attacks cannot establish articulation.
         func held(_ n:Note)->Double? {
@@ -180,13 +180,19 @@ struct Review {
             return (off-touch.onset)*touch.rate/max(0.001,n.end-n.start)
         }
         if study == .staccato && cues.count==8 {
-            let first=cues.prefix(4).flatMap(\.notes).compactMap(held)
-            let last=cues.suffix(4).flatMap(\.notes).compactMap(held)
-            if first.count==4,last.count==4 {
-                if first.filter({$0<0.74}).count>=2 {expressionTip="前四拍靠近下一音再松手"}
-                else if last.filter({$0>1.85}).count>=2 {expressionTip="后四拍提早松手，听见音与音之间的空隙"}
+            let whole=ids.count==cues.count
+            guard whole || TouchDrill.allCases.contains(where:{ids.elementsEqual($0.span)}) else {return}
+            let durations=ids.flatMap{cues[$0].notes}.compactMap(held)
+            guard durations.count==ids.count else {return}
+            if ids.first==0 && durations.prefix(4).filter({$0<0.74}).count>=2 {
+                expressionTip=whole ? "前四拍靠近下一音再松手":TouchDrill.joined.guide
+            } else if ids.last==7 && durations.suffix(4).filter({$0>1.85}).count>=2 {
+                expressionTip=whole ? "后四拍提早松手，听见音与音之间的空隙":TouchDrill.detached.guide
             }
-        } else if study == .heldBass || study == .broken {
+            return
+        }
+        guard ids.count==cues.count else {return}
+        if study == .heldBass || study == .broken {
             let long=cues.flatMap(\.notes).filter{$0.end-$0.start>1.8}.compactMap(held)
             if long.contains(where:{$0<0.76}) {expressionTip=study == .heldBass ? "让左手低音留到第四拍":"右手长音保持到小节末"}
         } else if study == .bassMap {

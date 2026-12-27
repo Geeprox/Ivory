@@ -102,7 +102,7 @@ extension Lesson {
         return turnTip(cue) ?? song.study?.tip(cue)
     }
     var voicesEnabled:Bool {
-        accompaniment==nil && version == .playable && technique.touch == .natural && focus==song.initialTracks && Voicing.supports(song)
+        accompaniment==nil && version == .playable && focus==song.initialTracks && Voicing.supports(song)
     }
     var demonstrationClock:PhraseClock {
         voicesEnabled

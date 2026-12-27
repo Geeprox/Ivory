@@ -186,22 +186,16 @@ enum Fingering {
                         if i+1<cues.count {
                             let dt=cues[i+1].time-c.time
                             let current=hands[h][offset]
-                            if c.notes.count==1 && cues[i+1].notes.count==1 && technique.touch != .detached {
-                                let next=cues[i+1].time
-                                let connected=technique.touch == .joined && next-current.end<min(0.10,dt*0.26)
-                                hands[h][offset].end=connected ? next:min(current.end,next)
-                            } else if score.referenceName != nil && technique.touch == .natural {
+                            if c.notes.count==1 && cues[i+1].notes.count==1 {
+                                hands[h][offset].end=min(current.end,cues[i+1].time)
+                            } else if score.referenceName != nil {
                                 // The authored melody already has articulation and rests.
                                 // Let the wrist planner decide if a physical lift is needed.
                                 hands[h][offset].end=min(current.end,cues[i+1].time-0.008)
-                            } else if dt<0.73 {
-                                hands[h][offset].end=technique.lift(current,interval:dt)
-                            } else if technique.touch == .detached {
-                                hands[h][offset].end=min(current.end,current.start+0.25)
-                            } else {hands[h][offset].end=min(current.end,cues[i+1].time-0.064)}
-                        } else if technique.touch == .detached {
-                            let n=hands[h][offset]
-                            hands[h][offset].end=min(n.end,n.start+0.25)
+                            } else {
+                                let gap=min(0.064,dt*0.24)
+                                hands[h][offset].end=min(current.end,cues[i+1].time-gap)
+                            }
                         }
                         offset+=1
                     }
@@ -241,10 +235,8 @@ enum Fingering {
             }
             if version != .original {
                 // Elide overlapping MIDI tails that pin a wrist across incompatible positions.
-                for i in hands[h].indices {
+                for i in hands[h].indices where score.referenceName == nil {
                     let n=hands[h][i]
-                    if technique.touch != .natural {hands[h][i].release=n.end}
-                    if score.referenceName != nil && technique.touch == .natural {continue}
                     var k=i+1
                     while k<hands[h].count && hands[h][k].start<n.end+0.14 {
                         let other=hands[h][k]
@@ -272,7 +264,7 @@ enum Fingering {
             }
         }
         var performance=(hands[0]+hands[1]).sorted{($0.start,$0.pitch,$0.id)<($1.start,$1.pitch,$1.id)}
-        if score.hasHarmony && version == .playable && technique.touch == .natural,
+        if score.hasHarmony && version == .playable,
            let track=score.melodyTrack {
             shape(&performance,melody:track)
         }
@@ -666,11 +658,9 @@ enum Fingering {
                             let learned=PlayingProfile.price(prior.last,f,dp,dt<0.043,priorTable)*strength
                             cost+=learned*(dt<0.043 ? 1.55:1.18)*(reposition ? 0.22:1)
                             if !reposition && dt>0.04 {
-                                if tech.touch == .joined && f==prior.last && dp != 0 {cost+=4}
                                 if crossing && !crossOK {cost+=tech.beginner ? 8:2}
                                 if crossing && crossOK && tech.beginner {cost+=1}
                                 if crossOK && crossing && !tech.beginner {cost-=solo ? 3.4:0.9}
-                                if tech.touch == .detached {cost-=min(4,changed)*0.35}
                             }
                         }
                         cost+=min(7,changed)*(crossing && crossOK ? 0.48:1.65)/max(1,dt*3)*(reposition ? 0.08:1)

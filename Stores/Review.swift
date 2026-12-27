@@ -36,6 +36,7 @@ extension Lesson {
         if segment.recovering,let i=segment.phrase {return "第 \(i+1) 句 · 难点"}
         if segment.retest,let i=segment.phrase {return "第 \(i+1) 句 · 复测"}
         if let exercise {return exercise.skill.title+" · \(exercise.span.count) 组"}
+        if let touchDrill {return touchDrill.rawValue+"练习"}
         if segment.drill {return "分段慢练"}
         if let i=segment.phrase {
             if preferRepeated && offersSelection,let rank=practiceList.firstIndex(where:{$0.id==i}) {
@@ -159,7 +160,9 @@ extension Lesson {
         if accompaniment != nil {finishBacking();return}
         if route != nil {leaveRoute();return}
         let restore=phraseReturn
+        let restartStudy=touchDrill != nil
         pause();save();loop=false;report=false
+        if restartStudy {time=0}
         if let restore {mode=restore.mode;rate=restore.rate}
         rebuild()
     }

@@ -6,20 +6,10 @@ enum Reach:String,CaseIterable,Codable {
         switch self {case .sixth:return 5.05;case .seventh:return 6.05;case .octave:return 7.05}
     }
 }
-enum Articulation:String,CaseIterable,Codable {case natural="随乐句",joined="连奏",detached="断奏"}
 struct Technique:Codable,Equatable {
     var reach=Reach.octave
-    var touch=Articulation.natural
     var beginner=true
     var stretch:Float {reach.width/Reach.octave.width}
-    func lift(_ n:Note,interval:Double)->Double {
-        let gap=min(0.064,interval*0.24)
-        switch touch {
-        case .natural:return min(n.end,n.start+interval-gap)
-        case .joined:return n.start+interval-min(0.020,interval*0.075)
-        case .detached:return min(n.end,n.start+min(0.25,interval*0.48))
-        }
-    }
 }
 
 // Aggregate measurements only. The two experiments used different tempi.

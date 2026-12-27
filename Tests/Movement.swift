@@ -136,19 +136,32 @@ enum Movement {
         let jump=simd_distance(fingertip(0.4399),fingertip(0.4401))
         print("Repeat preview boundary",jump)
         guard jump<0.002 else {print("FAIL: repeat preview moved the previous finger");exit(1)}
-        for (touch,end,expected) in [(Articulation.natural,0.7,0.7),(.joined,0.66,0.7),
-                                     (.joined,0.54,0.54),(.detached,0.7,0.544)] {
+        // An adjacent attack must neither stretch a written rest nor cut a held note short.
+        for end in [0.70,0.66,0.54] {
             var score=Study.rightFive.score
             score.study=nil
             score.notes=[Note(id:0,track:0,pitch:60,velocity:82,start:0.40,end:end,release:end),
                          Note(id:1,track:0,pitch:62,velocity:88,start:0.70,end:1.03,release:1.03)]
             let edits=[0:Assignment(left:false,finger:1),1:Assignment(left:false,finger:2)]
-            let keys=Fingering.arrange(score,tracks:[0],version:.playable,edits:edits,technique:Technique(touch:touch))
+            let keys=Fingering.arrange(score,tracks:[0],version:.playable,edits:edits)
             let pair=Motion(keys,fixed:[0,1],simplify:true).apply(keys)
-            guard pair.count==2,abs(pair[0].end-expected)<0.0001 else {
-                print("FAIL: articulation",touch,expected,pair.map(\.end))
+            guard pair.count==2,abs(pair[0].end-end)<0.0001 else {
+                print("FAIL: written release",end,pair.map(\.end))
                 exit(1)
             }
+        }
+        let exercise=Study.staccato.score.notes
+        let played=Motion(exercise,fixed:Set(exercise.map(\.id))).apply(exercise)
+        let beat=exercise[1].start-exercise[0].start
+        let lengths=played.map{($0.end-$0.start)/beat}
+        print("Fixed exercise, held percent of beat",lengths.map{Int(($0*100).rounded())})
+        // The wrist may need a little lead time for the 4→1 return. It must
+        // keep a connected first half and the exact written short releases.
+        guard played.count==exercise.count,zip(played,exercise).allSatisfy({$0.start==$1.start && $0.finger==$1.finger}),
+              lengths[TouchDrill.joined.span].allSatisfy({$0>=0.90 && $0<=0.971}),
+              lengths[TouchDrill.detached.span].allSatisfy({abs($0-0.34)<0.0001}) else {
+            print("FAIL: teaching contrast lost to hand motion")
+            exit(1)
         }
         for hand in [false,true] {
             let score=(hand ? Study.leftFive:Study.rightFive).score

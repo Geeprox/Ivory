@@ -13,7 +13,7 @@ extension Lesson {
         let bounds=first.id..<(last.id+1)
         let damper=pedalMode == .off ? PedalPlan():pedalPlan
         var finding:Expression?
-        if mode != .wait,testItem==nil,accompaniment==nil,technique.touch != .detached,
+        if mode != .wait,testItem==nil,accompaniment==nil,
            coaching==nil || coaching?.skill == .pedal {
             let reader=ExpressionReader(take:results,pedal:damper,rate:rate,study:song.study,
                 melody:song.melodyTrack,single:part != .both || !hasTwoHands,

@@ -95,7 +95,7 @@ enum ComparisonSource:String,CaseIterable {
     var micEnabled=false
     var micLive=false
     var version=Arrangement.playable
-    var technique=Technique()
+    private(set) var technique=Technique()
     private var scoreIdentity=""
     func apply(_ value:Technique) {
         guard song.study==nil,value != technique else {return}
@@ -193,7 +193,15 @@ enum ComparisonSource:String,CaseIterable {
         scoreLinks=LinkedScores.locations(store?.data(forKey:"score.collections.v1") ?? Data(),
                                           legacy:store?.string(forKey:"score.pop.folder") ?? "")
         if let raw=store?.string(forKey:"piano.bank"),let saved=PianoBank(rawValue:raw),saved.available {pianoBank=saved}
-        if let data=store?.data(forKey:"technique"),let saved=try? JSONDecoder().decode(Technique.self,from:data) {technique=saved}
+        if let data=store?.data(forKey:"technique"),let saved=try? JSONDecoder().decode(Technique.self,from:data) {
+            technique=saved
+            // Retire the former global override, keeping the player's hand preferences.
+            if var fields=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+               fields.removeValue(forKey:"touch") != nil,
+               let cleaned=try? JSONSerialization.data(withJSONObject:fields) {
+                store?.set(cleaned,forKey:"technique")
+            }
+        }
     }
     var a=0.0
     var b=0.0
@@ -828,7 +836,7 @@ enum ComparisonSource:String,CaseIterable {
             loop=false
         }
         pedalPlan=song.study?.usesPedal == false ? PedalPlan():PedalPlan.performance(notes,score:song,focus:focus,
-            natural:version == .playable && technique.touch == .natural)
+            natural:version == .playable)
         fullPedalPlan=pedalPlan
         if song.hasHarmony,version == .playable,let melody=song.melodyTrack,focus==song.initialTracks {
             harmony=HarmonyGuide(notes:notes,melodyTrack:melody,plan:pedalPlan)

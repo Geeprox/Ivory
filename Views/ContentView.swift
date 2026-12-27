@@ -290,13 +290,20 @@ struct ContentView:View {
                         PhraseMenu(lesson:lesson)
                     } else {Text(lesson.segmentName ?? "").font(.callout).foregroundStyle(Color.champagne)}
                     if lesson.route != nil || lesson.segment?.phrase==nil {
-                        Tool("xmark","退出分句练习"){lesson.exitSegment()}
+                        Tool("xmark",lesson.touchDrill == nil ? "退出分句练习":"退出专项练习，回到完整示范"){lesson.exitSegment()}
                     }
                 } else if lesson.loop || lesson.choosingEnd {
                     LoopRange(lesson:lesson)
                 } else if !lesson.playablePhrases.isEmpty {
                     PhraseMenu(lesson:lesson)
                 } else if lesson.song.study != nil && !lesson.earPreview && !lesson.freshTest && lesson.pendingTest==nil {
+                    if lesson.offersTouchDrills {
+                        ForEach(TouchDrill.allCases,id:\.self){drill in
+                            Tool("","练"+drill.rawValue,"练"+drill.rawValue+"，"+drill.guide){
+                                lesson.practiceTouch(drill)
+                            }.disabled(!lesson.ready)
+                        }
+                    }
                     Tool("ear","听后模仿","先听，再撤掉提示背奏"){lesson.listenThenPlay()}.disabled(!lesson.ready)
                 }
             }.frame(height:48)

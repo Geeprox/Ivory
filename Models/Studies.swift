@@ -1,5 +1,14 @@
 import Foundation
 
+/// Sections of the fixed eight-beat study, never a playback preference.
+enum TouchDrill:String,CaseIterable {
+    case joined="连奏",detached="断奏"
+    var span:Range<Int> {self == .joined ? 0..<4:4..<8}
+    var guide:String {
+        self == .joined ? "靠近下一音再松手，让四个音连起来":"轻轻回弹，音与音之间留出空隙"
+    }
+}
+
 /// Explicit note-to-finger mappings. Do not send studies through the
 /// arrangement or motion planner's alternative-finger search.
 enum Study:Int,CaseIterable,Identifiable {
@@ -188,7 +197,7 @@ extension Study {
             }
             for (i,k) in pattern.enumerated() {
                 let beat=self == .echo ? [0,1,1.5,2,3][i]:Double(i)
-                let length:Double=self == .echo && (i==1 || i==2) ? 0.43:self == .staccato && i>=4 ? 0.34:0.97
+                let length:Double=self == .echo && (i==1 || i==2) ? 0.43:self == .staccato && TouchDrill.detached.span.contains(i) ? 0.34:0.97
                 d.strike(beat,white[k],k+1,length,74-abs(2-k)*4)
             }
         case .alternating,.heldBass:

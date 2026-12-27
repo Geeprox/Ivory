@@ -5,6 +5,40 @@ import Metal
 import AVFoundation
 
 @main enum CoachTests {
+    @MainActor static func checkHandPreferences() throws {
+        let suite="Ivory.tests."+UUID().uuidString
+        let preferences=UserDefaults(suiteName:suite)!
+        defer {preferences.removePersistentDomain(forName:suite)}
+        for legacy in ["断奏","连奏","随乐句","unknown"] {
+            let data=try JSONSerialization.data(withJSONObject:["reach":"七度","beginner":false,"touch":legacy])
+            preferences.set(data,forKey:"technique")
+            let lesson=Lesson(store:preferences)
+            let expected=Technique(reach:.seventh,beginner:false)
+            guard lesson.technique==expected,
+                  let clean=preferences.data(forKey:"technique"),
+                  let fields=try JSONSerialization.jsonObject(with:clean) as? [String:Any],
+                  fields["touch"]==nil,Lesson(store:preferences).technique==expected else {
+                throw ImportError.bad("Migrate touch without losing hand settings")
+            }
+            lesson.song=Study.staccato.score;lesson.focus=[0];lesson.ready=true
+            lesson.studyRun(.show)
+            lesson.practiceTouch(.detached)
+            guard lesson.touchDrill == .detached,preferences.data(forKey:"technique")==clean else {
+                throw ImportError.bad("Drill must not write global preferences")
+            }
+            lesson.exitSegment()
+            lesson.song=Study.rightFive.score
+            lesson.song.study=nil
+            let changed=Technique(reach:.sixth,beginner:true)
+            lesson.apply(changed)
+            guard let saved=preferences.data(forKey:"technique"),
+                  let updated=try JSONSerialization.jsonObject(with:saved) as? [String:Any],
+                  Set(updated.keys)==["reach","beginner"],Lesson(store:preferences).technique==changed else {
+                throw ImportError.bad("Save only hand settings")
+            }
+        }
+        print("PASS legacy touch removed, reach and beginner preference survive relaunch")
+    }
     @MainActor static func checkCoach(_ root:URL) throws {
         func student(_ study:Study,_ mode:Mode = .tempo)->Lesson {
             let app=Lesson(store:nil)
@@ -199,6 +233,38 @@ import AVFoundation
             let advice=Review(take,cues:app.cues,section:0..<app.upper,study:study,finished:true)
             guard advice.steady,advice.expressionTip != nil else {throw ImportError.bad("Expression feedback "+study.title)}
         }
+        let articulation=student(.staccato,.show)
+        let writtenReleases=articulation.notes.map(\.end)
+        for drill in TouchDrill.allCases {
+            articulation.practiceTouch(drill)
+            let range=articulation.lower..<articulation.upper
+            guard articulation.touchDrill==drill,articulation.mode == .tempo,articulation.playing,
+                  articulation.cues.indices.filter({range.contains(articulation.cues[$0].time)}).elementsEqual(drill.span)
+            else {throw ImportError.bad("Wrong four beats in touch practice")}
+            perform(articulation)
+            guard articulation.review.steady,articulation.review.expressionTip==nil,
+                  !articulation.completed.contains(Study.staccato.id) else {throw ImportError.bad("Grade just one drill")}
+            var take=articulation.results
+            for n in articulation.notes[drill.span] {
+                let onset=take.touches[n.id]!.onset
+                take.touches[n.id]?.release=onset+(drill == .joined ? 0.12:0.80)
+            }
+            let advice=Review(take,cues:articulation.cues,section:range,study:.staccato,finished:true)
+            guard advice.expressionTip==drill.guide else {throw ImportError.bad("Drill-specific release feedback")}
+            articulation.exitSegment()
+            guard articulation.segment==nil,!articulation.loop,articulation.mode == .show,
+                  articulation.time==0,articulation.notes.map(\.end)==writtenReleases else {throw ImportError.bad("Restore full contrast")}
+        }
+        // Compare the same motion-planned performance, including physical
+        // finger transfers, before and after changing directly from a drill.
+        let fresh=student(.rightFive,.show)
+        fresh.pause()
+        articulation.practiceTouch(.detached)
+        articulation.load(fresh.song)
+        articulation.practiceTouch(.joined)
+        guard !articulation.offersTouchDrills,articulation.segment==nil,!articulation.loop,
+              articulation.notes.map(\.end)==fresh.notes.map(\.end) else {throw ImportError.bad("Drill leaked into another lesson")}
+        print("PASS isolated four-beat articulation, feedback, exit and score change")
         let ear=student(.echo,.show)
         ear.listenThenPlay()
         guard ear.earPreview,ear.stage.notes.isEmpty,ear.mode == .show else {throw ImportError.bad("Ear preview")}
@@ -898,9 +964,9 @@ import AVFoundation
             guard abs(clock.score(clock.play(t))-t)<1e-5,abs(clock.play(t)-t)<0.01001,clock.play(t+0.01)>clock.play(t)
             else {throw ImportError.bad("Playback clock failed to invert")}
         }
-        piece.technique.touch = .detached;piece.rebuild()
-        guard !piece.voicesEnabled,piece.voiced.isEmpty else {throw ImportError.bad("Respect detached articulation")}
-        piece.technique.touch = .natural;piece.selectVersion(.original)
+        piece.practiceTouch(.detached)
+        guard !piece.offersTouchDrills,piece.voicesEnabled,!piece.voiced.isEmpty else {throw ImportError.bad("Exercise applied to a song")}
+        piece.selectVersion(.original)
         guard !piece.voicesEnabled,piece.voiced.isEmpty else {throw ImportError.bad("Preserve written dynamics")}
         piece.selectVersion(.playable)
         guard piece.voicesEnabled,!piece.voiced.isEmpty else {throw ImportError.bad("Automatic phrasing")}
@@ -1725,6 +1791,7 @@ import AVFoundation
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
         do {
+            try checkHandPreferences()
             try checkStageControls()
             try checkRetention()
             try checkMelodyHarmony(root)
@@ -1879,6 +1946,19 @@ import AVFoundation
                 }
                 if file.lastPathComponent=="蒲公英的约定-校订版.mid" {
                     let line=lesson.notes.filter{!$0.left}
+                    precondition(lesson.voicesEnabled && lesson.voiced.count==lesson.notes.count)
+                    precondition(line.prefix(4).allSatisfy{$0.end-$0.start>0.30} && line[4].end-line[4].start>1.1)
+                    precondition(plan.down(line[0].end))
+                    let switched=Lesson(store:nil)
+                    switched.song=Study.staccato.score;switched.focus=[0];switched.ready=true
+                    switched.studyRun(.show);switched.practiceTouch(.detached)
+                    precondition(switched.touchDrill == .detached)
+                    switched.load(score)
+                    precondition(switched.mode == .show && !switched.loop && switched.touchDrill==nil)
+                    precondition(switched.stream.map(\.end)==lesson.stream.map(\.end))
+                    precondition(switched.stream.map(\.release)==lesson.stream.map(\.release))
+                    precondition(switched.pedalPlan.events.map(\.time)==plan.events.map(\.time))
+                    print("PASS phrased pickup (held ms)",line.prefix(5).map{Int((($0.end-$0.start)*1000).rounded())})
                     precondition(line[3].pitch==line[4].pitch && line[3].end<line[4].start)
                     precondition(extra==2 && !raw.down(line[1].end) && plan.down(line[4].start))
                     precondition(abs(line[3].start-1.82)<0.01 && abs(line[4].start-2.26)<0.01)

@@ -141,7 +141,7 @@ struct StudyCoach:View {
             if !lesson.playing || lesson.barPreview != nil {
                 let reminder=lesson.nextReview(for:study)
                 HStack(spacing:8) {
-                    Text(reminder?.topic ?? study.aim).font(.system(size:14,weight:.medium)).lineLimit(1).minimumScaleFactor(0.87)
+                    Text(lesson.touchDrill?.guide ?? reminder?.topic ?? study.aim).font(.system(size:14,weight:.medium)).lineLimit(1).minimumScaleFactor(0.87)
                     Button {showingGuide.toggle()} label:{Image(systemName:"info.circle")}
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                         .accessibilityLabel("练习要点与按键")
