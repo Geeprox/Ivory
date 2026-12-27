@@ -28,16 +28,14 @@ private struct Reader {
 }
 
 enum MIDIReader {
-    static func nightPiano(_ url:URL) throws -> Score {
+    static func pianoExcerpt(_ url:URL) throws -> Score {
         var score=try read(url)
-        guard score.isNight else {throw ImportError.bad("这个 MIDI 的轨道已变更，请从曲库打开分轨并选择钢琴。")}
+        guard score.isNight else {throw ImportError.bad("钢琴音轨已变更，请重新导入 MIDI。")}
         score.initialTracks=[6,7]
         score.pianoExcerpt=true
-        score.title="夜的第七章 · 钢琴伴奏"
-        score.openingNote="钢琴两轨的单旋律 · 点「还原双手」可练双手版"
+        score.title+=" · 钢琴伴奏"
         return score
     }
-    static let nightURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/GarageBand/夜的第七章.mid")
     static func read(_ file:URL) throws -> Score {
         var url=file
         if file.pathExtension.lowercased()=="band" {

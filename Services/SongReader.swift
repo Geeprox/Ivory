@@ -5,9 +5,6 @@ import Foundation
 /// The bundled transcription model supplies pitch and attack probabilities only.
 /// Segmentation, beat estimation, voice leading and piano reduction run locally.
 enum SongReader {
-    static var nightURL:URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/GarageBand/夜的第七章-节奏低频精修/夜的第七章-纯伴奏.m4a")
-    }
     static let formats=["mp3","m4a","wav","aiff","aif","flac","caf","aac"]
     static let hz=22050, hop=256, width=88, lead=15
     static let seconds=Double(hop)/Double(hz)

@@ -27,6 +27,21 @@ struct EditionQuality {
     let bothHands:Bool,pedal:Bool,expectsPedal:Bool
     let events:Int
 
+    /// Name a concrete difference only when all other attacks still align.
+    /// Note durations may change when a repeated key is inserted.
+    static func extraAttack(_ revised:[Note],over earlier:[Note])->Double? {
+        guard revised.count==earlier.count+1,!earlier.isEmpty else {return nil}
+        var j=0,extra:Double?
+        for note in revised {
+            if j<earlier.count,earlier[j].track==note.track,earlier[j].pitch==note.pitch,
+               abs(earlier[j].start-note.start)<0.005 {
+                j+=1
+            } else if extra==nil {extra=note.start}
+            else {return nil}
+        }
+        return j==earlier.count ? extra:nil
+    }
+
     // Use the written pitches and times before simplification. Compare
     // the upper voice at each attack and count every reference note once.
     init(_ score:Score,against ref:Reference?) {

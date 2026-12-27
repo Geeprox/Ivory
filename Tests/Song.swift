@@ -3,7 +3,7 @@ import AVFoundation
 @main enum SongCheck {
     static func main() throws {
         setbuf(stdout,nil)
-        let url=SongReader.nightURL
+        let url=PracticeFiles.backing
         let start=Date()
         let model=URL(fileURLWithPath:CommandLine.arguments[1]).appendingPathComponent("nmp.mlmodelc")
         do {

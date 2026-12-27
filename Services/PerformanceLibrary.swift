@@ -122,6 +122,14 @@ struct PerformanceItem:Identifiable {
     var reduceTracks=false
     var downloaded:URL?
     var quality:EditionQuality?
+    // Keep original filenames and editions searchable even when the visible
+    // subtitle describes the music rather than an internal export name.
+    var practiceSubtitle:String?
+    var displaySubtitle:String {practiceSubtitle ?? subtitle}
+    var comparisonSubtitle:String?
+    func subtitle(comparing:Bool)->String {
+        (comparing ? comparisonSubtitle:nil) ?? displaySubtitle
+    }
     var needsDownload:Bool {
         if case .classical=source {return downloaded==nil && !bundled}
         return false
@@ -202,7 +210,7 @@ struct PerformanceItem:Identifiable {
         switch source {
         case .file(let url):
             let stem=url.deletingPathExtension().lastPathComponent
-            return ["-校订版","-和声版","-演奏版","-曲谱版","-钢琴改编","-旋律版"].firstIndex(where:{stem.hasSuffix($0)}) ?? 6
+            return PianoEdition.split(stem).edition.flatMap{PianoEdition.allCases.firstIndex(of:$0)} ?? 6
         case .packed:return 6
         case .garage:return 7
         case .pop,.member:return 8
@@ -246,7 +254,7 @@ struct PerformanceItem:Identifiable {
             score=MusicXML.formats.contains(url.pathExtension.lowercased()) ? try MusicXML.read(url):try MIDIReader.read(url)
         case .packed(let archive,let path):
             score=try Self.decode(archive,path,title)
-        case .garage(let url):score=try MIDIReader.nightPiano(url)
+        case .garage(let url):score=try MIDIReader.pianoExcerpt(url)
         case .pop(let url,let item):
             guard let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize,size<=8*1024*1024 else {
                 throw ImportError.bad("分轨谱超过 8 MB。")
@@ -343,8 +351,13 @@ struct PerformanceLibrary {
     // A private build can travel without the original library. Shared builds
     // have no such resource. User-linked editions still participate in ranking.
     static var privatePack:URL? {Bundle.main.url(forResource:"Ivory-Personal-POP909",withExtension:"zip")}
-    static func onlineIndex()async->Self {Self()}
-    static func current(source:URL?,recent:[String],linked:[URL])async->Self {
+    /// Make the local recommendations playable before touching Downloads,
+    /// iCloud, recent external volumes, or user-linked folders.
+    static func initialIndex(pack:URL?=privatePack,lessons:URL?=nil)async->Self {
+        let local=lessons ?? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Lessons")
+        return Self(files:HostedScore.nearby(nil,recent:[],lessons:local),personalPack:pack)
+    }
+    static func current(source:URL?,recent:[String],linked:[URL],fullBank:Bool=false)async->Self {
         let base=Bundle.main.bundleURL.deletingLastPathComponent()
         let home=FileManager.default.homeDirectoryForCurrentUser
         let roots=[base.appendingPathComponent("SheetMusic"),
@@ -353,14 +366,12 @@ struct PerformanceLibrary {
                    home.appendingPathComponent("Library/Application Support/Ivory/SheetMusic")]
         let music=home.appendingPathComponent("Music")
         let downloads=home.appendingPathComponent("Downloads",isDirectory:true)
-        let downloaded=LinkedScores.exportedMIDIs(in:downloads)+LinkedScores.packages(in:downloads)
+        let downloaded=fullBank ? []:LinkedScores.exportedMIDIs(in:downloads)+LinkedScores.packages(in:downloads)
         let cloud=LinkedScores.personalCloud(in:home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs"))
         let sources=cloud+downloaded+roots+LinkedScores.packages(in:music)
         let archives=Self.archives(in:music)
         let found=HostedScore.nearby(source,recent:recent,lessons:base.appendingPathComponent("Lessons"))
-        let night=MIDIReader.nightURL
-        return Self(files:found,roots:sources+archives,linked:linked,personalPack:privatePack,
-                    garage:FileManager.default.isReadableFile(atPath:night.path) ? night:nil)
+        return Self(files:found,roots:sources+archives,linked:linked,personalPack:privatePack)
     }
     // AudioFileOpenURL may stall on an unavailable audio service. Never put
     // recording metadata on the path to the sheet music catalog or playback.
@@ -396,7 +407,7 @@ struct PerformanceLibrary {
         defer {try? handle.close()}
         return (try? handle.read(upToCount:4))==Data("MThd".utf8)
     }
-    init(files:[URL]=[],roots:[URL]=[],linked:[URL]=[],personalPack:URL?=nil,garage:URL?=nil,recordings:[SongRecording]=[],canAnalyze:Bool=true,
+    init(files:[URL]=[],roots:[URL]=[],linked:[URL]=[],personalPack:URL?=nil,recordings:[SongRecording]=[],canAnalyze:Bool=true,
          shelf:ScoreShelf = .shared,supportsReduction:Bool=ScoreHands.available,
          isRemote:(URL)->Bool=LinkedScores.remote) {
         self.shelf=shelf
@@ -515,25 +526,50 @@ struct PerformanceLibrary {
             }
             let origin=quality?.referenceID.map{"POP909 "+$0} ?? (remote ? "iCloud · "+kind:kind)
             let detail=[artist,variant.isEmpty ? parent:variant,origin].filter{!$0.isEmpty}.joined(separator:" · ")
-            return PerformanceItem(id:key,title:title,subtitle:detail,source:source,
-                                   terms:PopScore.songTerms(title,artist),estimated:inferred,quality:quality)
+            var result=PerformanceItem(id:key,title:title,subtitle:detail,source:source,
+                                       terms:PopScore.songTerms(title,artist),estimated:inferred,quality:quality)
+            if let parsed,parsed.isCover {
+                let content=parsed.practiceDetail
+                let length=quality.map{$0.compared && $0.coverage<0.8}==true ? "片段":""
+                result.practiceSubtitle=[artist,length,content].filter{!$0.isEmpty}.joined(separator:" · ")
+            }
+            return result
         }
+        // Compare sibling exports only, reusing the normal indexing pass.
+        var siblings=[String:(index:Int,notes:[Note],edition:PianoEdition)]()
         for file in named where seen.insert(file.standardizedFileURL).inserted && Self.playableFile(file) {
             let stem=file.deletingPathExtension().lastPathComponent
             let xml=MusicXML.formats.contains(file.pathExtension.lowercased())
             let remote=LinkedScores.remote(file)
             let parsed=remote ? nil:(xml ? try? MusicXML.read(file):try? MIDIReader.read(file))
             if parsed==nil && !remote {continue}
+            if parsed?.isNight==true {
+                let name=HostedScore.query(stem)
+                local.append(PerformanceItem(id:file.standardizedFileURL.path,title:name,
+                                             subtitle:"GarageBand · 只弹钢琴伴奏",source:.garage(file),
+                                             terms:PopScore.songTerms(name,titles[name]?.artist ?? "")))
+                continue
+            }
             let result=describe(file.standardizedFileURL.path,stem,.file(file),parsed,
                                 parent:file.deletingLastPathComponent().lastPathComponent,xml:xml,remote:remote)
             local.append(result)
+            if let parsed,parsed.hasHarmony,let edition=PianoEdition.split(stem).edition,
+               edition == .revised || edition == .chords {
+                let key=PianoEdition.recentKey(file)
+                let entry=(index:local.count-1,notes:parsed.notes,edition:edition)
+                if let other=siblings.removeValue(forKey:key),other.edition != edition {
+                    let (new,old)=edition == .revised ? (entry,other):(other,entry)
+                    if let t=EditionQuality.extraAttack(new.notes,over:old.notes) {
+                        let time=t<60 ? String(format:"%.1f 秒",t):Keys.position(t)
+                        local[new.index].comparisonSubtitle="旋律配和弦 · "+time+"处多一次落键"
+                        local[old.index].comparisonSubtitle="旋律配和弦 · 修订前"
+                    }
+                } else {siblings[key]=entry}
+            }
         }
         for (id,stem,source,parsed) in packed {
             let item=describe(id,stem,source,parsed,parent:"ZIP",xml:parsed.printed != nil)
             local.append(item)
-        }
-        if let garage,Self.playableFile(garage) {
-            local.append(PerformanceItem(id:"garage",title:"夜的第七章",subtitle:"周杰伦 · GarageBand 钢琴伴奏",source:.garage(garage)))
         }
         local.sort{($0.estimated ? 1:0,$0.rank,$0.title)<($1.estimated ? 1:0,$1.rank,$1.title)}
         indexRecordings(recordings,canAnalyze:canAnalyze)
@@ -558,8 +594,10 @@ struct PerformanceLibrary {
         }
         self.recordings.sort{($0.rank,$0.title,$0.id)<($1.rank,$1.title,$1.id)}
     }
-    private static func popItem(_ item:PopScore,_ source:PerformanceItem.Source)->PerformanceItem {
-        PerformanceItem(id:"pop/"+item.id,title:item.title,subtitle:item.artist+" · POP909 "+item.id+" · 原始分轨",source:source)
+    private static func popItem(_ item:PopScore,_ source:PerformanceItem.Source,hands:Bool=false)->PerformanceItem {
+        let detail=hands ? "旋律与伴奏已分给左右手":"可单独听旋律或伴奏"
+        return PerformanceItem(id:(hands ? "hands/pop/":"pop/")+item.id,title:item.title,
+                               subtitle:item.artist+" · "+detail+" · POP909 "+item.id,source:source,reduceTracks:hands)
     }
 
     func search(_ term:String,in selected:Scope,downloadedOnly:Bool=false,online:[HostedScore]=[])->Results {
@@ -603,9 +641,11 @@ struct PerformanceLibrary {
                 guard matchedTitles.contains(item.groupKey) || (!songs && (text.isEmpty || ids.contains(String(item.id.suffix(3))))) else {continue}
                 let group=scope == .pop ? item.id:"song/"+item.groupKey
                 if supportsReduction {
-                    let subtitle=item.subtitle.replacingOccurrences(of:"原始分轨",with:"双手编配")
-                    append(PerformanceItem(id:"hands/"+item.id,title:item.title,subtitle:subtitle,
-                                           source:item.source,reduceTracks:true),group:group)
+                    switch item.source {
+                    case .pop(_,let entry),.member(_,_,let entry):
+                        append(Self.popItem(entry,item.source,hands:true),group:group)
+                    default:break
+                    }
                 }
                 append(item,group:group)
             }

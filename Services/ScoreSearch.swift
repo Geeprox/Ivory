@@ -164,7 +164,7 @@ enum ScoreHands {
             guard process.terminationStatus==0,
                 let arranged=try? MIDIReader.decode(data,title:raw.title+" · 双手版"),
                 arranged.referenceName != nil,arranged.initialTracks.count==2 else {
-                throw ImportError.bad("这份分轨谱无法自动分手。可展开其他版本，选择原始分轨。")
+                throw ImportError.bad("无法为这份谱分配左右手。可展开「其他版本」试听原来的音轨。")
             }
             return arranged
         },onCancel:{if process.isRunning {process.terminate()}})

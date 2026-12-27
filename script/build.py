@@ -157,6 +157,9 @@ if task.startswith("ivory-search-"):
         entry.update(purpose="POP909 personal library lookup, direct phrase practice and Mac playback",
                      reproduction="SheetMusic/README.md")
         entry["disposable"].append("Synthetic single-key catalog and isolated practice checks")
+        if mode=="--projection":
+            entry.update(purpose="Render and verify both end blocks, end-key shadows and all 88 keys",
+                         reproduction="Tests/Projection.swift")
 for flag in ("IVORY_COACH_DEBUG","IVORY_VERIFY_EPHEMERAL"):
     if os.getenv(flag)=="1":
         entry["command"]=flag+"=1 "+entry["command"]
@@ -298,6 +301,9 @@ def main():
     if mode in ("--prepare","--prepare-keys","--prepare-separator"):return
     sources=sorted(str(f) for folder in ("Models","Services","Stage","Stores","Views") for f in Path(folder).glob("*.swift"))
     compiler=["xcrun","swiftc","-swift-version","5","-module-cache-path",work/"modules","-target","arm64-apple-macos14.0","-parse-as-library"]
+    if mode in ("--scores","--hosted","--editions","--coach","--stage","--test","--motion",
+                "--isolate","--second","--check-song","--benchmark","--song"):
+        compiler.append("Tests/PracticeFiles.swift")
     plugins=Path(subprocess.check_output(["xcode-select","-p"],text=True).strip())/"Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins"
     if plugins.is_dir():compiler.extend(["-plugin-path",plugins])
     if mode=="--prepare-songs":

@@ -65,6 +65,32 @@ struct PrintedScore {
     var warnings=[String]()
     var catalogPath:String?
 }
+/// Historical filenames remain stable for bookmarks, edits and exports.
+/// Use the musical content of the file to describe what can be practised.
+enum PianoEdition:String,CaseIterable {
+    case revised="校订版",chords="和声版",concert="演奏版",score="曲谱版",arranged="钢琴改编",melody="旋律版"
+    static func split(_ stem:String)->(title:String,edition:Self?) {
+        for edition in allCases {
+            for separator in ["-"," · "] {
+                let ending=separator+edition.rawValue
+                if stem.hasSuffix(ending),stem.count>ending.count {
+                    return (String(stem.dropLast(ending.count)),edition)
+                }
+            }
+        }
+        return (stem,nil)
+    }
+    static func recentTitle(_ file:URL)->String {
+        split(file.deletingPathExtension().lastPathComponent).title
+    }
+    static func recentKey(_ file:URL)->String {
+        let stem=file.deletingPathExtension().lastPathComponent
+        let (name,edition)=split(stem)
+        guard edition != nil,["mid","midi"].contains(file.pathExtension.lowercased()) else {return file.path}
+        return file.deletingLastPathComponent().appendingPathComponent(name).path+".ivory-editions"
+    }
+}
+
 struct Score {
     var url:URL?
     var title:String
@@ -89,6 +115,22 @@ struct Score {
         return referenceName == nil ? "旋律版":tracks.first?.sourceName.contains(" Concert ")==true ? "演奏版":"曲谱版"
     }
     var arrangementSource:String {referenceName ?? (followsMelody ? "音频估谱":"Pop2Piano")}
+    var displayTitle:String {
+        let base=isCover ? PianoEdition.split(title).title:title
+        // Keep the catalogue number in the stable title used by saved progress.
+        if base.contains(" · POP909 ") {
+            return base.replacingOccurrences(of:#" · POP909 [0-9]{3}( · 双手版)?$"#,with:"",options:.regularExpression)
+        }
+        return base
+    }
+    var practiceDetail:String {
+        if title.hasSuffix(" · 双手版") && title.contains(" · POP909 ") {return "旋律与伴奏已分给左右手"}
+        if PianoEdition.split(title).edition == .revised {return hasHarmony ? "旋律配和弦 · 已修订":"已修订的琴谱"}
+        if hasHarmony {return "旋律配和弦"}
+        if referenceName==nil {return followsMelody ? "从录音识别旋律":"从录音估算伴奏"}
+        if tracks.first?.sourceName.contains(" Concert ")==true {return "旋律配伴奏 · 加入强弱变化"}
+        return "旋律配伴奏 · 按原谱节拍"
+    }
     var melodyTrack:Int? {isCover ? tracks.first{$0.sourceName.hasSuffix(" RH")}?.id:nil}
     var isolatedPiano:Data?
     var skippedAttacks:Int?

@@ -5,7 +5,7 @@ import MetalKit
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
         let reference=root.appendingPathComponent("comparison.mid")
-        let song=try MIDIReader.read(FileManager.default.fileExists(atPath:reference.path) ? reference:MIDIReader.nightURL)
+        let song=try MIDIReader.read(FileManager.default.fileExists(atPath:reference.path) ? reference:PracticeFiles.midi)
         print("Piano roles",song.initialTracks,"opening",song.notes.filter{$0.track==0}.prefix(5).map(\.pitch),"beat 44",song.time(beat:44))
         print(song.title,song.duration,song.meter,song.tempos,song.tracks.map(\.count))
         precondition(song.isNight && song.tracks.count>=8 && song.tracks[6].count>0 && song.tracks[7].count>0)
@@ -214,7 +214,7 @@ import MetalKit
         }
         precondition(path.omitted.count<=8)
         let model=root.appendingPathComponent("nmp.mlmodelc")
-        let audio=try SongReader.read(SongReader.nightURL,modelURL:model)
+        let audio=try SongReader.read(PracticeFiles.backing,modelURL:model)
         let arranged=Fingering.arrange(audio,tracks:audio.initialTracks,version:.playable)
         let easy=Fingering.arrange(audio,tracks:audio.initialTracks,version:.easy)
         let routed=Motion(arranged,simplify:true)

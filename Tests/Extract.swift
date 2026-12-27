@@ -2,7 +2,7 @@ import AVFoundation
 @main enum Check {
     static func main() {
         setbuf(stdout,nil)
-        let dir=URL(fileURLWithPath:CommandLine.arguments[1]),url=PianoStems.vocalSong
+        let dir=URL(fileURLWithPath:CommandLine.arguments[1]),url=PracticeFiles.recording
         let model=dir.appendingPathComponent("nmp.mlmodelc")
         func stem(_ i:Int)throws->[Float] {
             let data=try Data(contentsOf:dir.appendingPathComponent("stem\(i).f32"))
@@ -31,7 +31,7 @@ import AVFoundation
             let old=try SongReader.read(url,modelURL:model)
             let referenceFile=dir.appendingPathComponent("comparison.mid")
             if !FileManager.default.fileExists(atPath:referenceFile.path) {
-                try FileManager.default.copyItem(at:MIDIReader.nightURL,to:referenceFile)
+                try FileManager.default.copyItem(at:PracticeFiles.midi,to:referenceFile)
             }
             let ref=try MIDIReader.read(referenceFile)
             let benchmark=ref.notes.filter{[6,7].contains($0.track)}

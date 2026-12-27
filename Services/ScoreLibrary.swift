@@ -236,7 +236,7 @@ struct HostedScore:Identifiable,Sendable {
                 (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true}
                 .sorted{$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending}
         }
-        var seen:Set<URL>=[MIDIReader.nightURL]
+        var seen=Set<URL>()
         return files.filter {url in
             formats.contains(url.pathExtension.lowercased()) && seen.insert(url.standardizedFileURL).inserted &&
                 FileManager.default.fileExists(atPath:url.path)
@@ -263,10 +263,7 @@ struct HostedScore:Identifiable,Sendable {
     static func query(_ title:String)->String {
         let parts=title.components(separatedBy:" - ")
         let name=(parts.last ?? title).components(separatedBy:" · ").first?.trimmingCharacters(in:.whitespaces) ?? title
-        for suffix in ["-校订版","-和声版","-曲谱版","-旋律版","-演奏版","-钢琴改编"] where name.hasSuffix(suffix) {
-            return String(name.dropLast(suffix.count))
-        }
-        return name
+        return PianoEdition.split(name).title
     }
     static var all:[Self] = {
         let file=Bundle.main.url(forResource:"ASAP",withExtension:"txt") ?? URL(fileURLWithPath:"Resources/ASAP.txt")

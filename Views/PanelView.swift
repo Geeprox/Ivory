@@ -9,7 +9,7 @@ struct PanelView:View {
             switch panel {
             case .pedal:pedal
             case .compare:comparison
-            case .library:library
+            case .piece:piece
             case .scene:scene
             case .tracks:tracks
             case .hands:hands
@@ -37,50 +37,33 @@ struct PanelView:View {
             }.contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
-    var library:some View {
-        Group {
-            heading("曲库")
-            Picker("歌曲导入",selection:$lesson.songMode) {
-                ForEach(SongMode.allCases,id:\.self){Text($0.rawValue).tag($0)}
-            }
-            note(lesson.songMode.detail)
-            if !Lesson.covers.isEmpty {
-                Menu("钢琴改编曲库") {
-                    ForEach(Lesson.covers,id:\.self) {file in
-                        Button(file.deletingPathExtension().lastPathComponent.replacingOccurrences(of:"-钢琴改编",with:"")){
-                            close()
-                            lesson.open(file)
-                        }
-                    }
-                }
-            }
-            if lesson.song.isCover {
-                action("导出钢琴改编 MIDI…","square.and.arrow.up"){lesson.exportCover()}
-            }
-            if FileManager.default.fileExists(atPath:PianoStems.vocalSong.path) {
-                action("夜的第七章 · 从有人声原曲提取","waveform"){lesson.open(PianoStems.vocalSong,separate:true)}
-            }
-            if FileManager.default.fileExists(atPath:MIDIReader.nightURL.path) {
-                action("夜的第七章 · GarageBand 分轨","music.note"){lesson.open(MIDIReader.nightURL)}
-            }
-            if FileManager.default.fileExists(atPath:SongReader.nightURL.path) {
-                action("夜的第七章 · 从伴奏生成钢琴版","waveform"){lesson.open(SongReader.nightURL,separate:false)}
-            }
-            if lesson.recent.contains(where:{$0 != MIDIReader.nightURL.path && $0 != SongReader.nightURL.path && $0 != PianoStems.vocalSong.path}) {
-                Divider()
-                note("最近打开")
-                ForEach(lesson.recent.filter{$0 != MIDIReader.nightURL.path && $0 != SongReader.nightURL.path && $0 != PianoStems.vocalSong.path}.prefix(4),id:\.self){path in
-                    action(URL(fileURLWithPath:path).lastPathComponent,"clock"){lesson.open(URL(fileURLWithPath:path))}
-                }
-            }
-            if let url=lesson.song.url {
-                Divider()
-                note("当前文件  \(lesson.song.fromSongLibrary ? lesson.song.title:url.lastPathComponent)\n\(lesson.song.notes.count) 个音符 · \(lesson.song.tracks.count) 条音轨")
-                Button("在访达中显示"){NSWorkspace.shared.activateFileViewerSelecting([url])}
-            }
-            if let sheet=lesson.song.printed {
+    var piece:some View {
+        let score=lesson.song
+        let recent=lesson.recentSongs.prefix(4)
+        return Group {
+            heading(score.displayTitle).lineLimit(2)
+            if let sheet=score.printed {
                 note("MusicXML · \(sheet.bars.count) 小节 · \(sheet.fingers.count) 个谱面指号")
                 if !sheet.warnings.isEmpty {note(sheet.warnings.joined(separator:"。"))}
+            } else if let study=score.study {
+                note("\(study.level.title) · 第 \(study.number) 课")
+            } else {
+                note("\(score.notes.count) 个音符 · \(score.tracks.count) 条音轨")
+            }
+            if score.isCover {
+                action("导出 MIDI…","square.and.arrow.up"){lesson.exportCover()}
+            }
+            if let url=score.url {
+                action("在访达中显示","folder"){NSWorkspace.shared.activateFileViewerSelecting([url])}
+                    .help(url.lastPathComponent)
+            }
+            if !recent.isEmpty {
+                Divider()
+                note("最近打开")
+                ForEach(recent,id:\.self){url in
+                    action(PianoEdition.recentTitle(url),"clock"){lesson.open(url)}
+                        .help(url.lastPathComponent)
+                }
             }
         }
     }
@@ -160,7 +143,7 @@ struct PanelView:View {
             heading("音轨与编排")
             if !lesson.song.isPianoLine {
                 Picker("编排",selection:Binding(get:{lesson.version},set:lesson.selectVersion)){
-                    ForEach(Arrangement.allCases.filter{(!lesson.song.isAudio && !lesson.song.isCover) || $0 != .original},id:\.self){Text($0.rawValue).tag($0)}
+                    ForEach(Arrangement.allCases.filter{(!lesson.song.isAudio && !lesson.song.isCover) || $0 != .original},id:\.self){Text($0.label).tag($0)}
                 }.pickerStyle(.segmented).labelsHidden()
             }
             if lesson.song.isNight {

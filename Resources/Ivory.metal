@@ -72,6 +72,11 @@ float3 air(float2 uv,constant Scene &s) {
     return c;
 }
 struct Hit { float t; float3 p,n,halfSize; int key; bool black; };
+constant int cheek = -2;
+// A0 and C8 are centred at -23 and 28 in white-key units.
+constant float keyCenter = 2.5;
+constant float halfSpan = 26.;
+constant float blockWidth = 1.85;
 void box(thread Hit &h, Ray r,float3 c,float3 extent,float amount,int key,bool black) {
     // Inverse hinge rotation about the rear of each key.
     float angle=amount*(black ? .059:.042);
@@ -84,7 +89,7 @@ void box(thread Hit &h, Ray r,float3 c,float3 extent,float amount,int key,bool b
     float z=max(max(nearT.x,nearT.y),nearT.z);
     if(z>min(min(farT.x,farT.y),farT.z)||z<=0.||z>=h.t)return;
     float3 p=o+d*z;
-    float bevel=black ? .045:.028;
+    float bevel=key==cheek ? .105:(black ? .045:.028);
     float3 edge=p-clamp(p,-extent+bevel,extent-bevel);
     float3 n=normalize(edge);
     n.z+=angle*n.y;
@@ -105,6 +110,11 @@ Hit keyboard(Ray ray,constant float4* keys) {
         float shift=accidentals[(i+35)%7];
         if(shift>0 && key<108)
             box(h,ray,float3(float(i)+shift,.135,2.),float3(.275,.405,2.),keys[key+1].x,key+1,true);
+    }
+    // Key blocks share the keybed's perspective, depth and reflection.
+    if(abs(x-keyCenter)>halfSpan-2. && abs(x-keyCenter)<halfSpan+blockWidth+2.) {
+        float cx=keyCenter+sign(x-keyCenter)*(halfSpan+.045+.5*blockWidth);
+        box(h,ray,float3(cx,-.195,3.34),float3(.5*blockWidth,.645,3.34),0.,cheek,false);
     }
     return h;
 }
@@ -132,7 +142,26 @@ float handShadow(float3 p,constant float4* bones,float2 strength) {
     }
     return min(.85,shade);
 }
+float3 keyBlock(Ray r,Hit h,float3 lamp) {
+    float3 p=r.o+r.d*h.t;
+    float3 v=reflect(r.d,h.n);
+    float top=saturate(h.n.y);
+    float rim=pow(1.-saturate(dot(h.n,-r.d)),3.);
+    float u=abs(p.x-keyCenter)-halfSpan;
+    float edge=min(min(u-.045,blockWidth+.045-u),6.68-p.z);
+    // Ebonized wood. The broad lid reflection moves with the eye, and
+    // the narrow highlight runs around the rolled outer edge.
+    float3 color=float3(.049,.039,.036)*(.65+.35*top);
+    color+=mix(float3(.50,.61,.77),lamp,.55)*(.062+.20*rim)*glow(v.z+.34,.45);
+    color+=lamp*top*(.093*glow(p.z-.42*u-1.05,1.23)+.043*glow(p.z-5.45,.75));
+    color+=lamp*(.14*rim+.16*glow(edge-.089,.024)*top);
+    color+=lamp*.40*glow(edge-.172,.015)*top;
+    color+=lamp*.24*glow(p.y+.47,.016)*(1.-top);
+    color+=float3(.55,.65,.78)*.18*glow(v.x+.31,.075);
+    return color*mix(.62,1.,smoothstep(0.,.53,p.z));
+}
 float3 ivory(Ray r,Hit h,constant Scene &s,constant float4 *keys,constant float4 *bones,bool mirror) {
+    if(h.key==cheek)return keyBlock(r,h,lightColor(s.opt.x));
     float3 p=r.o+r.d*h.t,n=h.n;
     float4 state=keys[h.key];
     float3 lamp=lightColor(s.opt.x);
@@ -165,7 +194,9 @@ float3 ivory(Ray r,Hit h,constant Scene &s,constant float4 *keys,constant float4
     } else {
         float ao=.57+.43*smoothstep(.002,.087,edge.x);
         int w=int(round(p.x-h.p.x))+35;
-        float a=accidentals[w%7],b=accidentals[(w-1)%7];
+        // Only real black neighbours can cast a shadow on the end keys.
+        float a=h.key<108 ? accidentals[w%7]:0.;
+        float b=h.key>21 ? accidentals[(w-1)%7]:0.;
         float side=min(a>0?a-h.p.x:2.,b>0?1.-b+h.p.x:2.);
         float dist=length(max(float2(0),float2(side-.275,p.z-4.)));
         float shadow=.53+.47*smoothstep(0.,.19,dist);
@@ -211,13 +242,13 @@ float3 stage(Ray r,float2 uv,constant Scene &s,constant float4* keys,constant fl
             if(s.eye.w<300.) {
                 Ray reflected={float3(wall.x,wall.y,.001),float3(r.d.xy,-r.d.z)};
                 Hit h=keyboard(reflected,keys);
-                if(h.key>=0) c+=ivory(reflected,h,s,keys,bones,true)*.24*exp(-edge*5.1);
+                if(h.key!=-1) c+=ivory(reflected,h,s,keys,bones,true)*.24*exp(-edge*5.1);
             }
             c+=lamp*(.13*glow(x-.15-edge*.27,.09)*edge+.042*glow(edge-.45,.025));
             c+=lamp*glow(edge-.465,.002)*.24;
         }
         c+=lamp*(.2+.5*glow(x-.17,.06)+.53*glow(x-.89,.03))*(glow(edge-.52,.0025)+.46*glow(edge-.48,.002));
-        if(y<.19) {
+        if(y<.19 && abs((s.eye.w>300. ? ground.x:wall.x)-keyCenter)<halfSpan) {
             float fiber=hash(uv*s.screen.xy*float2(.35,1.));
             c=float3(.47,.047,.035)*(.52+fiber*.29)*(.66+.34*sin(y*16.));
         }
@@ -230,7 +261,7 @@ float3 stage(Ray r,float2 uv,constant Scene &s,constant float4* keys,constant fl
     }
     if((y<1. || s.eye.w>300.) && ground.z<9. && ground.z> -2. && r.d.y<0.) {
         Hit h=keyboard(r,keys);
-        if(h.key>=0)c=ivory(r,h,s,keys,bones,false);
+        if(h.key!=-1)c=ivory(r,h,s,keys,bones,false);
     }
     return c;
 }

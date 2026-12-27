@@ -26,7 +26,7 @@ extension Lesson {
     func startListening() {
         guard micEnabled,mode != .show,!original else {return}
         guard !cues.contains(where:{(lower..<upper).contains($0.time) && $0.pitches.count>1}) else {
-            flash("这段有同时按下的和弦，麦克风已暂停。可改用单手或钢琴主线。")
+            flash("这段有和弦，麦克风已暂停。可改用单手或选「只弹旋律」。")
             return
         }
         do {

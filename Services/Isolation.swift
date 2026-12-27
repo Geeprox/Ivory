@@ -11,9 +11,6 @@ struct PianoStems {
 
     static let sampleRate=22050
     static let runtime=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Ivory/Audio-v1")
-    static var vocalSong:URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/网易云音乐/周杰伦 (Feat. 潘儿) - 夜的第七章.flac")
-    }
     static var installed:Bool {
         FileManager.default.isExecutableFile(atPath:runtime.appendingPathComponent("python/bin/python").path) &&
         ["htdemucs_6s.safetensors","htdemucs_6s_config.json","bs-roformer-sw.safetensors",

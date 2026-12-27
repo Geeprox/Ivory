@@ -1,6 +1,17 @@
 import Foundation
 
-enum Arrangement:String, CaseIterable {case original="原始分轨", playable="双手改编", line="钢琴主线", easy="入门旋律"}
+enum Arrangement:String, CaseIterable {
+    // Raw values are part of existing practice history keys.
+    case original="原始分轨", playable="双手改编", line="钢琴主线", easy="入门旋律"
+    var label:String {
+        switch self {
+        case .original:return "按原谱"
+        case .playable:return "双手弹奏"
+        case .line:return "只弹旋律"
+        case .easy:return "简化旋律"
+        }
+    }
+}
 enum Part:String,CaseIterable {
     case both="双手", left="左手", right="右手"
     func accepts(_ note:Note)->Bool {self == .both || (self == .left)==note.left}

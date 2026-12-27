@@ -285,7 +285,7 @@ enum Movement {
         checkCamera()
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
         if CommandLine.arguments.contains("--voicing") {
-            let score=try MIDIReader.read(MIDIReader.nightURL)
+            let score=try MIDIReader.read(PracticeFiles.midi)
             let notes=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
             let motion=Motion(notes,simplify:true)
             print("Allocation",notes.count,"omitted",motion.omitted.count,"unreachable",motion.limitedNotes.count,"shared",motion.reassigned.count)

@@ -831,9 +831,9 @@ import Metal
               lesson.rate==0.85 && lesson.mode == .show,"restore previous activity on exit")
         print("PASS direct phrase, navigation, range limits and exit")
         print("Printed melody, pedal, solo, restore, hands and phrase practice passed")
-        if FileManager.default.fileExists(atPath:MIDIReader.nightURL.path) {
+        if FileManager.default.fileExists(atPath:PracticeFiles.midi.path) {
             let p=Lesson(store:nil)
-            p.load(try MIDIReader.nightPiano(MIDIReader.nightURL))
+            p.load(try MIDIReader.pianoExcerpt(PracticeFiles.midi))
             p.ready=true
             p.firstPhrase()
             let phrase=p.cues[p.segment?.span ?? 0..<0].flatMap(\.notes)
@@ -945,7 +945,7 @@ import Metal
         precondition(recorded.events.map(\.value)==[64,0,127,0])
         print("Early hand lift caught, pedal capture and pause cleanup passed")
         let reference=root.appendingPathComponent("comparison.mid")
-        let midiSong=try MIDIReader.read(FileManager.default.fileExists(atPath:reference.path) ? reference:MIDIReader.nightURL)
+        let midiSong=try MIDIReader.read(FileManager.default.fileExists(atPath:reference.path) ? reference:PracticeFiles.midi)
         let chords=Fingering.arrange(midiSong,tracks:midiSong.initialTracks,version:.playable)
         let motion=Motion(chords,simplify:true)
         print("Reassigned",motion.reassigned.count,"dropped",motion.omitted.count)
@@ -960,21 +960,21 @@ import Metal
         print("Shared chord and fixed-finger protection passed")
         let covers=HostedScore.nearby(nil,recent:[],lessons:URL(fileURLWithPath:"Lessons"))
             .filter{$0.lastPathComponent.hasSuffix("-钢琴改编.mid") || $0.lastPathComponent.hasSuffix("-旋律版.mid") || $0.lastPathComponent.hasSuffix("-曲谱版.mid") || $0.lastPathComponent.hasSuffix("-演奏版.mid") || $0.lastPathComponent.hasSuffix("-和声版.mid") || $0.lastPathComponent.hasSuffix("-校订版.mid")}
-        let chosen=Set(Lesson.preferredCovers(covers))
+        let history=Lesson(store:nil)
+        history.recent=["/A/小曲-校订版.mid","/A/小曲-和声版.mid","/A/练习.musicxml","/B/小曲-和声版.mid"]
+        precondition(history.recentSongs.map(\.path)==[history.recent[0],history.recent[2],history.recent[3]])
+        history.song.url=URL(fileURLWithPath:history.recent[1])
+        precondition(history.recentSongs.map(\.path)==[history.recent[2],history.recent[3]] && history.recent.count==4)
+        print("PASS recent arrangements grouped by folder, current song excluded, history retained")
         precondition(HarmonyGuide.symbol([52,55,60])=="C/E")
         precondition(HarmonyGuide.symbol([48,55,60])==nil)
         precondition(HarmonyGuide.symbol([48,52,55,59])=="Cmaj7")
         for file in covers {
-            if let separator=file.lastPathComponent.lastIndex(of:"-") {
-                let stem=String(file.lastPathComponent[..<separator])
-                let best=["校订版","和声版","演奏版","曲谱版","旋律版","钢琴改编"].map{stem+"-"+$0+".mid"}.first{n in covers.contains{$0.lastPathComponent==n}}
-                precondition(chosen.contains(file) == (best==file.lastPathComponent))
-            }
             let lesson=Lesson(store:nil)
             let score=try MIDIReader.read(file)
             lesson.load(score)
             let all=lesson.notes.map(\.id)
-            guard lesson.songMode == .cover,lesson.version == .playable,score.isCover,
+            guard lesson.version == .playable,score.isCover,
                   !lesson.pedalPlan.events.isEmpty,!lesson.phrases.isEmpty else {print("Missing lesson controls");exit(1)}
             if score.hasHarmony {
                 let marks=lesson.harmony.marks

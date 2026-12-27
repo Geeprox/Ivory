@@ -30,23 +30,7 @@ final class Delegate:NSObject,NSApplicationDelegate {
                 Button("找歌曲与乐谱…"){lesson.findScore()}.keyboardShortcut("f").disabled(lesson.loading)
                 Button("搜索 POP909…"){lesson.findScore(in:.pop)}
                     .keyboardShortcut("f",modifiers:[.command,.shift]).disabled(lesson.loading)
-                if !Lesson.covers.isEmpty {
-                    Menu("钢琴改编曲库") {
-                        ForEach(Lesson.covers,id:\.self) {file in
-                            Button(file.deletingPathExtension().lastPathComponent.replacingOccurrences(of:"-钢琴改编",with:"")){lesson.open(file)}
-                        }
-                    }
-                }
                 Button("钢琴课程"){lesson.pause();lesson.curriculum=true}
-                if FileManager.default.isReadableFile(atPath:PianoStems.vocalSong.path) {
-                    Button("夜的第七章 · 从有人声原曲提取"){lesson.open(PianoStems.vocalSong,separate:true)}
-                }
-                if FileManager.default.isReadableFile(atPath:MIDIReader.nightURL.path) {
-                    Button("夜的第七章 · GarageBand 分轨"){lesson.open(MIDIReader.nightURL)}
-                }
-                if FileManager.default.fileExists(atPath:SongReader.nightURL.path) {
-                    Button("夜的第七章 · 从伴奏生成钢琴版"){lesson.open(SongReader.nightURL,separate:false)}
-                }
                 Button("C 大调音阶"){lesson.load(.demo)}
             }
             CommandMenu("练习") {

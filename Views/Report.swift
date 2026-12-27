@@ -52,7 +52,7 @@ struct Report:View {
         let target=review.points.first{$0.id==plan?.target} ?? review.focus
         return VStack(alignment:.leading,spacing:17) {
             HStack(spacing:9) {
-                Text(lesson.song.title).truncationMode(.middle).lineLimit(1)
+                Text(lesson.song.displayTitle).truncationMode(.middle).lineLimit(1)
                 if let target,plan != nil {
                     Text("·   第 \(target.number) 组").fixedSize()
                 }
@@ -116,7 +116,7 @@ struct Report:View {
                 VStack(alignment:.leading,spacing:5) {
                     Text(history ? "练习记录":review.points.isEmpty ? "练习回顾":heading).font(.title2.weight(.medium))
                     HStack(spacing:10) {
-                        Text(lesson.song.title).lineLimit(1).truncationMode(.middle)
+                        Text(lesson.song.displayTitle).lineLimit(1).truncationMode(.middle)
                         if let name=lesson.segmentName {Text(name)}
                         if !review.points.isEmpty {Text(lesson.mode.rawValue+String(format:"  %g×",lesson.rate))}
                     }.foregroundStyle(Color.champagne).font(.callout)

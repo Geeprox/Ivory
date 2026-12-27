@@ -6,7 +6,7 @@ extension Color {
     static let milk=Color(red:1,green:0.956,blue:0.893)
 }
 enum Panel: String,Identifiable {
-    case library,tracks,scene,keyboard,speed,loop,sound,hands,pedal,compare
+    case piece,tracks,scene,keyboard,speed,loop,sound,hands,pedal,compare
     var id:String{rawValue}
 }
 struct Tool:View {
@@ -78,7 +78,7 @@ struct ContentView:View {
                 Color.black.opacity(0.3)
                 VStack(spacing:14) {
                     HStack {
-                        Text(lesson.separating ? "正在提取钢琴伴奏":"正在为歌曲编配钢琴").font(.headline)
+                        Text("正在准备钢琴谱").font(.headline)
                         Spacer()
                         Text("\(Int(progress*100))%").monospacedDigit().foregroundStyle(Color.champagne)
                     }
@@ -122,27 +122,27 @@ struct ContentView:View {
     }
     private var header:some View {
         HStack(alignment:.center,spacing:12) {
-            Button{panel = .library}label:{
+            Button{panel = .piece}label:{
                 HStack(spacing:19) {
                     Text("IVORY").font(.custom("Baskerville",size:26)).tracking(4.5).foregroundStyle(Color.champagne)
                     Rectangle().fill(.white.opacity(0.26)).frame(width:1,height:31)
                     VStack(alignment:.leading,spacing:5) {
                         HStack(spacing:8) {
-                            Text(lesson.song.title).lineLimit(1).truncationMode(.middle).font(.system(size:19,weight:.semibold,design:.serif))
+                            Text(lesson.song.displayTitle).lineLimit(1).truncationMode(.middle).font(.system(size:19,weight:.semibold,design:.serif))
                             Image(systemName:"chevron.down").font(.system(size:10,weight:.bold))
                         }
                         HStack(spacing:8){
-                            Text(lesson.song.isCover ? lesson.song.arrangementSource:lesson.song.printed != nil ? "MusicXML · "+lesson.song.meter:lesson.song.isPianoLine ? "伴奏提取":lesson.song.isAudio ? "混音转音符 · 估速":lesson.song.meter)
+                            Text(lesson.song.isCover ? lesson.song.practiceDetail:lesson.song.printed != nil ? "MusicXML · "+lesson.song.meter:lesson.song.isPianoLine ? "伴奏提取":lesson.song.isAudio ? "混音转音符 · 估速":lesson.song.meter)
                             Text("·")
                             Text("♩ \(lesson.song.tempo(at:lesson.time).bpm, specifier:"%.1f")")
                             Text("·")
-                            Text(lesson.song.study != nil ? "固定指法":lesson.version.rawValue+((lesson.song.printed?.fingers.isEmpty==false && lesson.version != .line) ? " · 谱面与建议指法":" · 建议指法"))
+                            Text(fingeringLabel)
                         }.font(.system(size:11,weight:.medium)).lineLimit(1).monospacedDigit().foregroundStyle(.white.opacity(0.72))
                     }
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).help("曲库与最近打开的歌曲")
-                .popover(isPresented:Binding(get:{panel == .library},set:{if !$0 {panel=nil}})){
-                    PanelView(lesson:lesson,panel:.library,close:{panel=nil}).preferredColorScheme(.dark)
+            }.buttonStyle(.plain).help("当前乐曲与最近打开")
+                .popover(isPresented:Binding(get:{panel == .piece},set:{if !$0 {panel=nil}})){
+                    PanelView(lesson:lesson,panel:.piece,close:{panel=nil}).preferredColorScheme(.dark)
                 }
             Spacer(minLength:4)
             HStack(spacing:3) {
@@ -165,22 +165,20 @@ struct ContentView:View {
             }.fixedSize()
         }.padding(.horizontal,32).padding(.top,35)
     }
+    private var fingeringLabel:String {
+        if lesson.song.study != nil {return "固定指法"}
+        if lesson.song.isCover && lesson.version == .playable {return "建议指法"}
+        let printed=lesson.song.printed?.fingers.isEmpty==false && lesson.version != .line
+        return lesson.version.label+(printed ? " · 谱面与建议指法":" · 建议指法")
+    }
     private func analysisStage(_ fraction:Double)->String {
-        if lesson.processing == .cover {
-            if fraction<0.04 {return "读取本地歌曲"}
-            if fraction<0.08 {return "核对本机曲谱与录音节拍"}
-            if fraction<0.25 {return "分离人声、低音与乐器"}
-            if fraction<0.70 {return "跟随原唱的音高与节奏"}
-            if fraction<0.78 {return "辨认前奏与间奏"}
-            if fraction<0.84 {return "分析节拍和速度变化"}
-            if fraction<0.95 {return "编配低音与和声"}
-            return "安排双手与踏板"
-        }
-        if !lesson.separating {return "本机分析音高和节奏"}
-        if fraction<0.14 {return "分离人声、钢琴与其他乐器"}
-        if fraction<0.66 {return "从原曲独立提取第二份钢琴声部"}
-        if fraction<0.844 {return "比对人声与钢琴起音"}
-        return "核对触键、余音和重复乐句"
+        if fraction<0.04 {return "读取本地歌曲"}
+        if fraction<0.08 {return "核对曲谱与录音"}
+        if fraction<0.25 {return "分离人声与乐器"}
+        if fraction<0.70 {return "识别旋律与节奏"}
+        if fraction<0.84 {return "辨认前奏与间奏"}
+        if fraction<0.95 {return "编配低音与和弦"}
+        return "安排左右手与踏板"
     }
     private var transport:some View {
         VStack(spacing:9) {

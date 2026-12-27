@@ -10,12 +10,12 @@ import Foundation
                 return true
             }
             if CommandLine.arguments.last=="--second" {
-                let data=try PianoStems.secondPiano(PianoStems.vocalSong,worker:URL(fileURLWithPath:"Resources/VerifyPiano.py"),progress:progress)
+                let data=try PianoStems.secondPiano(PracticeFiles.recording,worker:URL(fileURLWithPath:"Resources/VerifyPiano.py"),progress:progress)
                 try data.withUnsafeBytes{try Data($0).write(to:dir.appendingPathComponent("stem4.f32"))}
                 print("Second piano",data.count,"peak",data.map{abs($0)}.max() ?? 0)
                 return
             }
-            let stem=try PianoStems.read(PianoStems.vocalSong,worker:URL(fileURLWithPath:"Resources/Separate.py"),progress:progress)
+            let stem=try PianoStems.read(PracticeFiles.recording,worker:URL(fileURLWithPath:"Resources/Separate.py"),progress:progress)
             for (i,line) in [stem.piano,stem.voice,stem.other,stem.bass].enumerated() {
                 try line.withUnsafeBytes{try Data($0).write(to:dir.appendingPathComponent("stem\(i).f32"))}
                 print(i,line.count,"peak",line.map{abs($0)}.max() ?? 0)

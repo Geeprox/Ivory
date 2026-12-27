@@ -216,7 +216,7 @@ if __name__=="__main__":
     progress(4)
     sys.path.insert(0,str(Path(__file__).resolve().parent))
     import ScoreMatch
-    found=ScoreMatch.match(pcm)
+    found=ScoreMatch.match(pcm,ScoreMatch.default_paths(os.environ.pop("IVORY_TITLE_HINT","")))
     if found:
         ref,fit=found
         progress(96)

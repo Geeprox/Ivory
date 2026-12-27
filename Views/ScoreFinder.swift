@@ -84,12 +84,14 @@ struct ScoreFinder:View {
     private func scan()async {
         let revision=refresh
         if library==nil {
-            let cached=await PerformanceLibrary.onlineIndex()
+            let cached=await PerformanceLibrary.initialIndex()
             guard !Task.isCancelled,refresh==revision else {return}
             library=cached
         }
         if scoresReady != revision {
-            let scores=await PerformanceLibrary.current(source:lesson.scoreSource,recent:lesson.recent,linked:lesson.scoreLinks)
+            let complete=library?.embeddedCount==PopScore.all.count && !PopScore.all.isEmpty
+            let scores=await PerformanceLibrary.current(source:lesson.scoreSource,recent:lesson.recent,
+                                                        linked:lesson.scoreLinks,fullBank:complete)
             guard !Task.isCancelled,refresh==revision else {return}
             library=scores
             scoresReady=revision
@@ -138,9 +140,10 @@ struct ScoreFinder:View {
             if let library {
                 Group {
                     switch scope {
-                    case .pop:
+                    case .pop where library.embeddedCount==PopScore.all.count && library.embeddedCount>0:
+                        Text("内置 \(library.embeddedCount) 首")
+                    case .pop where scoresReady==refresh:
                         Text("\(library.pop.count) / \(PopScore.all.count) 首可练")
-                        if library.embeddedCount>0 {Text("内置 \(library.embeddedCount)")}
                     case .songs where !scanningSongs:Text("本机 \(library.songCount) 首歌曲")
                     case .all where scanningSongs:ProgressView().controlSize(.small).help("正在整理本机歌曲")
                     case .classic:Text("\(library.onlineCount) 份已索引")
@@ -184,9 +187,9 @@ struct ScoreFinder:View {
             TextField(scope == .pop ? "歌名、歌手、拼音或编号":"曲名、作者、拼音或作品号",text:$lesson.scoreQuery)
                 .textFieldStyle(.plain).font(.system(size:15)).focused($typing)
                 .onSubmit {
-                    guard pending==nil,!searching,scoresReady==refresh else {return}
+                    guard pending==nil,!searching,library != nil else {return}
                     if let item=results.returnItem {open(item)}
-                    else if let missing=results.missing,results.otherScore==nil {sync(missing)}
+                    else if scoresReady==refresh,let missing=results.missing,results.otherScore==nil {sync(missing)}
                 }
             if !lesson.scoreQuery.isEmpty {
                 Button{lesson.scoreQuery="";typing=true}label:{
@@ -214,8 +217,9 @@ struct ScoreFinder:View {
         .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(Color.champagne.opacity(typing ? 0.42:0.08)))
     }
 
-    private func row(_ item:PerformanceItem,alternate:Bool=false)->some View {
+    private func row(_ item:PerformanceItem,alternate:Bool=false,comparing:Bool=false)->some View {
         let practice=item.practiceEntry || scope == .pop
+        let detail=item.subtitle(comparing:comparing || alternate)
         return HStack(spacing:9) {
             Button {open(item)} label:{
                 HStack(spacing:13) {
@@ -227,7 +231,7 @@ struct ScoreFinder:View {
                     }.frame(width:36,height:36)
                     VStack(alignment:.leading,spacing:4) {
                         Text(item.title).font(.system(size:15,weight:.medium)).lineLimit(1)
-                        Text(item.subtitle).font(.system(size:12)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(detail).font(.system(size:12)).foregroundStyle(.secondary).lineLimit(1)
                     }.help(item.title+" · "+item.subtitle)
                     Spacer(minLength:8)
                     if pending?.id==item.id {
@@ -249,7 +253,7 @@ struct ScoreFinder:View {
                 .padding(.vertical,9).padding(.leading,alternate ? 28:0).padding(.trailing,5)
                 .contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .accessibilityLabel((practice ? "练习":item.needsDownload ? "下载并演奏":item.downloaded != nil ? "离线演奏":item.needsAnalysis ? "本机转谱并演奏":"演奏")+item.title+"，"+item.subtitle)
+                .accessibilityLabel((practice ? "练习":item.needsDownload ? "下载并演奏":item.downloaded != nil ? "离线演奏":item.needsAnalysis ? "本机转谱并演奏":"演奏")+item.title+"，"+detail)
                 .help(practice ? "进入逐句练习，等你弹对再继续":item.needsDownload ? "下载并演奏，保存到本机":item.downloaded != nil ? "已下载，可离线演奏":
                     item.needsAnalysis ? "在本机估算双手钢琴谱，完成后自动演奏。下次可直接播放。":"在琴台演奏《"+item.title+"》")
                 .disabled(pending?.id==item.id)
@@ -263,7 +267,7 @@ struct ScoreFinder:View {
                     Image(systemName:"play.fill").font(.system(size:11,weight:.semibold))
                         .foregroundStyle(Color.champagne).frame(width:29,height:29)
                         .background(Color.champagne.opacity(0.1),in:Circle())
-                }.buttonStyle(.plain).help("听整曲示范").accessibilityLabel("听示范，"+item.title+"，"+item.subtitle)
+                }.buttonStyle(.plain).help("听整曲示范").accessibilityLabel("听示范，"+item.title+"，"+detail)
                     .disabled(pending?.id==item.id).padding(.trailing,5)
             }
         }
@@ -273,7 +277,7 @@ struct ScoreFinder:View {
         let open=expanded.contains(group.id)
         return VStack(alignment:.leading,spacing:0) {
             HStack(spacing:9) {
-                row(group.first)
+                row(group.first,comparing:open)
                 if !group.others.isEmpty {
                     Button {
                         if open {expanded.remove(group.id)} else {expanded.insert(group.id)}
@@ -390,7 +394,7 @@ struct ScoreFinder:View {
             }
             if scope == .songs && scanningSongs {
                 ProgressView("正在整理歌曲…").controlSize(.small).frame(maxWidth:.infinity,maxHeight:.infinity)
-            } else if library==nil || (scoresReady != refresh && (scope == .pop || (scope != .classic && matches.groups.isEmpty))) {
+            } else if library==nil || (scoresReady != refresh && scope != .classic && matches.groups.isEmpty) {
                 ProgressView("正在整理乐谱…").controlSize(.small).frame(maxWidth:.infinity,maxHeight:.infinity)
             } else if matches.groups.isEmpty && matches.catalogOnly.count<=1 {
                 empty(matches)
@@ -407,7 +411,7 @@ struct ScoreFinder:View {
                                 .font(.callout).foregroundStyle(.secondary).padding(.bottom,6)
                         }
                         ForEach(matches.groups){group($0)}
-                        if !matches.catalogOnly.isEmpty {
+                        if scoresReady==refresh && !matches.catalogOnly.isEmpty {
                             catalog(matches.catalogOnly,canCollapse:!matches.groups.isEmpty)
                         }
                     }.padding(.trailing,9)
@@ -415,9 +419,9 @@ struct ScoreFinder:View {
             }
             Divider()
             HStack {
-                if !matches.groups.isEmpty || scope == .pop {
+                if !matches.groups.isEmpty || (scope == .pop && scoresReady==refresh) {
                     Text(scope == .pop ? "\(matches.groups.count) 首有谱":"\(matches.groups.count) 首").monospacedDigit()
-                    if scope == .pop && !matches.catalogOnly.isEmpty {
+                    if scope == .pop && scoresReady==refresh && !matches.catalogOnly.isEmpty {
                         Text("·  \(matches.catalogOnly.count) 首仅有目录").monospacedDigit()
                     }
                     if !searching,let item=matches.returnItem {Text(item.practiceEntry ? "·  回车练习":item.needsDownload ? "·  回车下载并演奏":"·  回车演奏第一首")}
@@ -428,7 +432,10 @@ struct ScoreFinder:View {
                     if matches.returnItem?.needsDownload != true && matches.groups.contains(where:{$0.first.needsDownload}) {
                         Label("下载并演奏",systemImage:"arrow.down.to.line")
                     }
-                case .pop:Label("拖入谱库或 ZIP",systemImage:"tray.and.arrow.down")
+                case .pop:
+                    if scoresReady==refresh && library?.pop.count != PopScore.all.count {
+                        Label("拖入谱库或 ZIP",systemImage:"tray.and.arrow.down")
+                    }
                 default:Label("可拖入乐谱文件夹或 ZIP",systemImage:"tray.and.arrow.down")
                 }
             }.font(.system(size:12)).foregroundStyle(.secondary)

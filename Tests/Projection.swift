@@ -98,6 +98,28 @@ import MetalKit
             cmd.commit();cmd.waitUntilCompleted()
             if let error=cmd.error {throw error}
             tex.getBytes(ctx.data!,bytesPerRow:w*4,from:MTLRegionMake2D(0,0,w,h),mipmapLevel:0)
+            if input.overview {
+                func brightness(_ x:Float,_ z:Float)->Int {
+                    let xy=f.lens.project(V3(x,0,z))
+                    let pixel=ctx.data!.assumingMemoryBound(to:UInt8.self).advanced(by:(Int(xy.y)*w+Int(xy.x))*4)
+                    return Int(pixel[0])+Int(pixel[1])+Int(pixel[2])
+                }
+                for key in 21...108 {
+                    let black=Keys.black(key)
+                    let point=V3(Keys.x(key),black ? 0.54:0,black ? 2:5)
+                    guard f.lens.pick(f.lens.project(point))==key else {throw ImportError.bad("Key hit test \(key)")}
+                }
+                for pitch in [21,108] {
+                    let x=Keys.x(pitch),side:Float=pitch==21 ? -1:1
+                    let outer=brightness(x+side*0.32,2),middle=brightness(x,2)
+                    let block=brightness(x+side*1.24,2)
+                    print("Endpoint",Keys.name(pitch),outer,middle,"side block",block)
+                    guard outer*10>middle*8,block>32,block*2<outer,
+                          f.lens.pick(f.lens.project(V3(x+side*1.24,0.45,2)))==nil else {
+                        throw ImportError.bad("Shadow, missing block or extra key at \(pitch)")
+                    }
+                }
+            }
             guard let image=ctx.makeImage(),let png=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]) else {throw ImportError.bad("PNG")}
             try png.write(to:out.appendingPathComponent(label+suffix+".png"))
         }
@@ -105,6 +127,17 @@ import MetalKit
         if label=="before" {try still(3,"-reference")}
         input.names=true;input.rolls=true;input.notes=notes;input.motion=motion;input.time=6.17
         try still(1,"-labels")
+        input.notes=[];input.motion=Motion([]);input.names=false;input.rolls=false
+        input.overview=true
+        try still(1,"-overview")
+        input.overview=false
+        for mode in [CameraMode.player,.film] {
+            input.camera=mode
+            for pitch in [21,108] {
+                input.pan=Keys.x(pitch)+(pitch==21 ? 3:-3)
+                try still(1,"-\(mode.rawValue)-\(pitch)")
+            }
+        }
         print("device",device.name,"frames ready")
     }
 }

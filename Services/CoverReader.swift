@@ -2,21 +2,10 @@ import AVFoundation
 import Foundation
 import Darwin
 
-enum SongMode:String,CaseIterable {
-    case cover="钢琴改编", piano="原钢琴伴奏", notes="混音转音符"
-    var detail:String {
-        switch self {
-        case .cover:return "优先匹配本机分轨谱。没有匹配时，从歌声和乐器估算旋律与节拍。"
-        case .piano:return "分离人声，尝试提取原曲里的钢琴伴奏。"
-        case .notes:return "直接识别混音中的音高，可能包含其他乐器。"
-        }
-    }
-}
-
 enum CoverReader {
     static let home=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Ivory/Pop2Piano-v1")
     static func read(_ url:URL,worker:URL?=Bundle.main.url(forResource:"Cover",withExtension:"py"),
-                     job:Progress,progress:(Double)->Bool) throws ->Score {
+                 titleHint:String?=nil,job:Progress,progress:(Double)->Bool) throws ->Score {
         let exe=home.appendingPathComponent("python/bin/python")
         struct Receipt:Decodable {var status:String}
         guard let worker,FileManager.default.isExecutableFile(atPath:exe.path),
@@ -37,6 +26,11 @@ enum CoverReader {
         let proc=Process(),send=Pipe(),receive=Pipe()
         proc.executableURL=exe
         proc.arguments=["-I","-u","-B",worker.path]
+        // A title only narrows the candidate set. The local worker still
+        // verifies pitch and timing against the PCM before using a score.
+        var environment=ProcessInfo.processInfo.environment
+        environment["IVORY_TITLE_HINT"]=String((titleHint ?? url.deletingPathExtension().lastPathComponent).prefix(240))
+        proc.environment=environment
         proc.standardInput=send;proc.standardOutput=receive
         proc.currentDirectoryURL=home
         guard progress(0.01) else {throw CancellationError()}

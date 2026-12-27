@@ -90,7 +90,7 @@ struct SongRecording:Sendable {
         if let saved {
             score=saved
         } else {
-            score=try CoverReader.read(url,worker:worker,job:job,progress:progress)
+            score=try CoverReader.read(url,worker:worker,titleHint:title,job:job,progress:progress)
             guard !job.isCancelled,progress(0.99) else {throw CancellationError()}
             guard Self.fingerprint(url)==stamp else {throw changed}
             if let midi=score.coverMIDI {

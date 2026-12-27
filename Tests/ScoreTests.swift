@@ -265,7 +265,7 @@ private actor EditionAudio {
         try check(streamNotes?.notes.count==12 && pathNotes?.notes.count==1,"read MIDI/XML directly inside archive")
         let testShelf=ScoreShelf(directory:root.appendingPathComponent("edition-review"))
         try check(PerformanceLibrary.Scope.allCases.filter(\.needsRecordings)==[.all,.songs],"audio scan scope")
-        let index=await PerformanceLibrary.onlineIndex()
+        let index=await PerformanceLibrary.initialIndex(pack:nil,lessons:root.appendingPathComponent("empty"))
         try check(index.search("坦诉",in:.personal).returnItem?.id=="hosted/mutopia/202" &&
                   index.recordings.isEmpty,"downloadable catalog available before the audio scan")
         for ext in ["musicxml","mxl"] {
@@ -313,6 +313,18 @@ private actor EditionAudio {
         }
         try check(PopScore.find("City of Stars").items.isEmpty && PopScore.find("可惜没如果").items.isEmpty,"unsupported matches")
         try check(HostedScore.query("蒲公英的约定-校订版")=="蒲公英的约定","edition")
+        try check(PianoEdition.split("小曲-和声版").title=="小曲" && PianoEdition.split("小曲-和声版-前奏").edition==nil,"strip only known final suffixes")
+        var sample=Score.demo
+        sample.title="练习 · POP909 123 · 双手版"
+        try check(sample.displayTitle=="练习" && sample.practiceDetail.contains("左右手"),"plain title, musical cue")
+        sample.title="练习-校订版"
+        sample.coverMIDI=Data()
+        try check(sample.displayTitle=="练习" && sample.practiceDetail.contains("修订") && sample.title=="练习-校订版","keep saved edition identity")
+        let line=sample.notes
+        try check(EditionQuality.extraAttack(line,over:Array(line.dropFirst()))==line.first?.start,"identify one extra attack")
+        var different=Array(line.dropFirst())
+        different[0].start+=0.2
+        try check(EditionQuality.extraAttack(line,over:different)==nil,"do not label a different rhythm as one added note")
         let collection=root.appendingPathComponent("catalog-\(UUID().uuidString)")
         let folder=collection.appendingPathComponent("POP909/063")
         let fm=FileManager.default
@@ -431,6 +443,10 @@ private actor EditionAudio {
         // user-linked libraries should be able to mask a missing or unreadable MIDI.
         let personal=URL(fileURLWithPath:"Ivory.app/Contents/Resources/Ivory-Personal-POP909.zip")
         if fm.fileExists(atPath:personal.path) {
+            let fast=await PerformanceLibrary.initialIndex(pack:personal,lessons:URL(fileURLWithPath:"Lessons"))
+            try check(fast.embeddedCount>0 && fast.search("#"+String(fast.pop[0].id.suffix(3)),in:.pop).returnItem?.practiceEntry==true,
+                      "first results usable before external scan")
+            print("PASS first results before library scan",fast.embeddedCount,fast.local.count)
             let detached=PerformanceLibrary(personalPack:personal,supportsReduction:false)
             try check(detached.embeddedCount>0 && detached.pop.count==detached.embeddedCount &&
                       detached.local.isEmpty,"private bank without linked libraries")
@@ -603,7 +619,8 @@ private actor EditionAudio {
                 let decoded=try await result.read()
                 try check(!decoded.isAudio && !decoded.notes.isEmpty,"selected score opened without audio estimation")
             }
-            print("PICK",item.title,result.subtitle)
+            try check(!["校订版","和声版","双手编配"].contains(where:{result.displaySubtitle.contains($0)}),"plain result for "+item.title)
+            print("PICK",item.title,result.displaySubtitle,"expanded",result.subtitle(comparing:true))
         }
         for url in lessons where MusicXML.formats.contains(url.pathExtension.lowercased()) {
             let example=try MusicXML.read(url)
@@ -611,10 +628,10 @@ private actor EditionAudio {
             print("Local exercise",example.title,keys.map{($0.label,$0.finger)})
             try check(!keys.isEmpty && keys.count==example.notes.count && keys.allSatisfy{(1...5).contains($0.finger)},"local lesson")
         }
-        if FileManager.default.fileExists(atPath:MIDIReader.nightURL.path) {
-            let song=try MIDIReader.read(MIDIReader.nightURL)
+        if FileManager.default.fileExists(atPath:PracticeFiles.midi.path) {
+            let song=try MIDIReader.read(PracticeFiles.midi)
             print("GarageBand",song.isNight,song.tracks.count)
-            let piano=try MIDIReader.nightPiano(MIDIReader.nightURL)
+            let piano=try MIDIReader.pianoExcerpt(PracticeFiles.midi)
             let line=Fingering.arrange(piano,tracks:piano.initialTracks,version:.line)
             print("MIDI piano",line.count,line.prefix(12).map{($0.label,$0.start,$0.finger)})
             let opening=line.filter{(43.3...44.1).contains($0.start)}

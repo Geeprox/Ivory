@@ -17,7 +17,6 @@ import UniformTypeIdentifiers
     private(set) var scoreLinks=[URL]()
     var pendingAudio:URL?
     var failedAudio:URL?
-    private var preservePiano=false
     func findScore(for source:URL?=nil,in scope:PerformanceLibrary.Scope = .personal) {
         guard !loading else {return}
         pause();releaseComputer()
@@ -182,25 +181,19 @@ import UniformTypeIdentifiers
     var loading=false
     var analysis:Double?
     var waitingFile:URL?
-    var songMode=SongMode.cover
-    static let covers:[URL] = {
-        let lessons=Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Lessons")
-        let items=(try? FileManager.default.contentsOfDirectory(at:lessons,includingPropertiesForKeys:nil,options:.skipsHiddenFiles)) ?? []
-        return preferredCovers(items)
-    }()
-    static func preferredCovers(_ items:[URL])->[URL] {
-        var selected=[String:URL]()
-        for suffix in ["-钢琴改编.mid","-旋律版.mid","-曲谱版.mid","-演奏版.mid","-和声版.mid","-校订版.mid"] {
-            for file in items where file.lastPathComponent.hasSuffix(suffix) {
-                selected[String(file.lastPathComponent.dropLast(suffix.count))]=file
-            }
+    // Show the last file actually opened per arrangement, without
+    // rewriting history or losing alternate files from the finder.
+    var recentSongs:[URL] {
+        var seen=Set<String>()
+        if let current=song.url {seen.insert(PianoEdition.recentKey(current))}
+        return recent.compactMap{path in
+            let url=URL(fileURLWithPath:path)
+            guard seen.insert(PianoEdition.recentKey(url)).inserted else {return nil}
+            return url
         }
-        return selected.values.sorted{$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending}
     }
     var recordedRegister=false
     var compactCount:Int {song.notes.lazy.filter{$0.reading?.source == .compact}.count}
-    var processing=SongMode.cover
-    var separating:Bool {processing == .piano}
     var original=false
     var listeningStem=false
     var curriculum=false
@@ -377,7 +370,6 @@ import UniformTypeIdentifiers
         DispatchQueue.main.asyncAfter(deadline:.now()+3.6){[weak self] in if self?.nonce==n {self?.notice=nil}}
     }
     func browse(suggested:URL?=nil) {
-        let pianoRequest=suggested != nil && preservePiano
         if loading {cancelImport()}
         waitingFile=nil
         let panel=NSOpenPanel()
@@ -387,19 +379,9 @@ import UniformTypeIdentifiers
         panel.allowedContentTypes=allowed
         panel.canChooseDirectories=false;panel.treatsFilePackagesAsDirectories=false
         panel.directoryURL=suggested?.deletingLastPathComponent()
-        let method=NSPopUpButton(frame:.zero,pullsDown:false)
-        method.addItems(withTitles:SongMode.allCases.map(\.rawValue))
-        let selected=suggested.map{SongReader.audio($0) ? processing:songMode} ?? songMode
-        method.selectItem(withTitle:selected.rawValue)
-        let stack=NSStackView(views:[NSTextField(labelWithString:"导入歌曲时"),method])
-        stack.orientation = .horizontal
-        stack.setFrameSize(stack.fittingSize)
-        panel.accessoryView=stack
-        panel.isAccessoryViewDisclosed=true
         if let suggested {panel.message="请选择「\(suggested.lastPathComponent)」或其他可读取的乐曲。"}
         if panel.runModal() == .OK,let url=panel.url {
-            if SongReader.audio(url) {songMode=SongMode.allCases[method.indexOfSelectedItem]}
-            open(url,nightPiano:pianoRequest && suggested?.standardizedFileURL.path==url.standardizedFileURL.path)
+            open(url)
         }
     }
     func exportCover() {
@@ -416,20 +398,18 @@ import UniformTypeIdentifiers
         } catch {message=error.localizedDescription}
     }
     func cancelImport() {
-        pendingAudio=nil;preservePiano=false
+        pendingAudio=nil
         job?.cancel();job=nil;revision+=1;analysis=nil;loading=false;waitingFile=nil
         if notes.isEmpty {load(.demo)}
     }
-    func open(_ url:URL,automatic:Bool=false,separate:Bool?=nil,nightPiano:Bool=false) {
+    func open(_ url:URL,automatic:Bool=false) {
         guard url.isFileURL else {message="请先下载乐谱，再把本地文件拖进 Ivory。";return}
         findingScore=false
         pause();job?.cancel();waitingFile=nil
         let analysisJob=Progress(totalUnitCount:100)
         job=analysisJob
         let audioFile=SongReader.audio(url)
-        pendingAudio=audioFile ? url:nil;failedAudio=nil;preservePiano=nightPiano
-        let method=separate.map{$0 ? SongMode.piano:.notes} ?? songMode
-        processing=method
+        pendingAudio=audioFile ? url:nil;failedAudio=nil
         analysis=audioFile ? 0:nil
         loading=true;revision+=1
         let current=revision
@@ -453,7 +433,7 @@ import UniformTypeIdentifiers
                     throw ImportError.bad("请从制谱软件导出 MusicXML、MXL 或 MIDI。图片和 PDF 无法直接生成教学音符。")
                 }
                 if !audioFile {
-                    return nightPiano ? try MIDIReader.nightPiano(url):try MIDIReader.read(url)
+                    return try MIDIReader.read(url)
                 }
                 let progress:(Double)->Bool = { [weak self] portion in
                     if analysisJob.isCancelled {return false}
@@ -464,16 +444,12 @@ import UniformTypeIdentifiers
                     }
                     return true
                 }
-                switch method {
-                case .cover:return try CoverReader.read(url,job:analysisJob,progress:progress)
-                case .piano:return try PianoLine.read(url,progress:progress)
-                case .notes:return try SongReader.read(url,progress:progress)
-                }
+                return try CoverReader.read(url,job:analysisJob,progress:progress)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self,self.revision==current else {return}
                 self.loading=false;self.analysis=nil;self.job=nil;self.waitingFile=nil
-                self.pendingAudio=nil;self.preservePiano=false
+                self.pendingAudio=nil
                 switch res {
                 case .success(let score):self.load(score)
                 case .failure(let err):
@@ -486,7 +462,7 @@ import UniformTypeIdentifiers
     }
     enum Opening {case paused,demonstration,practice}
     func load(_ score:Score,start:Opening = .paused) {
-        pendingAudio=nil;failedAudio=nil;preservePiano=false
+        pendingAudio=nil;failedAudio=nil
         stopExample();desk=false;route=nil;findingScore=false
         pause();save()
         revision+=1

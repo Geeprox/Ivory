@@ -2,6 +2,7 @@
 from pathlib import Path
 from bisect import bisect_right, bisect_left
 import struct
+import zipfile
 import numpy as np
 import mido
 
@@ -159,27 +160,65 @@ def align(feature,reference):
     if reference.duration+shift>len(feature[0])/FPS+.25:return None
     return shift, float(np.median(chroma[:,coarse])),int(consistent.sum()),len(rows)
 
-def default_paths():
+def personal_candidates(folder,title):
+    """The recording's title is never a path or sufficient evidence of a match."""
+    def key(s):
+        return "".join(c for c in s.casefold() if c.isalnum())
+    hint=key(title.split(" - ")[-1])
+    archive=folder/"Ivory-Personal-POP909.zip"
+    if not hint or not archive.is_file() or archive.is_symlink():return
+    try:
+        if archive.stat().st_size>256*1024**2:return
+        with zipfile.ZipFile(archive) as library:
+            if library.comment!=b"Ivory private POP909 v1":return
+            for row in (folder/"POP909.tsv").read_text(encoding="utf-8").splitlines():
+                code,name,artist=row.split("\t")
+                if len(code)!=3 or not code.isdecimal():continue
+                if hint not in (key(name),key(artist+name),key(name+artist)):continue
+                try:
+                    member=library.getinfo(code+".mid")
+                    if 14<member.file_size<=2_000_000:
+                        yield library.read(member)
+                except (KeyError,RuntimeError,zipfile.BadZipFile):
+                    continue
+    except (OSError,ValueError,zipfile.BadZipFile):
+        return
+
+def default_paths(title=""):
     folder=Path(__file__).resolve().parent
     root=folder.parents[2] if folder.parent.name=="Contents" else folder.parent
     library=root/"SheetMusic"
     for sub in (library,library/"POP909"):
         if sub.is_dir() and not sub.is_symlink():
-            for p in sorted(sub.iterdir()):
-                if p.suffix.lower() in {".mid",".midi"} and p.is_file():yield p
-    # Existing Ivory GarageBand project (MIDIReader.nightURL).
-    path=Path.home()/"Music/GarageBand/夜的第七章.mid"
-    if path.is_file():yield path
+            try:
+                for p in sorted(sub.iterdir()):
+                    if p.suffix.lower() in {".mid",".midi"} and not p.is_symlink() and p.is_file():yield p
+            except OSError:
+                continue
+    # Probe only an explicitly named export. Never enumerate the user's DAW
+    # projects as a side effect of importing a recording.
+    stem=title.split(" - ")[-1].strip()
+    if stem and Path(stem).name==stem and len(stem.encode())<=245:
+        for suffix in (".mid",".midi"):
+            export=Path.home()/"Music/GarageBand"/(stem+suffix)
+            if not export.is_symlink() and export.is_file():yield export
+    yield from personal_candidates(folder,title)
 
 def match(pcm,paths=None):
     duration=len(pcm)/44100
     if duration<24:return None
     feature=None
     results=[]
+    seen=set()
     for path in default_paths() if paths is None else paths:
         try:
             ref=Reference(path)
             if not -3<=duration-ref.duration<=max(8,duration*.045):continue
+            # The same MIDI can exist beside the app and in its personal
+            # archive. It must not compete with itself in the ambiguity test.
+            identity=(tuple(ref.theme),tuple(ref.fill),tuple(ref.piano))
+            if identity in seen:continue
+            seen.add(identity)
             if feature is None:feature=fingerprint(pcm)
             fit=align(feature,ref)
             if fit:results.append((ref,fit))

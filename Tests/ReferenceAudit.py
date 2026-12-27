@@ -10,6 +10,10 @@ import Melody
 
 work=Path(sys.argv[1])
 library=list(sm.default_paths())
+for arg in sys.argv[2:]:
+    if not arg.startswith("--"):
+        for path in sm.default_paths(Path(arg).stem):
+            if isinstance(path,Path) and path not in library:library.append(path)
 
 def decode(path,rate=44100):
     data=subprocess.check_output(["/opt/homebrew/bin/ffmpeg","-v","error","-i",path,
