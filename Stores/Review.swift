@@ -50,10 +50,13 @@ extension Lesson {
         if finished {planPractice(at:date)}
         markRoute(finished)
     }
+    var hasPracticeRecord:Bool {
+        !sessions.isEmpty || results.total>0 || !review.points.isEmpty || pedalHits+pedalMisses>0
+    }
     func openReport() {
         guard !report else {return}
         pause();save()
-        if !review.finished {assess(finished:false)}
+        if !review.finished && (results.total>0 || pedalHits+pedalMisses>0) {assess(finished:false)}
         report=true
     }
     func stopReplay() {
@@ -157,7 +160,7 @@ extension Lesson {
     func begin(_ segment:Segment,mode:Mode,rate:Double,keepTail:Bool=false) {
         guard !segment.span.isEmpty,segment.span.upperBound<=cues.count else {return}
         route=nil
-        pause(finishing:keepTail);save();report=false;notice=nil;original=false;choosingEnd=false
+        pause(finishing:keepTail);save();report=false;notice=nil;original=false
         position(segment,mode:mode,rate:rate)
         rebuild(keepTail:keepTail);play(keepTail:keepTail)
     }

@@ -785,6 +785,64 @@ import Metal
         p.pause()
         print("Mid-pedal entry skipped only the previous lift and required the next real press")
     }
+    @MainActor static func checkPracticeFlow() throws {
+        let app=Lesson(store:nil)
+        app.song=Study.together.score;app.focus=app.song.initialTracks;app.rebuild()
+        guard !app.hasPracticeRecord,app.comparisonSources == [.piano],app.cues.count>10 else {
+            throw ImportError.bad("Empty history or unavailable audio should not offer a control")
+        }
+        app.time=app.cues[10].time
+        app.openDesk()
+        let group=app.deskCues
+        guard !app.ready,app.desk,app.readingPosition(in:group)==10,app.deskLine(count:group.count,index:10).lowerBound>0 else {
+            throw ImportError.bad("Open notation on the current row while audio is still preparing")
+        }
+        app.desk=false
+        app.curriculum=true;app.selectStudy(.together)
+        guard !app.curriculum,app.time==app.cues[10].time else {throw ImportError.bad("Reopening the current lesson rewound it")}
+        app.range(0,0.16);app.openDesk()
+        guard !app.desk else {throw ImportError.bad("A rest should not open a blank sheet")}
+        app.cancelLoop();app.time=0;app.loopButton()
+        let first=app.a,eight=app.b
+        let firstAttack=app.cues[0].time
+        guard app.loop,first<=firstAttack,firstAttack-first<0.05,eight<app.song.duration,
+              abs((eight-first)-(app.cues[8].time-firstAttack))<0.0001 else {throw ImportError.bad("One click to loop")}
+        app.time=eight*0.8;app.section(16)
+        guard app.a==first,app.b>eight else {throw ImportError.bad("Changing length moved the first bar")}
+        app.loopButton()
+        guard !app.loop,!app.choosingEnd else {throw ImportError.bad("Second click should end the loop")}
+        app.time=0.4;app.markLoopStart();app.time=0.45;app.markLoopEnd()
+        guard app.choosingEnd,!app.loop else {throw ImportError.bad("Rejected too short an interval")}
+        app.seek(1.2);app.markLoopEnd()
+        guard app.loop,app.a==0.4,app.b==1.2,!app.choosingEnd,
+              LoopDrag.target(at:101,start:100,end:109) == .start,
+              LoopDrag.target(at:108,start:100,end:109) == .end,
+              LoopDrag.target(at:40,start:100,end:109) == .selection,
+              LoopDrag.start.bounds(from:0.4,to:0.7,lesson:app)==0.7..<1.2,
+              LoopDrag.end.bounds(from:1.2,to:0.9,lesson:app)==0.4..<0.9,
+              LoopDrag.selection.bounds(from:1.3,to:0.1,lesson:app)==0.1..<1.3 else {
+            throw ImportError.bad("Loop marks, fine trim or reverse drag")
+        }
+        app.seek(1.6,leaveLoop:true)
+        guard !app.loop,app.time==1.6 else {throw ImportError.bad("Outside selection seek")}
+        app.song=Study.middle.score;app.rebuild();app.loopButton()
+        guard app.lower==0,app.upper==app.song.duration,app.beatRange(8)==app.beatRange(16) else {
+            throw ImportError.bad("Only one useful loop length for a short lesson")
+        }
+        app.cancelLoop();app.mode = .wait;app.ready=true
+        app.time=app.cues[1].time;app.play()
+        let position=app.time
+        app.results.hits=1
+        app.startActivity(.wait)
+        guard app.playing,app.time==position,app.results.hits==1 else {throw ImportError.bad("Reselect erased the active attempt")}
+        app.pause();app.startActivity(.wait)
+        guard app.playing,app.time==position,app.results.hits==1 else {throw ImportError.bad("Reselect rewound the paused attempt")}
+        app.pause();app.save();app.resetPractice();app.openReport()
+        guard app.hasPracticeRecord,!app.sessions.isEmpty,app.review.points.isEmpty else {
+            throw ImportError.bad("Opening history invented a new attempt")
+        }
+        print("PASS practice flow: current staff, lesson resume, one-click loops, trimming, mode and history")
+    }
     @MainActor static func checkStageControls() throws {
         let lesson=Lesson(store:nil)
         lesson.song=Study.together.score;lesson.focus=lesson.song.initialTracks;lesson.rebuild()
@@ -890,6 +948,19 @@ import Metal
         lesson.exitSegment()
         check(!lesson.playing && !lesson.loop && lesson.segment==nil && lesson.time==leave &&
               lesson.rate==0.85 && lesson.mode == .show,"restore previous activity on exit")
+        lesson.choosePhrase(2)
+        lesson.loopButton()
+        check(lesson.segment?.phrase==2 && !lesson.canSetLoop,"guided phrase and custom loop cannot overlap")
+        check(lesson.playing && lesson.mode == .wait,"waiting on a key before exiting")
+        lesson.seek(0,leaveLoop:true)
+        check(!lesson.playing && lesson.segment==nil && !lesson.loop && lesson.mode == .show && lesson.rate==0.85 && lesson.time==0,
+              "timeline exit restores mode and speed without starting a demonstration")
+        lesson.choosePhrase(2)
+        lesson.range(0,0.45)
+        check(!lesson.playing && lesson.segment==nil && lesson.loop && lesson.mode == .show && lesson.rate==0.85,
+              "dragging a new loop while waiting should also stay silent")
+        lesson.seek(lesson.song.duration,leaveLoop:true)
+        check(lesson.deskCues.last?.time==lesson.cues.last?.time,"notation at the end should stay on the final phrase")
         print("PASS direct phrase, navigation, range limits and exit")
         print("Printed melody, pedal, solo, restore, hands and phrase practice passed")
         if FileManager.default.fileExists(atPath:PracticeFiles.midi.path) {
@@ -909,6 +980,7 @@ import Metal
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
         do {
             try checkStageControls()
+            try checkPracticeFlow()
             try checkCoach(root)
             try checkLibraryDrop(root)
             try checkWaitingDemo(root)

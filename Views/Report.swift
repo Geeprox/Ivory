@@ -19,7 +19,8 @@ extension Lesson {
 
 struct Report:View {
     @Bindable var lesson:Lesson
-    @State private var history=false
+    @State private var showingHistory=false
+    private var history:Bool {showingHistory || (review.points.isEmpty && !lesson.sessions.isEmpty)}
     @State private var expanded=false
     @State private var selected:Int?
     private var review:Review {lesson.review}
@@ -57,8 +58,7 @@ struct Report:View {
                 }
                 Spacer()
                 Button("详情"){lesson.stopReplay();expanded=true}.buttonStyle(.plain)
-                Button {lesson.report=false} label:{Image(systemName:"xmark.circle.fill").font(.title3)}
-                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("完成").keyboardShortcut(.cancelAction)
+                CloseSheet{lesson.report=false}
             }.font(.callout).foregroundStyle(Color.champagne)
             VStack(alignment:.leading,spacing:6) {
                 Text(plan?.step == .drill ? target?.problems.first ?? heading:heading)
@@ -114,16 +114,20 @@ struct Report:View {
             HStack {
                 VStack(alignment:.leading,spacing:5) {
                     Text(history ? "练习记录":review.points.isEmpty ? "练习回顾":heading).font(.title2.weight(.medium))
-                    HStack(spacing:10) {
-                        Text(lesson.song.displayTitle).lineLimit(1).truncationMode(.middle)
-                        if let name=lesson.segmentName {Text(name)}
-                        if !review.points.isEmpty {Text(lesson.mode.rawValue+String(format:"  %g×",lesson.rate))}
-                    }.foregroundStyle(Color.champagne).font(.callout)
+                    if !history {
+                        HStack(spacing:10) {
+                            Text(lesson.song.displayTitle).lineLimit(1).truncationMode(.middle)
+                            if let name=lesson.segmentName {Text(name)}
+                            if !review.points.isEmpty {Text(lesson.mode.rawValue+String(format:"  %g×",lesson.rate))}
+                        }.foregroundStyle(Color.champagne).font(.callout)
+                    }
                 }
                 Spacer()
                 if brief && !history {Button("返回"){lesson.stopReplay();expanded=false}}
-                Button(history ? "本次练习":"历史记录"){lesson.stopReplay();history.toggle()}
-                Button("完成"){lesson.report=false}.keyboardShortcut(.cancelAction)
+                if !lesson.sessions.isEmpty && !review.points.isEmpty {
+                    Button(history ? "本次练习":"历史记录"){lesson.stopReplay();showingHistory.toggle()}
+                }
+                CloseSheet{lesson.report=false}
             }
             Divider()
             if history {records}

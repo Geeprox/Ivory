@@ -2,7 +2,8 @@ import SwiftUI
 
 struct ScoreDesk:View {
     @Bindable var lesson:Lesson
-    @State private var page=0
+    private enum Page {case notation,placement,ear}
+    @State private var page=Page.notation
     @State private var chosen=0
     @State private var answer:Int?
     @State private var played=false
@@ -16,20 +17,20 @@ struct ScoreDesk:View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
                 VStack(alignment:.leading,spacing:4) {
-                    Text("听辨与读谱").font(.title2.weight(.medium))
+                    Text(lesson.song.displayTitle).font(.title2.weight(.medium)).lineLimit(1).truncationMode(.middle)
                     Text(proposal?.title ?? "").font(.callout.monospacedDigit()).foregroundStyle(Color.champagne)
                 }
                 Spacer()
                 Picker("",selection:$page) {
-                    Text("听辨").tag(0)
-                    Text("读谱").tag(1)
-                    Text("手位与练习").tag(2)
+                    Text("读谱").tag(Page.notation)
+                    Text("手位与练习").tag(Page.placement)
+                    Text("听辨").tag(Page.ear)
                 }.pickerStyle(.segmented).labelsHidden().frame(width:244)
-                Button("关闭"){lesson.stopExample();lesson.desk=false}.keyboardShortcut(.cancelAction)
+                CloseSheet{lesson.stopExample();lesson.desk=false}
             }
             Divider()
             if !group.isEmpty,let plan=proposal {
-                if page==0 {
+                if page == .ear {
                     ear(group)
                 } else {
                     let cue=group[index]
@@ -44,7 +45,7 @@ struct ScoreDesk:View {
                             Button {chosen=line.upperBound} label:{Image(systemName:"chevron.right")}
                                 .disabled(line.upperBound>=group.count || lesson.exampleIndex != nil).accessibilityLabel("下一行")
                         }
-                        if page==1 {Text("时值估算").font(.callout).foregroundStyle(.secondary)}
+                        if page == .notation {Text("时值估算").font(.callout).foregroundStyle(.secondary)}
                         Spacer()
                         Toggle("音名和指法",isOn:$reveal).toggleStyle(.switch)
                         if !pair.isEmpty {
@@ -64,7 +65,7 @@ struct ScoreDesk:View {
                     Notation(group:visible,selected:index-start,offset:start,reveal:reveal,score:lesson.song) {i in
                         chosen=start+i;lesson.example([visible[i]])
                     }.disabled(lesson.exampleIndex != nil)
-                    if page==1 {
+                    if page == .notation {
                         quiz(cue)
                     } else {
                         HStack(spacing:14) {
@@ -91,20 +92,23 @@ struct ScoreDesk:View {
                                 Button(step.rawValue){lesson.rehearse(step,using:plan)}
                                     .buttonStyle(.borderedProminent).tint(step==plan.current ? Color.champagne:.gray.opacity(0.38))
                             }
-                        }
+                        }.disabled(!lesson.ready)
                     }
                     if group.flatMap(\.notes).contains(where:{$0.reading?.check==true}) {
                         HStack {
                             Label("本句有待确认的音。练习成绩按当前谱面计算。",systemImage:"ear").foregroundStyle(.secondary)
                             Spacer()
-                            Button("听分离钢琴"){lesson.desk=false;lesson.hearDesk(group)}
+                            if lesson.comparisonSources.contains(.stem) {
+                                Button("听分离钢琴"){lesson.desk=false;lesson.hearDesk(group)}.disabled(!lesson.ready)
+                            }
                         }.font(.callout)
                     }
                 }
             }
             Spacer(minLength:0)
         }.padding(24).frame(width:682,height:610,alignment:.topLeading)
-            .onChange(of:page){lesson.stopExample();answer=nil;reveal=page==2}
+            .onAppear {chosen=lesson.readingPosition(in:group)}
+            .onChange(of:page){lesson.stopExample();answer=nil;reveal=page == .placement}
             .onChange(of:lesson.exampleIndex){answer=nil}
             .onChange(of:chosen){answer=nil}
             .tint(Color.champagne)
@@ -162,7 +166,7 @@ struct ScoreDesk:View {
                     .frame(width:96,height:96).foregroundStyle(Color.champagne)
                     .background(Color.champagne.opacity(0.10),in:Circle())
                     .overlay(Circle().stroke(Color.champagne.opacity(0.42)))
-            }.buttonStyle(.plain).accessibilityLabel("听两个音")
+            }.buttonStyle(.plain).accessibilityLabel("听两个音").disabled(!lesson.ready)
             HStack(spacing:20) {
                 ForEach(0...2,id:\.self){n in
                     Button(titles[n]){answer=n}.controlSize(.large)
@@ -175,7 +179,7 @@ struct ScoreDesk:View {
                 if notes.count>2 {
                     Button("换一对"){lesson.stopExample();position=(i+1)%(notes.count-1);played=false;answer=nil}
                 }
-                Button("看五线谱"){page=1}.buttonStyle(.borderedProminent)
+                Button("看五线谱"){page = .notation}.buttonStyle(.borderedProminent)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
     }
@@ -190,7 +194,7 @@ struct ScoreDesk:View {
             HStack {
                 Text(answer==nil ? "高音谱号第二线为 G4，低音谱号第四线为 F3。":answer==pitch ? "答对了  ·  "+Keys.name(pitch):"沿谱线和间隔数一遍，注意降号。").foregroundStyle(.secondary)
                 Spacer()
-                Button("找手位"){page=2}.buttonStyle(.borderedProminent)
+                Button("找手位"){page = .placement}.buttonStyle(.borderedProminent)
             }
         }
     }

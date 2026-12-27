@@ -11,10 +11,11 @@ struct Curriculum:View {
             HStack {
                 Text("钢琴课程").font(.title2.weight(.medium))
                 Spacer()
-                Button("继续 · "+next.title){lesson.load(next.score)}
-                    .buttonStyle(.borderless).foregroundStyle(Color.champagne)
-                Button{lesson.curriculum=false}label:{Image(systemName:"xmark.circle.fill").font(.title2)}
-                    .buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(.cancelAction).accessibilityLabel("关闭")
+                if next.level != level {
+                    Button("继续 · "+next.title){lesson.selectStudy(next)}
+                        .buttonStyle(.borderless).foregroundStyle(Color.champagne)
+                }
+                CloseSheet{lesson.curriculum=false}
             }
             HStack(alignment:.top,spacing:20){
                 VStack(spacing:5){
@@ -37,7 +38,7 @@ struct Curriculum:View {
                     Text(level.goal).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         .frame(height:41,alignment:.topLeading)
                     ForEach(level.lessons){study in
-                        Button{lesson.load(study.score)}label:{
+                        Button{lesson.selectStudy(study)}label:{
                             HStack(spacing:10){
                                 Text(String(format:"%02d",study.number)).monospacedDigit().foregroundStyle(Color.champagne)
                                 Text(study.title).fontWeight(lesson.song.study==study ? .semibold:.regular)
@@ -48,6 +49,10 @@ struct Curriculum:View {
                                     Label(String(format:"%g×",speed),systemImage:"metronome").foregroundStyle(Color.frost)
                                 } else if let reminder=lesson.nextReview(for:study) {
                                     Text(reminder.passed==nil ? "接着练":"隔天复测").foregroundStyle(Color.champagne)
+                                } else if lesson.song.study==study {
+                                    Text("当前").foregroundStyle(.secondary)
+                                } else if study==next {
+                                    Text("接着练").foregroundStyle(Color.champagne)
                                 }
                                 Image(systemName:lesson.completed.contains(study.id) ? "checkmark.circle.fill":"chevron.right")
                                     .foregroundStyle(lesson.completed.contains(study.id) ? Color.champagne:Color.secondary)

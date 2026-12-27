@@ -6,8 +6,18 @@ extension Color {
     static let milk=Color(red:1,green:0.956,blue:0.893)
 }
 enum Panel: String,Identifiable {
-    case piece,tracks,keyboard,speed,loop,sound,hands,pedal,compare
+    case piece,tracks,keyboard,speed,sound,hands,pedal,compare
     var id:String{rawValue}
+}
+struct CloseSheet:View {
+    let close:()->Void
+    var body:some View {
+        Button(action:close) {
+            Image(systemName:"xmark.circle.fill").font(.title2)
+                .frame(width:28,height:28).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(.cancelAction)
+            .accessibilityLabel("关闭").help("关闭  Esc")
+    }
 }
 struct Tool:View {
     let icon:String, title:String, tip:String
@@ -134,7 +144,7 @@ struct ContentView:View {
                         HStack(spacing:8){
                             Text(lesson.song.isCover ? lesson.song.practiceDetail:lesson.song.printed != nil ? "MusicXML · "+lesson.song.meter:lesson.song.isPianoLine ? "伴奏提取":lesson.song.isAudio ? "混音转音符 · 估速":lesson.song.meter)
                             Text("·")
-                            Text("♩ \(lesson.song.tempo(at:lesson.time).bpm, specifier:"%.1f")")
+                            Text("♩ \(lesson.song.tempo(at:lesson.time).bpm*lesson.rate, specifier:"%.1f")")
                             Text("·")
                             Text(fingeringLabel)
                         }.font(.system(size:11,weight:.medium)).lineLimit(1).monospacedDigit().foregroundStyle(.white.opacity(0.72))
@@ -150,8 +160,8 @@ struct ContentView:View {
                 Tool("folder.badge.plus","导入","导入乐谱、MIDI 或歌曲  ⌘O"){lesson.browse()}
                 divider
                 Tool("book","课程","打开钢琴课程",lit:lesson.song.study != nil){lesson.pause();lesson.curriculum=true}
-                Tool("music.note.list","读谱","听辨、读谱与分步练习",lit:lesson.route != nil){lesson.openDesk()}.disabled(!lesson.ready)
-                Tool("chart.bar.xaxis","练习记录  ⌘R"){lesson.openReport()}
+                Tool("music.note.list","读谱","查看当前乐句的五线谱、手位与听辨",lit:lesson.route != nil){lesson.openDesk()}.disabled(lesson.cues.isEmpty)
+                if lesson.hasPracticeRecord {Tool("chart.bar.xaxis","练习记录  ⌘R"){lesson.openReport()}}
                 divider
                 panelTool(.keyboard,lesson.micEnabled ? "mic.fill":"pianokeys",
                           lesson.micLive ? (lesson.micNote.map(Keys.name) ?? "听琴"):lesson.devices.isEmpty ? "":"MIDI",
@@ -216,20 +226,17 @@ struct ContentView:View {
                     HandSwitch(lesson:lesson)
                 }
                 if !lesson.memory {panelTool(.hands,"hand.raised.fingers.spread","","指法与提示")}
-                if lesson.song.isPianoLine {
-                    panelTool(.compare,"waveform",lesson.original ? lesson.playerName:"对照","原曲、分离钢琴与教学钢琴",lit:lesson.original)
-                } else if lesson.song.isAudio {
-                    Tool("waveform","原曲",lesson.original ? "切回钢琴改编":"对照原曲",lit:lesson.original){lesson.compare()}
+                if lesson.song.isPianoLine && lesson.comparisonSources.count>1 {
+                    panelTool(.compare,"waveform",lesson.original ? lesson.comparisonSource.rawValue:lesson.segmentNeedsCheck && !lesson.memory ? "核听本句":"对照",
+                              "对照录音和钢琴示范",lit:lesson.original)
+                } else if lesson.song.isAudio && lesson.comparisonSources.contains(.recording) {
+                    Tool("waveform","原曲",lesson.original ? "切回钢琴改编":"对照原曲",lit:lesson.original){
+                        lesson.compare(lesson.original ? .piano:.recording)
+                    }
                 } else if lesson.canSolo {
                     Tool("pianokeys.inverse","独奏","只听教学音轨",lit:lesson.pianoOnly){lesson.togglePiano()}
                 }
                 if lesson.segment != nil {
-                    if lesson.segmentNeedsCheck && !lesson.memory {
-                        Tool("ear","核听本句"){panel = .compare}
-                            .popover(isPresented:Binding(get:{panel == .compare && !lesson.song.isPianoLine},set:{if !$0 {panel=nil}})){
-                                PanelView(lesson:lesson,panel:.compare,close:{panel=nil}).preferredColorScheme(.dark)
-                            }
-                    }
                     if let route=lesson.route {
                         Tool("arrow.counterclockwise",route.current.rawValue,"重新开始这一步"){lesson.rehearse(route.current)}
                     } else if lesson.segment?.phrase != nil {
@@ -239,12 +246,10 @@ struct ContentView:View {
                         Tool("xmark","退出分句练习"){lesson.exitSegment()}
                     }
                 } else if lesson.loop || lesson.choosingEnd {
-                    Text(lesson.choosingEnd ? "移到结尾设置 B":"\(Keys.position(lesson.a)) – \(Keys.position(lesson.b))")
-                        .font(.caption.monospacedDigit()).foregroundStyle(Color.champagne)
-                    Tool("xmark","取消循环"){lesson.cancelLoop()}
+                    LoopRange(lesson:lesson)
                 } else if !lesson.playablePhrases.isEmpty {
                     PhraseMenu(lesson:lesson)
-                } else if lesson.song.study != nil {
+                } else if lesson.song.study != nil && !lesson.earPreview {
                     Tool("ear","听后模仿","先听，再撤掉提示背奏"){lesson.listenThenPlay()}.disabled(!lesson.ready)
                 }
             }.frame(height:48)
@@ -268,7 +273,11 @@ struct ContentView:View {
                 }
                 HStack(spacing:6){
                     panelTool(.speed,"gauge.with.dots.needle.50percent",String(format:"%.2f×",lesson.rate),"播放速度")
-                    panelTool(.loop,"repeat","循环","划定自定循环",lit:lesson.loop && lesson.segment==nil)
+                    if lesson.canSetLoop {
+                        Tool("repeat",lesson.choosingEnd ? "取消":"循环",lesson.loopAction+"  ⌘L",lit:lesson.loop || lesson.choosingEnd) {
+                            lesson.loopButton()
+                        }
+                    }
                     panelTool(.sound,lesson.volume==0 || lesson.visualDemo ? "speaker.slash":"speaker.wave.2",lesson.visualDemo ? "静音示范":"","音量与钢琴音源")
                 }.frame(maxWidth:.infinity,alignment:.trailing)
             }

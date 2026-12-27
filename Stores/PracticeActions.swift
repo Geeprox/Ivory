@@ -1,5 +1,53 @@
 import Foundation
 
+extension Lesson {
+    // Guided phrases also use the playback bounds, but have their own
+    // completion and exit rules. Never start a second loop over one.
+    var canSetLoop:Bool {segment==nil && !loading && !earPreview && barPreview==nil && song.duration>0.15}
+    var loopAction:String {
+        if choosingEnd {return "取消选段"}
+        if loop {return "关闭循环"}
+        return song.time(beat:8*PracticeMeter(song.meter).quarters)>=song.duration ? "循环全部":"从当前小节循环 8 拍"
+    }
+    func loopBounds(_ start:Double,_ end:Double)->Range<Double> {
+        let first=max(0,min(start,song.duration-0.15))
+        return first..<min(song.duration,max(first+0.15,end))
+    }
+    func beatRange(_ beats:Int)->Range<Double> {
+        let meter=PracticeMeter(song.meter)
+        let bar=Double(meter.pulses)*meter.quarters
+        let length=Double(beats)*meter.quarters
+        if song.time(beat:8*meter.quarters)>=song.duration {return 0..<song.duration}
+        // Keep the same bar when changing length during playback. Allow
+        // for the short pickup before each first attack.
+        let anchor=loop ? a:time
+        let beat=song.beat(at:min(max(0,song.duration-0.15),anchor+0.042))
+        let base=max(0,floor((beat+0.00001)/bar)*bar)
+        return loopBounds(song.time(beat:base)-0.042,song.time(beat:base+length)-0.042)
+    }
+    func section(_ beats:Int=8) {
+        guard canSetLoop else {return}
+        let span=beatRange(beats)
+        range(span.lowerBound,span.upperBound)
+    }
+    func loopButton() {
+        guard canSetLoop else {return}
+        if loop || choosingEnd {cancelLoop()} else {section()}
+    }
+    func markLoopStart() {
+        guard canSetLoop else {return}
+        let start=time
+        cancelLoop()
+        a=loopBounds(start,song.duration).lowerBound
+        choosingEnd=true
+    }
+    var canMarkLoopEnd:Bool {canSetLoop && (choosingEnd || loop) && time>=a+0.15}
+    func markLoopEnd() {
+        guard canMarkLoopEnd else {return}
+        range(a,time)
+    }
+}
+
 /// Major-scale triads, spelled by diatonic letter, including E# and Cb.
 struct MajorHarmony {
     static let keys=["C","D♭","D","E♭","E","F","F♯","G","A♭","A","B♭","B"]
@@ -67,6 +115,15 @@ extension Lesson {
     // hand, phrase and tempo, including after listening to its demo.
     func startActivity(_ value:Mode) {
         guard !loading,!report,!curriculum,!desk,!findingScore else {return}
+        // The mode strip selects a way to practice. Re-selecting the current
+        // one must not erase an attempt or rewind a paused phrase.
+        if mode==value && !original && barPreview==nil && !earPreview {
+            if playing {return}
+            if !review.finished && time<upper-0.001 && (time>lower || results.total>0) {
+                if value != .show && needsHarmony() {return}
+                play();return
+            }
+        }
         if value != .show && needsHarmony() {return}
         if let segment {begin(segment,mode:value,rate:rate);return}
         if song.study != nil && part == .both && !loop {studyRun(value);return}

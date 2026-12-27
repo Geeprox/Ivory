@@ -13,7 +13,6 @@ struct PanelView:View {
             case .tracks:tracks
             case .hands:hands
             case .keyboard:keyboard
-            case .loop:selection
             case .speed:speed
             case .sound:sound
             }
@@ -84,22 +83,17 @@ struct PanelView:View {
     }
     var comparison:some View {
         Group {
-            heading("同一句，三种听法")
-            note(lesson.segment==nil ? "从五音短句附近开始，循环 6 秒，注意听钢琴与歌声走向的区别。":"只听你选的这一句。播完自动切回「等我弹」。")
-            action("原曲 · 保留人声","waveform"){lesson.compare(fromPhrase:true)}
-            action("分离钢琴 · 听伴奏细节","ear"){lesson.compare(stem:true,fromPhrase:true)}
-            action("教学钢琴 · 只听单线条","pianokeys"){lesson.compare(piano:true,fromPhrase:true)}
-            Divider()
-            Picker("当前位置切换",selection:Binding(get:{lesson.original ? (lesson.listeningStem ? 1:0):2},set:{v in
-                close();lesson.compare(stem:v==1,piano:v==2)
-            })){
-                Text("原曲").tag(0)
-                Text("分离钢琴").tag(1)
-                Text("教学钢琴").tag(2)
-            }.pickerStyle(.segmented)
+            heading("对照试听")
+            Picker("试听音源",selection:Binding(get:{lesson.comparisonSource},set:{selection in
+                lesson.compare(selection,fromPhrase:!lesson.playing && lesson.segment != nil)
+            })) {
+                ForEach(lesson.comparisonSources,id:\.self){item in Text(item.rawValue).tag(item)}
+            }.pickerStyle(.segmented).labelsHidden()
+            action(lesson.segment != nil ? "从句首重听":lesson.loop ? "从选段开头重听":"循环试听练习片段 · 6 秒","arrow.counterclockwise"){
+                lesson.compare(lesson.comparisonSource,fromPhrase:true)
+            }
             if lesson.song.skippedAttacks != nil {
                 Divider()
-                Label("已筛选 \(lesson.song.notes.count) 个练习音",systemImage:"pianokeys").font(.headline)
                 if lesson.compactCount>0 {
                     Picker("教学音区",selection:Binding(get:{lesson.recordedRegister},set:{lesson.setRecordedRegister($0)})) {
                         Text("入门音区").tag(false)
@@ -108,7 +102,7 @@ struct PanelView:View {
                     note(lesson.recordedRegister ? "按提取的音高演奏，保留高低声部之间的跳跃。" :
                          "为减少大跳，部分高音乐句移低一个八度，共 \(lesson.compactCount) 个音。")
                 }
-                note("分离钢琴保留伴奏细节。练习只跟主线，证据不足的候选音不参与跟弹和计分。")
+                note("只跟练主线，待确认的候选音不计分。")
             } else {
                 note("教学钢琴按识别出的音符重新演奏，可能有漏音或残留。")
             }
@@ -314,36 +308,25 @@ struct PanelView:View {
             }
         }
     }
-    var selection:some View {
-        Group {
-            heading("乐句循环")
-            Text("A   \(Keys.position(lesson.a))       B   \(Keys.position(lesson.b))").monospacedDigit()
-            HStack {
-                Button("此处设为 A"){lesson.cancelLoop();lesson.a=min(lesson.time,lesson.song.duration-0.15);lesson.choosingEnd=true;close()}
-                Button("此处设为 B"){lesson.range(lesson.a,lesson.time);close()}.disabled(lesson.time<=lesson.a+0.15)
-            }
-            action("循环当前 8 拍","repeat"){lesson.section()}
-            action("循环当前 16 拍","repeat"){lesson.section(16)}
-            if lesson.results.total>0 {
-                action("查看错音和节拍","chart.bar.xaxis"){lesson.openReport()}
-            }
-            if lesson.segment != nil {
-                Button("退出分句练习"){lesson.exitSegment();close()}
-            } else {Button(lesson.loop ? "关闭循环":"启用循环"){lesson.loopButton();close()}}
-            note("也可在底部时间轴上拖出一段，单击范围外退出循环。")
-        }
-    }
     var speed:some View {
         Group{
-            heading("速度")
-            if lesson.song.study != nil || lesson.segment != nil {Toggle("跟节拍时播放节拍器",isOn:$lesson.clicks)}
             HStack {
-                ForEach([0.3,0.5,0.75,1,1.25].filter{!lesson.original || $0>=0.5},id:\.self){speed in
-                    Button(String(format:"%g×",speed)){lesson.changeRate(speed)}
-                }
+                heading("速度")
+                Spacer()
+                Text(String(format:"%.2f×   ·   ♩ %.1f",lesson.rate,lesson.song.tempo(at:lesson.time).bpm*lesson.rate))
+                    .monospacedDigit().foregroundStyle(Color.champagne)
             }
-            Slider(value:Binding(get:{lesson.rate},set:lesson.changeRate),in:(lesson.original ? 0.5:0.25)...1.5,step:0.05)
-            Text(String(format:"%.2f×   ·   ♩ %.1f",lesson.rate,lesson.song.tempo(at:lesson.time).bpm*lesson.rate)).monospacedDigit()
+            let speed=Binding(get:{lesson.rate},set:lesson.changeRate)
+            Slider(value:speed,in:(lesson.original ? 0.5:0.25)...1.5,step:0.05).accessibilityLabel("播放速度")
+            HStack(spacing:4) {
+                ForEach([0.3,0.5,0.75,1,1.25].filter{!lesson.original || $0>=0.5},id:\.self){value in
+                    let selected=abs(lesson.rate-value)<0.0001
+                    StripChoice(title:String(format:"%g×",value),active:selected,expands:true) {
+                        if !selected {lesson.changeRate(value)}
+                    }
+                }
+            }.padding(3).background(.black.opacity(0.18),in:Capsule())
+            if lesson.song.study != nil || lesson.segment != nil {Toggle("跟弹和背奏时打拍",isOn:$lesson.clicks)}
         }
     }
     var sound:some View {

@@ -37,8 +37,10 @@ final class Delegate:NSObject,NSApplicationDelegate {
                 Button(lesson.playing ? "暂停":"播放"){lesson.toggle()}.keyboardShortcut(.space,modifiers:[])
                 Button("上一个音"){lesson.step(-1)}.keyboardShortcut(.leftArrow,modifiers:[])
                 Button("下一个音"){lesson.step(1)}.keyboardShortcut(.rightArrow,modifiers:[])
-                Button("循环当前乐句"){lesson.section()}.keyboardShortcut("l")
-                Button("练习记录"){lesson.openReport()}.keyboardShortcut("r")
+                Button(lesson.loopAction){lesson.loopButton()}.keyboardShortcut("l").disabled(!lesson.canSetLoop)
+                Button("设为循环起点"){lesson.markLoopStart()}.keyboardShortcut("[").disabled(!lesson.canSetLoop)
+                Button("设为循环终点"){lesson.markLoopEnd()}.keyboardShortcut("]").disabled(!lesson.canMarkLoopEnd)
+                Button("练习记录"){lesson.openReport()}.keyboardShortcut("r").disabled(!lesson.hasPracticeRecord)
                 Divider()
                 ForEach(Mode.allCases,id:\.self){mode in Button(mode.rawValue){lesson.startActivity(mode)}}
                 Button("左手伴奏入门"){lesson.load(Study.bassMap.score)}.disabled(lesson.loading)

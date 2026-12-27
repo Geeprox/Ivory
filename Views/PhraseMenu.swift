@@ -30,32 +30,41 @@ struct PhraseMenu:View {
         let current=lesson.segment?.phrase
         let previous=current.flatMap{lesson.adjacentPhrase($0,forward:false)}
         let next=current.flatMap{lesson.adjacentPhrase($0,forward:true)}
+        let multiple=lesson.playablePhrases.count>1
         HStack(spacing:1) {
             if current != nil {
-                PhraseButton(hint:"上一句",action:{if let previous {choose(previous)}}) {
-                    Image(systemName:"chevron.left")
-                }.disabled(previous==nil)
+                if multiple {
+                    PhraseButton(hint:"上一句",action:{if let previous {choose(previous)}}) {
+                        Image(systemName:"chevron.left")
+                    }.disabled(previous==nil)
+                }
             } else {
                 PhraseButton(hint:"从播放位置练这句",action:{
                     if let id=lesson.phraseAtPlayhead {choose(id)}
                 }) {
                     Label("练这句",systemImage:"music.note").padding(.horizontal,10)
                 }
-                separator
+                if multiple {separator}
             }
-            PhraseButton(hint:lesson.segmentName ?? "选择乐句",selected:current != nil,action:{
-                anchor=current ?? lesson.phraseAtPlayhead
-                open.toggle()
-            }) {
-                HStack(spacing:6) {
-                    Text(lesson.segmentName ?? "选句").monospacedDigit()
-                    Image(systemName:open ? "chevron.up":"chevron.down").font(.system(size:9,weight:.semibold))
-                }.padding(.horizontal,9)
-            }.popover(isPresented:$open,arrowEdge:.top) {list}
+            if multiple {
+                PhraseButton(hint:lesson.segmentName.map{$0+" · 选择乐句"} ?? "选择乐句",selected:current != nil,action:{
+                    anchor=current ?? lesson.phraseAtPlayhead
+                    open.toggle()
+                }) {
+                    HStack(spacing:6) {
+                        if let name=lesson.segmentName {Text(name).monospacedDigit()}
+                        Image(systemName:open ? "chevron.up":"chevron.down").font(.system(size:10,weight:.semibold))
+                    }.padding(.horizontal,current == nil ? 0:9)
+                }.popover(isPresented:$open,arrowEdge:.top) {list}
+            } else if current != nil {
+                Text("整句练习").foregroundStyle(Color.champagne).padding(.horizontal,8)
+            }
             if current != nil {
-                PhraseButton(hint:"下一句",action:{if let next {choose(next)}}) {
-                    Image(systemName:"chevron.right")
-                }.disabled(next==nil)
+                if multiple {
+                    PhraseButton(hint:"下一句",action:{if let next {choose(next)}}) {
+                        Image(systemName:"chevron.right")
+                    }.disabled(next==nil)
+                }
                 separator
                 PhraseButton(hint:"退出分句练习",action:{lesson.exitSegment()}) {
                     Image(systemName:"xmark")

@@ -112,9 +112,15 @@ extension Lesson {
         if let route {return Cue.group(notes.filter{route.fingerIDs.contains($0.id)})}
         if let segment,segment.span.upperBound<=cues.count {return Array(cues[segment.span])}
         if song.study != nil {return cues.filter{(lower..<upper).contains($0.time)}}
-        let index=cues.firstIndex{$0.time>=max(lower,time-0.075) && $0.time<upper} ?? cues.firstIndex{$0.time>=lower} ?? 0
+        guard let index=cues.firstIndex(where:{$0.time>=max(lower,time-0.075) && $0.time<upper}) ??
+                cues.lastIndex(where:{$0.time>=lower && $0.time<upper}) else {return []}
         if let p=phrases.first(where:{$0.span.contains(index)}) {return cues[p.span].filter{(lower..<upper).contains($0.time)}}
         return Array(cues[index...].prefix(while:{$0.time<upper}).prefix(8))
+    }
+    func readingPosition(in group:[Cue])->Int {
+        // Match the cue waiting on the piano, including the second staff line.
+        let at=waiting?.time ?? time
+        return group.firstIndex{$0.time>=at-0.075} ?? max(0,group.count-1)
     }
     func deskLine(count:Int,index:Int)->Range<Int> {
         let width=song.study != nil && count>8 ? min(8,(count+1)/2):8
@@ -134,6 +140,7 @@ extension Lesson {
     }
     func openDesk() {
         guard !loading,!cues.isEmpty else {flash("请先选择要练的音轨");return}
+        guard !deskCues.isEmpty else {flash("这段没有音符，换一段再读谱");return}
         pause();save();report=false;desk=true
     }
     func hearDesk(_ group:[Cue]) {
@@ -144,7 +151,7 @@ extension Lesson {
             let span=segment.bounds(cues,duration:song.duration)
             self.segment=segment;a=span.lowerBound;b=span.upperBound;loop=true
         }
-        compare(stem:true,fromPhrase:true)
+        compare(.stem,fromPhrase:true)
     }
     func stopExample() {
         exampleID+=1

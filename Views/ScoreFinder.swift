@@ -177,7 +177,7 @@ struct ScoreFinder:View {
             }
             Button{resetResults();refresh+=1}label:{Image(systemName:"arrow.clockwise")}
                 .buttonStyle(.plain).help("刷新曲库").accessibilityLabel("刷新曲库")
-            Button("完成"){close()}.keyboardShortcut(.cancelAction)
+            CloseSheet{close()}
         }
     }
 

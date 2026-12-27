@@ -1,14 +1,16 @@
 import SwiftUI
 
-private struct StripChoice:View {
+struct StripChoice:View {
     let title:String
     let active:Bool
     var color:Color = .champagne
+    var expands=false
     let action:()->Void
     var body:some View {
         Button(action:action) {
             Text(title).font(.system(size:12,weight:active ? .semibold:.medium))
-                .monospacedDigit().lineLimit(1).padding(.horizontal,10).frame(minHeight:28)
+                .monospacedDigit().lineLimit(1).padding(.horizontal,expands ? 4:10)
+                .frame(maxWidth:expands ? .infinity:nil,minHeight:28)
                 .contentShape(Capsule()).foregroundStyle(active ? color:Color.milk.opacity(0.82))
                 .background(color.opacity(active ? 0.15:0),in:Capsule())
         }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected:[])
@@ -43,6 +45,38 @@ struct HandSwitch:View {
                 }.help(lesson.mode == .show ? (hand == .both ? "听双手":"单独听"+hand.rawValue):"练"+hand.rawValue)
             }
         }.strip()
+    }
+}
+
+struct LoopRange:View {
+    let lesson:Lesson
+    private var marks:some View {
+        HStack(spacing:7) {
+            Button(Keys.position(lesson.a)){lesson.markLoopStart()}
+                .help("用当前位置重设起点  ⌘[").accessibilityLabel("循环起点 "+Keys.position(lesson.a))
+            Image(systemName:"arrow.right").font(.caption2).opacity(0.6)
+            Button(lesson.choosingEnd ? "设为终点":Keys.position(lesson.b)){lesson.markLoopEnd()}
+                .help("用当前位置设终点  ⌘]").disabled(!lesson.canMarkLoopEnd)
+                .accessibilityLabel(lesson.choosingEnd ? "设为终点":"循环终点 "+Keys.position(lesson.b))
+        }
+        .buttonStyle(.plain).font(.system(size:12,weight:.medium).monospacedDigit())
+        .foregroundStyle(Color.champagne).fixedSize()
+    }
+    var body:some View {
+        let short=lesson.beatRange(8),long=lesson.beatRange(16)
+        HStack(spacing:10) {
+            if !lesson.choosingEnd && short != long {
+                HStack(spacing:0) {
+                    ForEach([8,16],id:\.self) {length in
+                        let span=length==8 ? short:long
+                        StripChoice(title:"\(length) 拍",active:span == lesson.a..<lesson.b) {
+                            if span != lesson.a..<lesson.b {lesson.section(length)}
+                        }.help("从起点所在小节循环 \(length) 拍")
+                    }
+                }.strip()
+            }
+            marks
+        }
     }
 }
 

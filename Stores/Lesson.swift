@@ -9,6 +9,9 @@ enum FallingNotes:String,CaseIterable {
 enum HandDisplay:String,CaseIterable {
     case numbered="带指号",hands="仅手型",hidden="隐藏"
 }
+enum ComparisonSource:String,CaseIterable {
+    case recording="原曲",stem="分离钢琴",piano="教学钢琴"
+}
 
 @Observable final class Lesson {
     var song=Score.demo
@@ -111,7 +114,12 @@ enum HandDisplay:String,CaseIterable {
     private(set) var audioWaiting=false
     var visualDemo:Bool {audioWaiting && !ready && mode == .show && !original}
     var visualPractice:Bool {!ready && mode == .wait && segment != nil && !original}
-    var loop=false {didSet{if !loop {segment=nil;phraseReturn=nil}}}
+    var loop=false {
+        didSet {
+            choosingEnd=false
+            if !loop {segment=nil;phraseReturn=nil}
+        }
+    }
     @ObservationIgnored var phraseReturn:(mode:Mode,rate:Double)?
     var segment:Segment? {
         didSet {if segment==nil && oldValue != nil {pedalPlan=fullPedalPlan}}
@@ -269,7 +277,16 @@ enum HandDisplay:String,CaseIterable {
     var mousePedal=false
     @ObservationIgnored var isolatedPlayer:AVAudioPlayer?
     var playback:AVAudioPlayer? {listeningStem ? isolatedPlayer:source}
-    var playerName:String {original ? (listeningStem ? "分离钢琴":"原曲"):"教学钢琴"}
+    var comparisonSource:ComparisonSource {original ? (listeningStem ? .stem:.recording):.piano}
+    var comparisonSources:[ComparisonSource] {
+        ComparisonSource.allCases.filter {item in
+            switch item {
+            case .recording:return source != nil
+            case .stem:return isolatedPlayer != nil
+            case .piano:return true
+            }
+        }
+    }
     @ObservationIgnored private var source:AVAudioPlayer?
     @ObservationIgnored private var job:Progress?
     @ObservationIgnored private var audioRevision=0
@@ -568,7 +585,7 @@ enum HandDisplay:String,CaseIterable {
         let entry=score.notes.first{score.initialTracks.contains($0.track)}?.start ?? 0
         time=score.isPianoLine ? max(0,score.exerciseTime-0.55):score.printed != nil || score.pianoExcerpt || score.isCover ? max(0,entry-0.55):0
         pedalMode=score.study?.usesPedal == false ? .off:.auto
-        rate=1;loop=false;a=0;b=score.duration;framing=nil;choosingEnd=false
+        rate=1;loop=false;a=0;b=score.duration;framing=nil
         if let study=score.study {
             oct=study.leftOnly || study.splitKeys ? 3:4
             if let bassStudy {time=score.time(beat:Double(bassStudy.bar*4))}
@@ -642,21 +659,20 @@ enum HandDisplay:String,CaseIterable {
         }
     }
     func soundLevels(){source?.volume=volume;isolatedPlayer?.volume=volume;audio.set(volume:volume,ambience:room.mix)}
-    func compare(stem:Bool=false,piano:Bool=false,fromPhrase:Bool=false) {
-        let useRecording = !piano && (song.isPianoLine || !original)
-        guard !useRecording || (stem ? isolatedPlayer:source) != nil else {flash("这条录音无法播放");return}
+    func compare(_ selection:ComparisonSource,fromPhrase:Bool=false) {
+        guard comparisonSources.contains(selection) else {flash("这条录音无法播放");return}
         pause()
         if mode != .show {changeMode(.show)}
-        original=useRecording;listeningStem=useRecording && stem
+        original=selection != .piano;listeningStem=selection == .stem
         if original && rate<0.5 {changeRate(0.5)}
         if fromPhrase {
-            if segment != nil {time=a;resetPractice()}
+            if loop {time=a;resetPractice()}
             else {
                 let t=song.exerciseTime
                 range(max(0,t-0.35),min(song.duration,t+5.65))
             }
         }
-        flash("试听 · "+playerName)
+        flash("试听 · "+comparisonSource.rawValue)
         play()
     }
     func rebuild(keepTail:Bool=false,startPractice:Bool=false) {
@@ -866,31 +882,31 @@ enum HandDisplay:String,CaseIterable {
         if original {playback?.rate=Float(rate)}
         if sequenced {audio.speed(rate)}
     }
-    func range(_ start:Double,_ end:Double,activate:Bool=true) {
-        let was=playing
+    private func pauseForTimelineChange(leavingLoop:Bool)->Bool {
+        let wasPlaying=playing
+        if leavingLoop && segment != nil {
+            // A phrase waiting for a key is also "playing". Moving out of
+            // that phrase must not start an audible full-song demonstration.
+            let demonstrating=wasPlaying && mode == .show
+            exitSegment()
+            return demonstrating && mode == .show
+        }
         pause();save()
-        segment=nil;route=nil
-        a=max(0,min(start,song.duration-0.15));b=min(song.duration,max(a+0.15,end))
-        loop=activate;choosingEnd=false
+        return wasPlaying
+    }
+    func range(_ start:Double,_ end:Double) {
+        let was=pauseForTimelineChange(leavingLoop:true)
+        let span=loopBounds(start,end)
+        a=span.lowerBound;b=span.upperBound;loop=true
         time=a;resetPractice()
         if was {play()}
     }
-    func section(_ beats:Double=8) {
-        let metric=PracticeMeter(song.meter)
-        let bar=Double(metric.pulses)*metric.quarters
-        let beat=max(0,floor((song.beat(at:time)+0.08)/bar)*bar)
-        range(song.time(beat:beat)-0.042,song.time(beat:beat+beats*metric.quarters)-0.042)
-    }
     func cancelLoop() {
+        if segment != nil {exitSegment();return}
         let resume=loop && sequenced && playing
         if resume {pause()}
-        loop=false;choosingEnd=false
+        loop=false
         if resume {play()}
-    }
-    func loopButton() {
-        if loop {cancelLoop()}
-        else if b-a<song.duration-0.01 && !choosingEnd {range(a,b)}
-        else {section()}
     }
     func toggle(){
         if audioFailed && !loading {prepareAudio();return}
@@ -946,9 +962,8 @@ enum HandDisplay:String,CaseIterable {
         tick()
     }
     func seek(_ newTime:Double,leaveLoop:Bool=false) {
-        let was=playing
-        pause();save()
-        if leaveLoop {loop=false;choosingEnd=false;route=nil}
+        let was=pauseForTimelineChange(leavingLoop:leaveLoop)
+        if leaveLoop {loop=false;route=nil}
         time=max(lower,min(upper,newTime));resetPractice()
         if was {play()}
     }

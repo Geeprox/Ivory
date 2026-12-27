@@ -137,6 +137,10 @@ extension Lesson {
         studyRun(.show)
         earPreview=playing
     }
+    func selectStudy(_ study:Study) {
+        if song.study==study {curriculum=false}
+        else {load(study.score)}
+    }
     func studyRun(_ mode:Mode) {
         guard let study=song.study else {return}
         if mode != .show && needsHarmony() {return}
