@@ -95,6 +95,11 @@ enum LinkedScores {
                   info.isSymbolicLink != true else {files.skipDescendants();continue}
             if info.isDirectory==true {
                 let name=file.lastPathComponent.lowercased()
+                if file.pathExtension.lowercased()=="band" {
+                    if files.level>1 {scores.append(file)}
+                    files.skipDescendants()
+                    continue
+                }
                 if files.level>=6 || name=="pop909" || (files.level==1 && name.count==3 && Int(name) != nil) {
                     files.skipDescendants()
                 }
@@ -122,6 +127,7 @@ struct PerformanceItem:Identifiable {
     var reduceTracks=false
     var downloaded:URL?
     var quality:EditionQuality?
+    var workKey:String?
     // Keep original filenames and editions searchable even when the visible
     // subtitle describes the music rather than an internal export name.
     var practiceSubtitle:String?
@@ -152,6 +158,7 @@ struct PerformanceItem:Identifiable {
     private var preference:Preference {
         if estimated {return needsAnalysis ? .transcribe:.estimate}
         if isPop {return reduceTracks ? .prepared:.tracks}
+        if workKey != nil,let quality,quality.events<8 {return .excerpt}
         if let q=quality,q.compared {
             if q.complete {return .complete}
             if q.referenceID != nil && q.unplayable<=0.01 {return .matching}
@@ -398,6 +405,10 @@ struct PerformanceLibrary {
     private static func playableFile(_ file:URL)->Bool {
         let ext=file.pathExtension.lowercased()
         if LinkedScores.remote(file) {return true}
+        if ext=="band" {
+            guard let info=try? file.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]) else {return false}
+            return info.isDirectory==true && info.isSymbolicLink != true
+        }
         guard let attrs=try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
               attrs.isRegularFile==true,attrs.isSymbolicLink != true,let size=attrs.fileSize,size>14,
               FileManager.default.isReadableFile(atPath:file.path) else {return false}
@@ -481,7 +492,7 @@ struct PerformanceLibrary {
                     byID[code]=Self.popItem(item,.pop(root,item));collected=true
                 }
             }
-            else if chosen.contains(path),(["mid","midi"]+MusicXML.formats).contains(root.pathExtension.lowercased()),
+            else if chosen.contains(path),(["mid","midi","band"]+MusicXML.formats).contains(root.pathExtension.lowercased()),
                     Self.playableFile(root) {
                 named.append(root);collected=true
             }
@@ -515,7 +526,7 @@ struct PerformanceLibrary {
             let variant=stem.hasPrefix(title) ? String(stem.dropFirst(title.count)).trimmingCharacters(in:CharacterSet(charactersIn:" -·")):""
             let artist=titles[title]?.artist ?? (stem.contains(" - ") ? stem.components(separatedBy:" - ")[0]:"")
             let inferred=parsed?.isCover==true && parsed?.referenceName==nil
-            let kind=xml ? "MusicXML":inferred ? "音频估谱":parsed?.referenceName ?? "MIDI"
+            let kind=xml ? "MusicXML":key.lowercased().hasSuffix(".band") ? "GarageBand":inferred ? "音频估谱":parsed?.referenceName ?? "MIDI"
             var quality:EditionQuality?
             if let parsed,!inferred {
                 let code=titles[title]?.id
@@ -528,6 +539,12 @@ struct PerformanceLibrary {
             let detail=[artist,variant.isEmpty ? parent:variant,origin].filter{!$0.isEmpty}.joined(separator:" · ")
             var result=PerformanceItem(id:key,title:title,subtitle:detail,source:source,
                                        terms:PopScore.songTerms(title,artist),estimated:inferred,quality:quality)
+            if !inferred,let work=HostedScore.localWork(stem) {
+                // Preserve the movement in the visible title as well as in
+                // the grouping key. A filename alone never verifies notes.
+                result=PerformanceItem(id:key,title:work.title,subtitle:detail,source:source,
+                    terms:stem+" "+work.searchable,quality:quality,workKey:work.workKey)
+            }
             if let parsed,parsed.isCover {
                 let content=parsed.practiceDetail
                 let length=quality.map{$0.compared && $0.coverage<0.8}==true ? "片段":""
@@ -621,8 +638,23 @@ struct PerformanceLibrary {
             text.isEmpty || names.contains($0.title) || HostedScore.matches($0.terms,text)
         }:[]
         let matchedTitles=Set(audioMatches.map(\.groupKey))
-        if scope == .all || scope == .personal || songs {
+        let classicScope=scope == .all || scope == .classic || scope == .personal
+        let catalog=classicScope ? HostedScore.find(text):[]
+        let explicitSource=text.lowercased().split(whereSeparator:\.isWhitespace).contains{
+            ["mutopia","asap","musicxml","midi"].contains(String($0))
+        }
+        var works=Set(catalog.map(\.workKey))
+        if classicScope || songs {
             for item in local {
+                if let key=item.workKey,!songs {
+                    let fields=item.title+" "+item.subtitle+(explicitSource ? "":" "+item.terms)
+                    guard (!explicitSource && works.contains(key)) || text.isEmpty || HostedScore.matches(fields,text)
+                    else {continue}
+                    append(item,group:"hosted/"+key)
+                    works.insert(key)
+                    continue
+                }
+                if scope == .classic {continue}
                 if scope == .personal && item.estimated {continue}
                 let match=matchedTitles.contains(item.groupKey)
                 guard match || (!songs && (text.isEmpty || names.contains(item.title) ||
@@ -650,9 +682,12 @@ struct PerformanceLibrary {
                 append(item,group:group)
             }
         }
-        if scope == .all || scope == .classic || scope == .personal {
+        if classicScope {
             let saved=discovered.filter{text.isEmpty || HostedScore.matches($0.searchable,text)}
-            let matches=saved+online+HostedScore.find(text)
+            // If one source alone knows the alias, include the same
+            // movement's offline editions as well. Respect source filters.
+            let related=explicitSource || text.isEmpty ? []:works.sorted().flatMap{HostedScore.related(to:$0)}
+            let matches=saved+online+catalog+related
             var seen=Set<String>()
             for entry in matches where seen.insert(entry.id).inserted && (!downloadedOnly || downloads[entry.id] != nil || shelf.bundled(entry) != nil) {
                 let file=downloads[entry.id]

@@ -39,9 +39,10 @@ enum MIDIReader {
     static func read(_ file:URL) throws -> Score {
         var url=file
         if file.pathExtension.lowercased()=="band" {
+            if let project=try? GarageProject.read(file) {return project}
             let stem=file.deletingPathExtension()
             guard let midi=["mid","midi","MID","MIDI"].map({stem.appendingPathExtension($0)}).first(where:{FileManager.default.fileExists(atPath:$0.path)}) else {
-                throw ImportError.bad("未找到同名 MIDI。请选择 .mid 或 .midi 文件。Ivory 无法直接读取 GarageBand 工程内的录音。")
+                throw ImportError.bad("未能读取工程内的乐器音符。请打开导出的 MIDI，纯录音可导入混音音频。")
             }
             url=midi
         }
@@ -52,7 +53,7 @@ enum MIDIReader {
         if file != url {score.openingNote="已读取同目录的 \(url.lastPathComponent)。工程内后续改动需重新导出。"}
         return score
     }
-    private struct Event {
+    struct Event {
         let start:Int, pitch:Int, velocity:Int, channel:Int
         var end:Int=0, release:Int=0
     }
@@ -136,6 +137,11 @@ enum MIDIReader {
                 parts.append(events.filter{$0.channel==ch})
             }
         }
+        return try assemble(title:title,division:division,marks:marks,meter:meter,openingKey:openingKey,
+                            names:names,sounds:sounds,parts:parts,pedals:pedals,data:data)
+    }
+    static func assemble(title:String,division:Int,marks:[Int:Int],meter:String,openingKey:ScoreKey?,
+                         names:[String],sounds:[Instrument],parts:[[Event]],pedals:[[(Int,Bool)]],data:Data?)throws->Score {
         guard !parts.isEmpty else {throw ImportError.bad("文件中没有可播放的音符。")}
         var tempos=[Tempo](), lastTick=0, elapsed=0.0, us=500000
         for t in marks.keys.sorted() {

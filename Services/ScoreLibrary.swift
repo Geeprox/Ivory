@@ -219,7 +219,7 @@ struct HostedScore:Identifiable,Sendable {
     static let origin=URL(string:"https://github.com/fosfrancesco/asap-dataset")!
     static let license=URL(string:"https://creativecommons.org/licenses/by-nc-sa/4.0/")!
     static func nearby(_ source:URL?,recent:[String],lessons:URL?=nil)->[URL] {
-        let formats=MusicXML.formats+["mid","midi"]
+        let formats=MusicXML.formats+["mid","midi","band"]
         var files=[URL]()
         if let source {
             let folder=source.deletingLastPathComponent()
@@ -233,7 +233,7 @@ struct HostedScore:Identifiable,Sendable {
         if let lessons,let entries=try? FileManager.default.contentsOfDirectory(at:lessons,
                 includingPropertiesForKeys:[.isRegularFileKey],options:.skipsHiddenFiles) {
             files+=entries.filter{formats.contains($0.pathExtension.lowercased()) &&
-                (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true}
+                ($0.pathExtension.lowercased()=="band" || (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true)}
                 .sorted{$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending}
         }
         var seen=Set<URL>()
@@ -289,6 +289,27 @@ struct HostedScore:Identifiable,Sendable {
         return items.sorted{(first.firstIndex(of:$0.id) ?? 99,$0.id)<(first.firstIndex(of:$1.id) ?? 99,$1.id)}
     }()
     static let catalog=mutopia+all
+    // A translated title may omit a movement number, or denote more than
+    // one work. Accept only an exact, unambiguous title with composer or
+    // a full movement title. Do not join bare opus numbers or nicknames.
+    private static let localTitles:[String:Self] = {
+        var byName=[String:Self](),ambiguous=Set<String>()
+        for entry in catalog {
+            let composer=entry.composer.components(separatedBy:" · ")[0]
+            var names=[composer+entry.title,entry.title+composer]
+            if entry.title.contains("乐章") || entry.title.contains("BWV ") {names.append(entry.title)}
+            for name in names {
+                let key=normalize(name)
+                if let other=byName[key],other.workKey != entry.workKey {ambiguous.insert(key)}
+                else {byName[key]=entry}
+            }
+        }
+        for key in ambiguous {byName[key]=nil}
+        return byName
+    }()
+    static func localWork(_ stem:String)->Self? {localTitles[normalize(PianoEdition.split(stem).title)]}
+    private static let editions=Dictionary(grouping:catalog,by:\.workKey)
+    static func related(to key:String)->[Self] {editions[key] ?? []}
     private static let index=catalog.map { item in
         (text:normalize(item.searchable),numbers:Set(item.searchable.split(whereSeparator:{!$0.isNumber}).map(String.init)))
     }

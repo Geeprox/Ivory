@@ -576,20 +576,25 @@ import Metal
         piece.song=score;piece.focus=score.initialTracks;piece.version = .playable;piece.ready=true
         piece.rebuild(startPractice:true)
         guard piece.segment != nil,!piece.cues.isEmpty,piece.mode == .wait else {throw ImportError.bad("Open first phrase from a lesson")}
-        piece.pause();piece.loop=false;piece.mode = .show;piece.rebuild()
+        guard piece.rate==0.5,piece.motion?.practiceSpeed==0.5 else {throw ImportError.bad("First phrase not paced at practice speed")}
+        piece.pause();piece.loop=false;piece.mode = .show;piece.changeRate(1);piece.rebuild()
         let changed=piece.notes.filter{piece.voiced[$0.id]?.velocity != $0.velocity}
         guard !changed.isEmpty,piece.voiced.count==piece.notes.count else {throw ImportError.bad("No phrase shape for offline piano")}
         let originalEnds=piece.notes.map(\.end)
         piece.changeRate(0.5);piece.play()
         let slowEnds=Dictionary(uniqueKeysWithValues:piece.notes.map{($0.id,$0.end)})
-        guard piece.playing,zip(piece.notes,originalEnds).allSatisfy({$0.end>=$1}),
+        guard piece.playing,piece.notes.map(\.end) != originalEnds,zip(piece.notes,originalEnds).allSatisfy({$0.end>=$1}),
               piece.stream.allSatisfy({slowEnds[$0.id]==$0.end}),
               piece.cues.flatMap(\.notes).allSatisfy({slowEnds[$0.id]==$0.end}),
               piece.voiced.values.allSatisfy({slowEnds[$0.id]==$0.end}) else {
             throw ImportError.bad("Slow motion and piano releases disagree")
         }
-        piece.changeRate(1);piece.pause();piece.play();piece.pause()
-        guard piece.notes.map(\.end)==originalEnds else {throw ImportError.bad("Speed changes accumulated release drift")}
+        for rate in [1.0,0.75,0.5,1.0] {
+            piece.changeRate(rate);piece.pause();piece.play()
+            if rate==1 && piece.notes.map(\.end) != originalEnds {throw ImportError.bad("Speed changes accumulated release drift")}
+            if rate==0.5 && !piece.notes.allSatisfy({slowEnds[$0.id]==$0.end}) {throw ImportError.bad("Half speed drift")}
+        }
+        piece.pause()
         let clock=piece.demonstrationClock
         for t in stride(from:0.0,to:score.duration,by:0.01) {
             guard abs(clock.score(clock.play(t))-t)<1e-5,abs(clock.play(t)-t)<0.01001,clock.play(t+0.01)>clock.play(t)
@@ -1423,6 +1428,7 @@ import Metal
             try checkLibraryDrop(root)
             try checkWaitingDemo(root)
             try checkDirectPractice(root)
+            try checkSourceStage(root)
             // Keep the synchronous main run loop available for the timed
             // preview assertions below, including after asynchronous reads.
             var result:Result<Void,Error>?
@@ -1432,7 +1438,6 @@ import Metal
             }
             while result==nil {RunLoop.main.run(until:Date().addingTimeInterval(0.015))}
             try result!.get()
-            try checkSourceStage(root)
             try testPrintedMusic(root)
             if ProcessInfo.processInfo.environment["IVORY_COACH_DEBUG"]=="1" {return}
             try checkReading(root)

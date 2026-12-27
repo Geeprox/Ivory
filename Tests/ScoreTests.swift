@@ -49,6 +49,41 @@ private actor EditionAudio {
     static func check(_ ok:Bool,_ label:String)throws {
         if !ok {throw ImportError.bad(label)}
     }
+    static func checkProject(_ root:URL)async throws {
+        let band=root.appendingPathComponent("direct/Bridge.band",isDirectory:true)
+        let listing=PerformanceLibrary(linked:[band]).search("Bridge",in:.personal)
+        guard let item=listing.returnItem else {throw ImportError.bad("Missing direct project")}
+        let score=try await item.read()
+        try check(score.url==band && score.tracks.count==1 && score.notes.count==2 &&
+                  score.notes.map(\.start)==[0,0.5] && score.notes.map(\.end)==[0.25,1.0] &&
+                  score.notes.map(\.release)==[0.375,1.25] && score.pedalEvents.count==4,
+                  "GarageBand regions, timing or pedal")
+        let bytes=try Data(contentsOf:band.appendingPathComponent("Alternatives/000/ProjectData"))
+        for prefix in [0,17,39,bytes.count-1] {
+            let bad=try? GarageProject.decode(bytes.prefix(prefix),title:"",meter:"4/4",bpm:90)
+            try check(bad==nil,"Accepted partial project")
+        }
+        let file=PracticeFiles.midi.deletingPathExtension().appendingPathExtension("band")
+        if ProcessInfo.processInfo.environment["IVORY_BAND_COMPARE"]=="1" {
+            let native=try GarageProject.read(file),export=try MIDIReader.read(PracticeFiles.midi)
+            try check(native.url==file && native.tracks.count==export.tracks.count &&
+                      native.notes.count==export.notes.count && native.tempos.count==export.tempos.count,"project structure")
+            var worst=0.0
+            for (a,b) in zip(native.notes,export.notes) {
+                guard a.track==b.track && a.pitch==b.pitch && a.velocity==b.velocity else {
+                    throw ImportError.bad("Unexpected track, pitch or velocity in local project")
+                }
+                worst=max(worst,abs(a.start-b.start),abs(a.end-b.end),abs(a.release-b.release))
+            }
+            try check(worst<0.0001,"GarageBand time drift \(worst)")
+            let linked=PerformanceLibrary(linked:[file])
+            guard let match=linked.search(native.title,in:.personal).returnItem else {throw ImportError.bad("Missing project in finder")}
+            let opened=try await match.read()
+            try check(opened.url==file && opened.initialTracks==[6,7] && !opened.isAudio,"project opened through MIDI fallback")
+            print("PASS direct project",native.tracks.count,"tracks",native.notes.count,"notes",native.tempos.count,"tempos, max seconds",worst)
+        }
+        print("PASS multiple regions, variable tempo, partial project and pedal")
+    }
     static func checkRawClock(_ root:URL)throws {
         let score=try MIDIReader.read(root.appendingPathComponent("clock-probe.mid"))
         try check(score.notes.count==2000 && score.tempos.count==2 && score.pedalEvents.count==4000,
@@ -237,6 +272,7 @@ private actor EditionAudio {
         }
         print("PASS 168 offline editions decoded, network forbidden")
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
+        try await checkProject(root)
         let cloud=root.appendingPathComponent("CloudFixture",isDirectory:true)
         try FileManager.default.createDirectory(at:cloud,withIntermediateDirectories:true)
         let drive=cloud.appendingPathComponent("POP909.zip")
@@ -490,13 +526,24 @@ private actor EditionAudio {
                 try check(result.groups[0].others.last?.subtitle.contains("校订版")==true,"truncated edition remains available")
             }
         }
-        let classics=PerformanceLibrary(shelf:testShelf)
+        let offlineClassics=ScoreShelf(includesRecital:true,directory:testShelf.directory)
+        let classics=PerformanceLibrary(shelf:offlineClassics)
         let preludes=classics.search("肖邦 28 4",in:.classic).groups.filter{$0.first.subtitle.contains("Op. 28 No. 4")}
         try check(preludes.count==1 && preludes.first?.others.count==1,"collapse different printings of one prelude")
         let bach=classics.search("巴赫 848",in:.classic).groups
         try check(bach.count==2 && bach.contains{$0.others.count>0},"keep fugues separate from preludes")
         let sonatas=classics.search("悲怆奏鸣曲",in:.classic).groups
-        try check(sonatas.count==3,"keep distinct sonata movements")
+        try check(sonatas.count==3 && sonatas.allSatisfy{$0.first.bundled && $0.others.contains{$0.id.contains("Sonatas/8-")}},
+                  "find alternate names without combining movements")
+        let homeMovement=root.appendingPathComponent("贝多芬 - 悲怆奏鸣曲 · 第二乐章.mid")
+        try one.write(to:homeMovement)
+        let catalog=PerformanceLibrary(files:[homeMovement],shelf:offlineClassics)
+        let second=catalog.search("悲怆 第二乐章",in:.personal).groups
+        try check(second.count==1 && second.first?.first.id=="hosted/mutopia/295" &&
+                  second.first?.others.contains(where:{$0.id==homeMovement.path})==true,
+                  "local exercise fragment replaced the full offline second movement")
+        try check(HostedScore.localWork("即兴曲 · 第 1 首")==nil && HostedScore.localWork("悲怆奏鸣曲")==nil,
+                  "incomplete classical title assigned to a movement")
         let editions=["花海-和声版.mid","花海-校订版.mid","花海-演奏版.mid"].map{root.appendingPathComponent($0)}
         for url in editions {try one.write(to:url)}
         let lookup=PerformanceLibrary(files:editions+[editions[0]])
@@ -625,7 +672,7 @@ private actor EditionAudio {
         for url in lessons where MusicXML.formats.contains(url.pathExtension.lowercased()) {
             let example=try MusicXML.read(url)
             let keys=Fingering.arrange(example,tracks:example.initialTracks,version:.original)
-            print("Local exercise",example.title,keys.map{($0.label,$0.finger)})
+            print("Local exercise",keys.count,"notes")
             try check(!keys.isEmpty && keys.count==example.notes.count && keys.allSatisfy{(1...5).contains($0.finger)},"local lesson")
         }
         if FileManager.default.fileExists(atPath:PracticeFiles.midi.path) {
@@ -633,7 +680,7 @@ private actor EditionAudio {
             print("GarageBand",song.isNight,song.tracks.count)
             let piano=try MIDIReader.pianoExcerpt(PracticeFiles.midi)
             let line=Fingering.arrange(piano,tracks:piano.initialTracks,version:.line)
-            print("MIDI piano",line.count,line.prefix(12).map{($0.label,$0.start,$0.finger)})
+            print("MIDI piano",line.count,"notes")
             let opening=line.filter{(43.3...44.1).contains($0.start)}
             try check(piano.initialTracks==[6,7] && Score.fivePosition(opening)==0..<5 && Set(opening.map(\.start)).count==5,"preserve separate attacks")
             try check(opening.map(\.finger)==[1,3,2,1,5],"five-key position")

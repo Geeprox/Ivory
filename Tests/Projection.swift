@@ -19,6 +19,7 @@ import MetalKit
         let renderer=try Renderer(device,source:URL(fileURLWithPath:"Resources/Ivory.metal"))
         let motion=Motion(notes)
         var input=StageInput(time:6.3,notes:notes,motion:motion,opacity:0,numbers:false,hints:false)
+        var comparisons=[(String,StageInput)]()
         func frame(_ t:Double)->Performance {
             var test=input; test.time=t
             return Performance(test,size:size)
@@ -39,12 +40,46 @@ import MetalKit
         let dense=Performance(StageInput(time:6.1,notes:voices,motion:rapidPath,names:true),size:size)
         guard dense.caption.contains(where:{$0.id==1}),dense.keyData[33].x>0.9 else {throw ImportError.bad("Lost long bass")}
         var samples=0,marks=0,maximum:Float=0
-        for path in args.dropFirst(3) {
+        for (index,path) in args.dropFirst(3).enumerated() {
             let score=try MIDIReader.read(URL(fileURLWithPath:path))
             let keys=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
             let route=Motion(keys,simplify:true,pedalEvents:score.pedalEvents)
             let track=route.apply(keys)
             let timing=PhraseClock(track,score:score)
+            if label=="hands" {
+                // Reuse identical score instants and player lens for the
+                // two tempos. Keep diagnostic stills inside the task cache.
+                var slow=route
+                let adjusted=slow.pace(0.5)
+                let slowTrack=slow.apply(keys)
+                var widest:Float=0,fastest:Float=0,rest=0.0
+                var examples=[String:Double]()
+                for side in [route.left,route.right] {
+                    for frame in side {
+                        let x=frame.notes.map(\.x)
+                        if let lo=x.min(),let hi=x.max(),hi-lo>widest {
+                            widest=hi-lo;examples["grip"]=frame.t+0.025
+                        }
+                    }
+                    for (a,b) in zip(side,side.dropFirst()) {
+                        let end=a.notes.map(\.end).max() ?? a.t
+                        let speed=simd_distance(a.wrist,b.wrist)/Float(max(0.01,b.t-a.t))
+                        if speed>fastest {
+                            fastest=speed;examples["leap"]=(end+b.t)*0.5
+                        }
+                        if b.t-end>rest {
+                            rest=b.t-end;examples["rest"]=(end+b.t)*0.5
+                        }
+                    }
+                }
+                if let hold=track.max(by:{(adjusted[$0.id]?.end ?? $0.end)-$0.end < (adjusted[$1.id]?.end ?? $1.end)-$1.end}),
+                   let longer=adjusted[hold.id] {examples["hold"]=(hold.end+longer.end)*0.5}
+                for (kind,t) in examples.sorted(by:{$0.key<$1.key}) {
+                    let prefix="-\(index)-"+kind
+                    comparisons.append((prefix+"-1",StageInput(time:t,notes:track,motion:route,rolls:false)))
+                    comparisons.append((prefix+"-05",StageInput(time:t,notes:slowTrack,motion:slow,rolls:false)))
+                }
+            }
             let pitches=Dictionary(uniqueKeysWithValues:track.map{($0.id,$0.pitch)})
             var last=[Int:V2]()
             for i in 0..<Int(score.duration*60) {
@@ -137,6 +172,7 @@ import MetalKit
                 try still(1,"-\(mode.rawValue)-\(pitch)")
             }
         }
-        print("device",device.name,"frames ready")
+        for (name,pose) in comparisons {input=pose;try still(1,name)}
+        print("device",device.name,"frames ready, hand comparisons",comparisons.count/2)
     }
 }

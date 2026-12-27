@@ -52,7 +52,13 @@ enum ComparisonSource:String,CaseIterable {
                   let info=try? url.resourceValues(forKeys:[.isDirectoryKey,.isRegularFileKey,.isPackageKey,.isSymbolicLinkKey]),
                   info.isSymbolicLink != true else {return false}
             if info.isDirectory==true {
-                guard info.isPackage != true,url.pathExtension.lowercased() != "band" else {return false}
+                if url.pathExtension.lowercased()=="band" {
+                    if findingScore {continue}
+                    guard urls.count==1 else {return false}
+                    open(url)
+                    return true
+                }
+                guard info.isPackage != true else {return false}
                 if url.lastPathComponent.lowercased().hasPrefix("pop909") {pop=true}
             } else if info.isRegularFile==true {
                 if url.pathExtension.lowercased()=="zip" {
@@ -456,7 +462,7 @@ enum ComparisonSource:String,CaseIterable {
         if loading {cancelImport()}
         waitingFile=nil
         let panel=NSOpenPanel()
-        panel.title="导入 MusicXML、MXL、MIDI、歌曲或 GarageBand 同名分轨"
+        panel.title="导入乐谱、歌曲或 GarageBand 工程"
         var allowed=(["mid","midi","band"]+MusicXML.formats+SongReader.formats).compactMap{UTType(filenameExtension:$0)}
         if let garageBand=UTType("com.apple.garageband.project") {allowed.append(garageBand)}
         panel.allowedContentTypes=allowed
@@ -819,6 +825,9 @@ enum ComparisonSource:String,CaseIterable {
             sound+=notes.filter{mode == .show || !part.accepts($0)}.map{mode == .show ? voiced[$0.id] ?? $0:$0}
         }
         stream=sound.sorted{$0.start<$1.start}
+        // Opening or resuming a phrase chooses a speed after the initial
+        // fingering pass. Show the correct holds even before the first key.
+        if startPractice || resume != nil {paceHands(live:false)}
         if targets.isEmpty && mode != .show {mode = .show;flash("请先选择琴键范围内的音轨")}
         resetPractice()
         if running {play()}

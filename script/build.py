@@ -175,12 +175,19 @@ if mode=="--motion" and not entry.get("steps"):
     entry.update(command=" ".join(flags+[subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:])]),
                  purpose="Measure hand motion, landing accuracy and idle positions at 60 Hz",
                  outputs=[str(work/"Movement")])
+if mode=="--scores" and not entry.get("steps"):
+    entry.update(purpose="Validate local scores, GarageBand regions, ranking and practice without network",
+                 outputs=[str(work/"ScoreTests")])
+if mode=="--projection":
+    entry.update(purpose="Verify 88 keys and captions. Compare jumps, holds, chords and rests at two tempos",
+                 command=subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:]),
+                 outputs=[str(work/"Projection"),str(work/"*.png")])
 if mode=="--release-test" and not entry.get("steps"):
     flags=[k+"=1" for k in ("IVORY_C5","IVORY_MODEL_B","IVORY_TAILS") if os.getenv(k)=="1"]
     entry.update(command=" ".join(flags+[subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:])]),
                  purpose="Offline piano timing, pedal and release energy checks",
                  outputs=[str(work/"ReleaseTest")])
-for flag in ("IVORY_COACH_DEBUG","IVORY_VERIFY_EPHEMERAL","IVORY_TUTOR_ONLY"):
+for flag in ("IVORY_COACH_DEBUG","IVORY_VERIFY_EPHEMERAL","IVORY_TUTOR_ONLY","IVORY_BAND_COMPARE"):
     if os.getenv(flag)=="1":
         entry["command"]=flag+"=1 "+entry["command"]
         if entry.get("steps"):entry["steps"][-1]=entry["command"]
@@ -333,7 +340,7 @@ def main():
     plugins=Path(subprocess.check_output(["xcode-select","-p"],text=True).strip())/"Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins"
     if plugins.is_dir():compiler.extend(["-plugin-path",plugins])
     if mode=="--prepare-songs":
-        run(*compiler,"-Onone","-whole-module-optimization","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Phrases.swift","Services/MIDIReader.swift","Services/CoverReader.swift","Services/SongRecording.swift","script/PrepareSongs.swift","-o",work/"PrepareSongs")
+        run(*compiler,"-Onone","-whole-module-optimization","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Phrases.swift","Services/MIDIReader.swift","Services/GarageProject.swift","Services/CoverReader.swift","Services/SongRecording.swift","script/PrepareSongs.swift","-o",work/"PrepareSongs")
         run(work/"PrepareSongs",*sys.argv[2:])
         return
     def piano_bridge():
@@ -351,7 +358,7 @@ def main():
         run(*compiler,"-Onone","-whole-module-optimization",*piano_bridge(),
             "Services/Instrument.swift","Services/Grand.swift","Services/Sequence.swift",
             "Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Phrases.swift","Models/Pedal.swift",
-            "Services/MIDIReader.swift","Services/MusicXML.swift","Services/ScoreContainer.swift","Services/ScoreLibrary.swift",
+            "Services/MIDIReader.swift","Services/GarageProject.swift","Services/MusicXML.swift","Services/ScoreContainer.swift","Services/ScoreLibrary.swift",
             "Services/Mutopia.swift","Services/ScoreSearch.swift","Services/CoverReader.swift","Services/SongRecording.swift",
             "Services/EditionQuality.swift","Services/PerformanceLibrary.swift","Tests/ScoreTests.swift","-o",work/"ScoreTests")
         run(work/"ScoreTests",work,mode)
@@ -359,11 +366,11 @@ def main():
     if mode in ("--cadence","--projection"):
         audit=mode=="--projection"
         tool="Projection" if audit else "Cadence"
-        run(*compiler,"-O","-whole-module-optimization","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift","Stage/PianoView.swift","Stage/Renderer.swift","Services/MIDIReader.swift","Tests/"+tool+".swift","-o",work/tool)
+        run(*compiler,"-O","-whole-module-optimization","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift","Stage/PianoView.swift","Stage/Renderer.swift","Services/MIDIReader.swift","Services/GarageProject.swift","Tests/"+tool+".swift","-o",work/tool)
         run(work/tool,*([work] if audit else []),*sys.argv[2:])
         return
     if mode=="--motion":
-        run(*compiler,"-O","-whole-module-optimization","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Pedal.swift","Services/MIDIReader.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift","-DMOVEMENT","Tests/Movement.swift","-o",work/"Movement")
+        run(*compiler,"-O","-whole-module-optimization","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Pedal.swift","Services/MIDIReader.swift","Services/GarageProject.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift","-DMOVEMENT","Tests/Movement.swift","-o",work/"Movement")
         run(work/"Movement",work,*sys.argv[2:])
         return
     if mode=="--hands":
@@ -392,7 +399,7 @@ def main():
         return
     if mode in ("--check-song","--benchmark"):
         if baseline and (work/"original.json").exists():sys.exit("Baseline already captured")
-        run(*compiler,"-O","-whole-module-optimization","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Services/SongReader.swift","Services/Isolation.swift","Services/PianoLine.swift","Services/PianoEvidence.swift","Services/PianoConsensus.swift","Services/MIDIReader.swift","Tests/Extract.swift","-o",work/"Extract")
+        run(*compiler,"-O","-whole-module-optimization","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Services/SongReader.swift","Services/Isolation.swift","Services/PianoLine.swift","Services/PianoEvidence.swift","Services/PianoConsensus.swift","Services/MIDIReader.swift","Services/GarageProject.swift","Tests/Extract.swift","-o",work/"Extract")
         run(work/"Extract",work,"--baseline" if baseline else mode)
         if baseline:
             shutil.copyfile(work/"line.json",work/"original.json")
@@ -409,7 +416,7 @@ def main():
         run(pop/"python/bin/python","-IB","Tests/ToneAudit.py",work)
         return
     if mode in ("--cover-preview","--expression-preview","--flow-preview"):
-        run(*compiler,"-O","-whole-module-optimization","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift","Stage/Renderer.swift","Stage/PedalCue.swift","Services/MIDIReader.swift","Tests/CoverPreview.swift","-o",work/"Preview")
+        run(*compiler,"-O","-whole-module-optimization","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift","Stage/Renderer.swift","Stage/PedalCue.swift","Services/MIDIReader.swift","Services/GarageProject.swift","Tests/CoverPreview.swift","-o",work/"Preview")
         if len(sys.argv)<5 or (len(sys.argv)-2)%3:sys.exit("Expected one or more MIDI start seconds triples")
         for i in range(2,len(sys.argv),3):
             run(work/"Preview",work,*sys.argv[i:i+3],env=dict(os.environ,IVORY_EXPRESSION=str(int(mode!="--cover-preview")),IVORY_FLOW=str(int(mode=="--flow-preview"))))
@@ -417,7 +424,7 @@ def main():
     if mode in ("--cover","--melody-render","--reference","--expression","--flow-audio"):
         compiler.append("Services/Sequence.swift")
         if len(sys.argv)<3:sys.exit("Pass local song paths after --cover")
-        run(*compiler,"-O","-whole-module-optimization",*bridge,"Services/Grand.swift","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Phrases.swift","Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift","Services/CoverReader.swift","Services/MIDIReader.swift","Tests/CoverTest.swift","-o",work/"CoverTest")
+        run(*compiler,"-O","-whole-module-optimization",*bridge,"Services/Grand.swift","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Phrases.swift","Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift","Services/CoverReader.swift","Services/MIDIReader.swift","Services/GarageProject.swift","Tests/CoverTest.swift","-o",work/"CoverTest")
         run(work/"CoverTest",work,*sys.argv[2:],env=dict(os.environ,IVORY_EXPRESSION=str(int(mode in ("--expression","--flow-audio"))),IVORY_CHECK_ONLY="1" if mode=="--flow-audio" else os.environ.get("IVORY_CHECK_ONLY","0"),IVORY_RENDER_AUDIT="1" if mode=="--melody-render" else "0",IVORY_REQUIRE_REFERENCE="1" if mode=="--reference" else "0"))
         return
     if mode=="--mixtures":
@@ -432,7 +439,7 @@ def main():
         else:run(work/"Pitch",work)
         return
     if mode=="--release-test":
-        compiler.extend(["Services/Sequence.swift","Services/MIDIReader.swift"])
+        compiler.extend(["Services/Sequence.swift","Services/MIDIReader.swift","Services/GarageProject.swift"])
         run(*compiler,"-O","-whole-module-optimization",*bridge,"Services/Grand.swift","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift","Tests/Release.swift","-o",work/"ReleaseTest")
         run(work/"ReleaseTest",work,*sys.argv[2:])
         return
@@ -529,6 +536,7 @@ def main():
         NSPrincipalClass="NSApplication",NSHighResolutionCapable=True,LSMinimumSystemVersion="14.0",
         CFBundleDevelopmentRegion="zh_CN",CFBundleLocalizations=["zh_CN"],NSHumanReadableCopyright="Ivory · DailyBits",
         CFBundleDocumentTypes=[
+            dict(CFBundleTypeName="GarageBand",CFBundleTypeRole="Viewer",LSHandlerRank="Alternate",LSTypeIsPackage=True,CFBundleTypeExtensions=["band"]),
             dict(CFBundleTypeName="MusicXML",CFBundleTypeRole="Viewer",LSHandlerRank="Alternate",CFBundleTypeExtensions=["musicxml","mxl","xml"]),
             dict(CFBundleTypeName="MIDI",CFBundleTypeRole="Viewer",LSHandlerRank="Alternate",CFBundleTypeExtensions=["mid","midi"]),
             dict(CFBundleTypeName="Audio",CFBundleTypeRole="Viewer",LSHandlerRank="Alternate",CFBundleTypeExtensions=["m4a","mp3","wav","flac","aif","aiff","caf","aac"])

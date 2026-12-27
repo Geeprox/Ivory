@@ -2,7 +2,35 @@
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 import sys
+import struct, plistlib
 base=Path(sys.argv[1])
+
+def garage_fixture():
+    directory=base/"direct"/"Bridge.band"/"Alternatives"/"000"
+    directory.mkdir(parents=True,exist_ok=True)
+    (directory/"MetaData.plist").write_bytes(plistlib.dumps(dict(
+        SongSignatureNumerator=4,SongSignatureDenominator=4,BeatsPerMinute=120.0)))
+    def chunk(kind,group,body,version=1,identifier=0):
+        return struct.pack("<4sHIIIIHIQ",kind[::-1],version,group,4,identifier,0,2,0,len(body))+body
+    def row(*words):
+        return struct.pack("<IIII",*words)
+    end=row(241,0x3fffffff,0,0)
+    chunks=chunk(b"Song",0,b"",6)
+    chunks+=chunk(b"EvSq",3,row(96,39360,0,127)+row(600000,0x88400000,0,0)+end)
+    label=b"Grand Piano"
+    for number,shift in enumerate([0,960],1):
+        body=bytearray(297+len(label))
+        struct.pack_into("<I",body,8,number)
+        struct.pack_into("<H",body,16,len(label))
+        body[18:18+len(label)]=label
+        struct.pack_into("<I",body,len(body)-67,65535)
+        struct.pack_into("<i",body,len(body)-55,shift)
+        chunks+=chunk(b"MSeq",23,body,5)+chunk(b"Trak",23,b"",6)
+        event=row(144,38400,73<<24,60)+row(0,0x89000000,0,480)
+        pedals=row(176,38500,127<<24,64)+row(176,39120,0,64)
+        chunks+=chunk(b"EvSq",23,event+pedals+end,1,number)
+    (directory/"ProjectData").write_bytes(struct.pack("<I12xQ",0xabc04723,len(chunks))+chunks)
+garage_fixture()
 part='''<score-partwise version="4.0"><work><work-title>溪流</work-title></work>
 <part-list><score-part id="S"><part-name>Voice</part-name></score-part>
 <score-part id="P"><part-name>Piano</part-name></score-part></part-list>
