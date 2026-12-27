@@ -1,0 +1,160 @@
+import Foundation
+
+/// A short, reversible variation on the current piano part. The melody keeps
+/// its original note IDs, onset times and pitches in every comparison.
+struct Accompaniment {
+    enum Pattern:String,CaseIterable {
+        case bass="低音",block="柱式",broken="分解",written="原谱"
+        var action:String {
+            switch self {
+            case .bass:return "弹最低音"
+            case .block:return "一起轻弹"
+            case .broken:return "依次弹开"
+            case .written:return "左手轻，听旋律"
+            }
+        }
+        var tip:String {
+            switch self {
+            case .bass:return "先弹最低音，听它怎样托住旋律"
+            case .block:return "几个音一起落下，左手轻一点"
+            case .broken:return "把同一组音依次弹开，保持低音的拍点"
+            case .written:return "回到谱上的节奏，听清右手旋律"
+            }
+        }
+    }
+    struct Origin {
+        let part:Part,mode:Mode,rate:Double,time:Double,segment:Segment?
+        let returnTo:(mode:Mode,rate:Double)?
+        let pedal:PedalMode,octave:Int
+        let start:Double,end:Double,loop:Bool
+    }
+    struct Shape {
+        let start:Double,end:Double
+        let pitches:[Int]
+        var label:String {
+            let names=pitches.map(Keys.name).joined(separator:"  ")
+            return HarmonyGuide.symbol(pitches).map{$0+"  ·  "+names} ?? names
+        }
+    }
+    let origin:Origin
+    let interval:Range<Double>
+    let melody:[Note]
+    let shapes:[Shape]
+    let patterns:[Pattern:[Note]]
+    var pattern=Pattern.bass
+    var available:[Pattern] {Pattern.allCases.filter{patterns[$0] != nil}}
+    var scoreNotes:[Note] {
+        (melody+(patterns[pattern] ?? [])).sorted{($0.start,$0.id)<($1.start,$1.id)}
+    }
+    func label(at time:Double)->String {
+        guard pattern != .written,let shape=shapes.last(where:{$0.start<=time+0.04}) ?? shapes.first else {return ""}
+        return pattern == .bass ? Keys.name(shape.pitches[0]):shape.label
+    }
+
+    // Use only the actual left-hand pitches. A sparse or ambiguous figure
+    // keeps its bass; do not guess missing chord members from a passing tone.
+    static func figures(_ left:[Note],song:Score,until end:Double,reach:Float)->[Shape] {
+        let meter=PracticeMeter(song.meter)
+        let width=Double(meter.pulses)*meter.quarters
+        let bars=song.printed?.bars ?? []
+        func bar(_ t:Double)->Int {
+            if !bars.isEmpty {return bars.lastIndex{$0<=t+0.015} ?? 0}
+            return Int(floor(song.beat(at:t+0.015)/width))
+        }
+        var groups=[[Note]]()
+        for cue in Cue.group(left) {
+            let prior=groups.last
+            let separate:Bool
+            if let prior,let first=prior.first {
+                let tones=Set(prior.map{$0.pitch%12})
+                let newBass=cue.notes.map(\.pitch).min() ?? first.pitch
+                let floor=prior.map(\.pitch).min() ?? first.pitch
+                let moved=newBass != floor && newBass<=floor+2
+                let elapsed=song.beat(at:cue.time)-song.beat(at:first.start)
+                let nextChord=cue.notes.count>1 || (moved && !tones.contains(newBass%12))
+                // A broken chord often returns to its middle note on the
+                // last beat. It has not established another bass.
+                separate=bar(first.start) != bar(cue.time) || nextChord ||
+                    (elapsed>=width*0.5-0.04 && newBass<=floor && tones.count>=2)
+            } else {separate=true}
+            if separate {groups.append([])}
+            groups[groups.count-1]+=cue.notes
+        }
+        return groups.indices.compactMap {i in
+            let group=groups[i]
+            let start=group[0].start
+            let stop=min(end,i+1<groups.count ? groups[i+1][0].start:end)
+            guard stop-start>0.09,let bass=group.map(\.pitch).min() else {return nil}
+            var seen=Set<Int>()
+            var keys=group.map(\.pitch).sorted().filter {seen.insert($0%12).inserted}
+            if keys.count>3 || (keys.count==3 && HarmonyGuide.symbol(keys)==nil) ||
+                Keys.x(keys.last!)-Keys.x(bass)>reach-0.25 {keys=[bass]}
+            // Respect written rests, including a rest before the next bar.
+            let release=min(stop,(group.map(\.end).max() ?? start)+0.15)
+            guard release-start>=0.09 else {return nil}
+            return Shape(start:start,end:release,pitches:keys)
+        }
+    }
+
+    init?(song:Score,notes:[Note],interval:Range<Double>,chord:MajorHarmony?,origin:Origin,technique:Technique) {
+        guard let first=notes.first,interval.upperBound-first.start>0.09 else {return nil}
+        self.origin=origin
+        self.interval=interval
+        var lead=notes.filter{!$0.left}
+        let left=notes.filter(\.left)
+        var shapes=[Shape]()
+        if let chord {
+            // One isolated voicing explicitly selected in the chord explorer.
+            guard let low=notes.map(\.pitch).min(),!chord.pitches.isEmpty,
+                  Cue.group(notes).allSatisfy({$0.notes.count==1}) else {return nil}
+            // The selected melody note can be higher than its neighbours.
+            // Move the complete voicing down, keeping its intervals intact.
+            var pitches=chord.pitches
+            while let high=pitches.max(),high>=low {pitches=pitches.map{$0-12}}
+            guard pitches.allSatisfy({$0>=21}) else {return nil}
+            lead=notes
+            for i in lead.indices {lead[i].left=false}
+            Fingering.assign(&lead,edits:[:],solo:true,technique:technique)
+            let end=min(interval.upperBound,song.time(beat:song.beat(at:first.start)+4))
+            shapes=[Shape(start:first.start,end:end,pitches:pitches)]
+        } else {
+            guard !lead.isEmpty,!left.isEmpty else {return nil}
+            shapes=Self.figures(left,song:song,until:interval.upperBound,reach:technique.reach.width)
+        }
+        guard !shapes.isEmpty else {return nil}
+        self.shapes=shapes
+        melody=lead
+        var parts=[Pattern:[Note]]()
+        if chord==nil {parts[.written]=left}
+        let track=left.first?.track ?? first.track
+        let firstID=(notes.map(\.id).max() ?? 0)+1
+        for pattern in [Pattern.bass,.block,.broken] {
+            var line=[Note]()
+            for shape in shapes {
+                let keys=shape.pitches
+                let broken=pattern == .broken && keys.count>1 && shape.end-shape.start>=0.16*Double(keys.count)
+                let count=broken || pattern == .block ? keys.count:1
+                let start=song.beat(at:shape.start),length=song.beat(at:shape.end)-start
+                for j in 0..<count {
+                    let onset=broken ? song.time(beat:start+length*Double(j)/Double(count)):shape.start
+                    let stop=broken ? song.time(beat:start+length*Double(j+1)/Double(count)):shape.end
+                    let release=stop-min(0.044,(stop-onset)*0.12)
+                    let pitch=keys[j]
+                    guard onset>=interval.lowerBound-0.0001,release>onset,
+                          !lead.contains(where:{$0.pitch<=pitch && $0.start<release && $0.end>onset}) else {continue}
+                    line.append(Note(id:firstID+line.count,track:track,pitch:pitch,velocity:j==0 ? 52:44,
+                                     start:onset,end:release,release:release,left:true))
+                }
+            }
+            guard !line.isEmpty else {continue}
+            if pattern != .bass && line.count<=shapes.count {continue}
+            if pattern == .block && !line.contains(where:{note in
+                line.contains{$0.id != note.id && $0.start==note.start}
+            }) {continue}
+            Fingering.assign(&line,edits:[:],solo:false,technique:technique)
+            parts[pattern]=line
+        }
+        guard parts[.bass]?.count==shapes.count,parts.count>1 else {return nil}
+        patterns=parts
+    }
+}

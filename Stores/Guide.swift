@@ -102,7 +102,7 @@ extension Lesson {
         return turnTip(cue) ?? song.study?.tip(cue)
     }
     var voicesEnabled:Bool {
-        version == .playable && technique.touch == .natural && focus==song.initialTracks && Voicing.supports(song)
+        accompaniment==nil && version == .playable && technique.touch == .natural && focus==song.initialTracks && Voicing.supports(song)
     }
     var demonstrationClock:PhraseClock {
         voicesEnabled
@@ -164,6 +164,7 @@ extension Lesson {
         return min(upper,next.map{$0-0.006} ?? song.duration,(notes.map(\.end).max() ?? last)+0.47)
     }
     func phrasePedal(_ line:[Note],until stop:Double)->PedalPlan {
+        if accompaniment != nil {return PedalPlan()}
         if song.study != nil || fullPedalPlan.recorded {return fullPedalPlan}
         return PedalPlan.make(line,events:[],focus:focus,duration:stop,bpm:song.tempo(at:line.first?.start ?? 0).bpm)
     }

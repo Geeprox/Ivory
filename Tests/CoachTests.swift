@@ -437,11 +437,11 @@ import Metal
         guard library.embeddedCount>0 else {throw ImportError.bad("No private scores indexed")}
         // The score suite checks every file. Exercise a bounded sample here
         // through the recommended edition, real reduction and input handler.
-        let examples=["pop/210","pop/063","pop/194","pop/791"]
+        let examples=["pop/210","pop/063","pop/194","pop/791","pop/516","pop/751","pop/761"]
         let sample=library.pop.sorted {
             (examples.firstIndex(of:$0.id) ?? examples.count,$0.id) <
             (examples.firstIndex(of:$1.id) ?? examples.count,$1.id)
-        }.prefix(4)
+        }.prefix(examples.count)
         for piece in sample {
             let app=Lesson(store:nil)
             app.volume=0
@@ -452,7 +452,7 @@ import Metal
                 throw ImportError.bad("Cannot practice embedded "+piece.id)
             }
             let score=try await choice.read()
-            app.load(score,start:.practice)
+            app.load(score,start:.practice,from:choice.id)
             guard app.mode == .wait,app.playing,app.segment?.phrase != nil,!app.findingScore,
                   let first=app.waiting,!first.pitches.isEmpty,app.stage.targets==first.pitches else {
                 throw ImportError.bad("No playable first cue in "+piece.id)
@@ -463,6 +463,30 @@ import Metal
             }
             app.pause()
             print("PASS embedded practice",piece.id,score.initialTracks.count,"tracks",app.phrases.count,"phrases")
+            if examples.suffix(3).contains(piece.id),app.hasTwoHands {
+                let previous=app.notes
+                app.learnBacking()
+                if app.accompaniment==nil,let id=app.phrases.first(where:{p in
+                    let phrase=app.cues[p.span].flatMap(\.notes)
+                    return phrase.contains(where:\.left) && phrase.contains(where:{!$0.left})
+                })?.id {
+                    app.choosePhrase(id)
+                    app.learnBacking()
+                }
+                guard let practice=app.accompaniment else {throw ImportError.bad("No accompaniment exercise for "+piece.id)}
+                for pattern in practice.available {
+                    app.setBacking(pattern,hand:.left,activity:.wait)
+                    let right=app.notes.filter{!$0.left}
+                    let melody=previous.filter{!$0.left && practice.interval.contains($0.start)}
+                    guard right.map(\.pitch)==melody.map(\.pitch),right.map(\.start)==melody.map(\.start),
+                          app.playing,!app.targets.isEmpty,app.targets.allSatisfy({$0.left && (1...5).contains($0.finger)}) else {
+                        throw ImportError.bad("Left exercise changed melody or lost its targets: "+piece.id)
+                    }
+                }
+                app.finishBacking()
+                guard app.notes.map(\.pitch)==previous.map(\.pitch),!app.playing else {throw ImportError.bad("Lost source score")}
+                print("PASS song accompaniment",piece.id,practice.available.map(\.rawValue),practice.melody.count)
+            }
             if piece.id=="pop/210" {
                 app.exitSegment()
                 guard app.mode == .show,!app.loop,app.rate==1 else {throw ImportError.bad("Finder exit left a practice mode active")}
@@ -785,6 +809,153 @@ import Metal
         p.pause()
         print("Mid-pedal entry skipped only the previous lift and required the next real press")
     }
+    @MainActor static func checkRepertoire() throws {
+        func check(_ ok:Bool,_ label:String)throws {
+            if !ok {throw ImportError.bad("Song practice: "+label)}
+        }
+        var score=Study.together.score
+        score.study=nil;score.title="Phrase test";score.notes=[]
+        score.tempos=[Tempo(beat:0,time:0.4,bpm:90),Tempo(beat:8,time:0.4+8*60.0/90,bpm:110)]
+        score.initialTracks=[0,1];score.duration=score.time(beat:16)+0.25
+        score.tracks=[0,1].map{Track(id:$0,name:"Piano",instrument:.piano,count:16,sourceName:"Piano")}
+        score.printed=PrintedScore(left:[0:false,1:true],order:[0,1],bars:(0..<4).map{score.time(beat:Double($0*4))})
+        for i in 0..<16 {
+            for track in 0...1 {
+                let t=score.time(beat:Double(i))
+                let pitch=track==0 ? [64,65,67,64][i%4]:[48,52,55,52][i%4]
+                score.notes.append(Note(id:score.notes.count,track:track,pitch:pitch,velocity:62,start:t,end:t+0.4,release:t+0.4))
+            }
+        }
+        let now=Date(timeIntervalSince1970:1_700_000_000)
+        func session(_ book:PracticeBook,at date:Date,source:Score?=nil)throws->Lesson {
+            let app=Lesson(store:nil)
+            app.book=PracticeBook(try JSONEncoder().encode(book.songs))
+            app.volume=0;app.song=source ?? score;app.focus=app.song.initialTracks;app.version = .original
+            app.finderSource=PracticeBook.id("test-song")
+            app.prepareSongSelection(restore:true)
+            app.rebuild(startPractice:true,resumeAt:date)
+            app.ready=true
+            return app
+        }
+        func play(_ app:Lesson,at date:Date,miss:Int?=nil,interrupted:Bool=false,mic:Bool=false) {
+            app.results.interrupted=interrupted;app.results.acoustic=mic
+            for i in app.segment!.span {
+                for n in app.cues[i].notes {
+                    if i==miss {app.results.omit(n);continue}
+                    app.results.hit(n,at:n.start,stamp:n.start/app.rate,rate:app.rate,free:app.mode == .wait)
+                    app.results.release(n.pitch,at:n.end/app.rate)
+                }
+            }
+            app.pause(finishing:true);app.assess(finished:true,at:date);app.report=true
+        }
+        let first=try session(PracticeBook(),at:now)
+        first.choosePhrase(1);first.changePart(.right);first.changeRate(0.75)
+        let resumed=try session(first.book,at:now)
+        try check(resumed.segment?.phrase==1 && resumed.part == .right && resumed.rate==0.75,"hand and rate")
+        try check(resumed.targets.allSatisfy{!$0.left} && resumed.cues.count==16,"projected hand")
+        var changed=score;changed.notes[3].pitch+=1
+        let other=try session(first.book,at:now,source:changed)
+        try check(other.part == .both && other.segment?.phrase==0 && other.rate==0.5,"different score reused progress")
+        resumed.startActivity(.tempo)
+        play(resumed,at:now,miss:5)
+        let weak=try session(resumed.book,at:now)
+        try check(weak.segment?.recovering==true && weak.segment?.span==4..<7 && weak.atDifficultSpot != nil,"restore weak group")
+        let moved=try session(resumed.book,at:now)
+        moved.choosePhrase(2)
+        guard let spot=moved.reviewChoices(at:now)[1] else {throw ImportError.bad("Lost previous error")}
+        moved.reviewPhrase(spot)
+        try check(moved.segment?.recovering==true && moved.segment?.span==4..<7,"select previous error from phrase list")
+        moved.changePart(.both)
+        try check(moved.reviewChoices(at:now).isEmpty,"wrong-hand weakness")
+        moved.selectVersion(.line);moved.choosePhrase(2);moved.changeRate(0.6)
+        let alternative=try session(moved.book,at:now)
+        try check(alternative.version == .line && alternative.rate==0.6 && alternative.segment?.phrase==2 &&
+            alternative.book.songs.contains{$0.key==weak.practiceKey && !$0.goals.isEmpty},"separate progress for the same source")
+        let changedSource=try session(moved.book,at:now,source:changed)
+        try check(changedSource.version == .original && changedSource.rate==0.5,"stale source applied its previous arrangement")
+        play(weak,at:now)
+        try check(weak.songStep == .whole,"return to original phrase")
+        weak.followSongStep()
+        try check(weak.segment?.span==4..<8 && weak.mode == .tempo && weak.rate==0.75,"restore full context")
+        play(weak,at:now)
+        try check(weak.songStep == .fade && weak.book.songs.first?.goals.isEmpty==true,"timed correction")
+        weak.followSongStep()
+        try check(!weak.stage.numbers && !weak.stage.labelsOn && weak.stage.rolls && !weak.stage.names,"reduce labels")
+        play(weak,at:now)
+        try check(weak.songStep == .recall,"recall prompt")
+        weak.followSongStep()
+        try check(weak.memory && weak.stage.notes.isEmpty && weak.countIn==2,"independent take")
+        play(weak,at:now)
+        try check(weak.songStep == .together,"hands together")
+        let day=now.addingTimeInterval(86400)
+        let early=try session(weak.book,at:day.addingTimeInterval(-1))
+        try check(!early.memory && early.reviewChoices(at:day.addingTimeInterval(-1)).isEmpty &&
+            early.reviewChoices(at:day)[1]?.retest==true,"early recall")
+        for i in 0..<3 {
+            let held=try session(weak.book,at:day)
+            try check(held.memory && held.part == .right && held.rate==0.75 && !held.playing,"delayed recall")
+            if i==0 {held.changeRate(0.5)}
+            play(held,at:day,interrupted:i==1,mic:i==2)
+            try check(held.book.songs.first?.goals.count==1,"weak evidence erased goal")
+        }
+        let due=try session(weak.book,at:day)
+        play(due,at:day)
+        try check(due.reviewNote=="隔天复测通过" && due.book.songs.first?.goals.isEmpty==true,"review credit")
+        due.followSongStep()
+        try check(due.part == .both && due.segment?.phrase==1,"combine at the same phrase")
+        due.startActivity(.memory);play(due,at:day)
+        try check(due.songStep == .join(2),"join prompt")
+        due.followSongStep()
+        try check(due.segment?.span==6..<10 && due.cues[6..<10].allSatisfy{$0.notes.count==2},"two beats each side across tempo change")
+        play(due,at:day)
+        due.followSongStep()
+        try check(due.segment?.phrase==2 && due.segment?.joining==nil && due.rate==0.75,"next full phrase")
+        print("PASS song coach: stored hand, speed, score change, missed group, recovery, fading, delayed recall and seamless joins")
+
+        due.oct=5
+        let old=due.notes,oldTime=due.time,previous=due.segment
+        let original=due.song.notes.map(\.pitch)
+        due.learnBacking()
+        guard let backing=due.accompaniment else {throw ImportError.bad("Missing accompaniment")}
+        try check(backing.available == [.bass,.block,.broken,.written] && due.part == .left,"left-hand patterns")
+        let melody=old.filter{!$0.left && backing.interval.contains($0.start)}
+        for pattern in backing.available {
+            due.setBacking(pattern,hand:.left,activity:.wait)
+            let right=due.notes.filter{!$0.left}
+            try check(right.map(\.pitch)==melody.map(\.pitch) && right.map(\.start)==melody.map(\.start),"melody changed")
+            try check(due.targets.allSatisfy(\.left) && due.targets.allSatisfy{(1...5).contains($0.finger)},"left targets")
+            try check(Set(due.notes.map(\.id)).count==due.notes.count && due.notes.allSatisfy{$0.end>$0.start},"valid notes")
+            if pattern == .block {try check(due.cues.first?.notes.count==3,"simultaneous triad")}
+            if pattern == .broken {try check(due.cues.count==3 && due.cues.allSatisfy{$0.notes.count==1},"broken chord")}
+        }
+        due.setBacking(.bass,hand:.left,activity:.wait);play(due,at:day)
+        try check(due.backingStep=="双手合起来","left practice to both")
+        due.followBackingStep()
+        try check(!due.report && due.playing && due.part == .both && due.targets.count==melody.count+1,"left plus right")
+        play(due,at:day);due.followBackingStep();play(due,at:day);due.followBackingStep()
+        try check(due.accompaniment?.pattern == .block && due.part == .left,"next texture")
+        due.exitSegment()
+        try check(due.accompaniment==nil && due.song.notes.map(\.pitch)==original && due.time==oldTime && due.segment?.span==previous?.span && due.rate==0.75 && due.oct==5 && !due.playing,"return to source")
+        var single=score
+        single.notes.removeAll{$0.track==1};single.initialTracks=[0]
+        let solo=try session(PracticeBook(),at:now,source:single)
+        let chord=MajorHarmony.choices(tonic:0,pitch:64)[0]
+        solo.learnBacking(chord:chord)
+        try check(solo.accompaniment?.available == [.bass,.block,.broken] && solo.targets.first?.pitch==chord.pitches.first,"chosen single voicing")
+        solo.finishBacking()
+        try check(solo.notes.allSatisfy{!$0.left} && solo.accompaniment==nil,"restore solo")
+        single.notes[1].pitch=53
+        let descending=try session(PracticeBook(),at:now,source:single)
+        descending.learnBacking(chord:chord)
+        try check(descending.accompaniment?.shapes.first?.pitches==chord.pitches.map{$0-12},"preserve intervals below descending melody")
+        descending.finishBacking()
+        var entryOnly=score
+        entryOnly.notes.removeAll{$0.track==1 && $0.start<score.time(beat:4)}
+        let intro=try session(PracticeBook(),at:now,source:entryOnly)
+        intro.changePart(.right);intro.startActivity(.memory);play(intro,at:now)
+        try check(intro.songStep == .join(1),"do not ask for an absent hand")
+        print("PASS live accompaniment: bass, block, broken, written, single melody, same right hand and exact return")
+    }
     @MainActor static func checkPracticeFlow() throws {
         let app=Lesson(store:nil)
         app.song=Study.together.score;app.focus=app.song.initialTracks;app.rebuild()
@@ -980,6 +1151,7 @@ import Metal
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
         do {
             try checkStageControls()
+            try checkRepertoire()
             try checkPracticeFlow()
             try checkCoach(root)
             try checkLibraryDrop(root)

@@ -68,7 +68,7 @@ struct Curriculum:View {
                                 Button(piece.title+"  ·  "+piece.composer){
                                     do {
                                         guard let bytes=ScoreShelf.shared.bundled(piece) else {throw ImportError.bad("缺少内置谱")}
-                                        lesson.load(try piece.decode(bytes),start:.practice)
+                                        lesson.load(try piece.decode(bytes),start:.practice,from:"hosted/"+piece.id)
                                     }catch{lesson.message=error.localizedDescription}
                                 }
                             }

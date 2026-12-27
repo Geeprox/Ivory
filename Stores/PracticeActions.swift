@@ -91,6 +91,7 @@ extension Lesson {
     // cannot be reused after one of the hands has been filtered out.
     func changePart(_ new:Part) {
         guard part != new else {return}
+        if accompaniment != nil {switchAccompanimentHand(new);return}
         let start=lower,end=upper
         guard notes.contains(where:{new.accepts($0) && $0.start>=start && $0.start<end}) else {
             flash("这一段没有"+new.rawValue+"的音符");return
@@ -108,6 +109,7 @@ extension Lesson {
             pedalPlan=phrasePedal(notes.filter{(start..<end).contains($0.start)},until:end)
             if mode == .wait {time=cues[first].time}
         } else if previous != nil {loop=false}
+        rememberPosition()
         if was {play()}
     }
 

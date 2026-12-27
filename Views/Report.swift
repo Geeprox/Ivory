@@ -86,10 +86,12 @@ struct Report:View {
                 HStack {
                     play(.player).disabled(take.hits+take.wrong==0)
                     Spacer()
-                    if review.expressionTip != nil,lesson.song.study != nil {
+                    if let title=lesson.backingStep {
+                        Button(title){lesson.followBackingStep()}.buttonStyle(.borderedProminent).disabled(!lesson.ready)
+                    } else if let step=lesson.songStep {
+                        Button(step.title){lesson.followSongStep()}.buttonStyle(.borderedProminent).disabled(!lesson.ready)
+                    } else if review.expressionTip != nil,lesson.song.study != nil {
                         Button("再试一遍"){lesson.studyRun(lesson.mode)}.buttonStyle(.borderedProminent)
-                    } else if let i=lesson.segment?.phrase,review.steady,let next=lesson.adjacentPhrase(i,forward:true) {
-                        Button("下一句"){lesson.practicePhrase(next)}.buttonStyle(.borderedProminent)
                     } else if let study=lesson.song.study,lesson.segment==nil,review.steady,lesson.rate>=1,
                               study.isCheckpoint,!lesson.independentStudies.contains(study.id) {
                         Button("撤掉提示独奏"){lesson.studyRun(.memory)}.buttonStyle(.borderedProminent)
@@ -220,7 +222,7 @@ struct Report:View {
             }
             Button("等我弹"){lesson.retry(.wait)}
             if let segment=lesson.segment,segment.drill,lesson.coaching?.step != .restore {
-                if let i=segment.phrase {Button("回到整句"){lesson.practicePhrase(i)}}
+                if let i=segment.phrase {Button("回到整句"){lesson.practicePhrase(i,rate:lesson.rate)}}
                 else if lesson.song.study != nil {Button("回到整课"){lesson.studyRun(.wait)}}
                 else {Button("退出分段"){lesson.exitSegment()}}
             }
@@ -232,7 +234,7 @@ struct Report:View {
                     .buttonStyle(.borderedProminent)
             } else {Button("跟节拍弹"){lesson.retry(.tempo)}}
             if let i=lesson.segment?.phrase,let next=lesson.adjacentPhrase(i,forward:true) {
-                Button("下一句"){lesson.practicePhrase(next)}
+                Button("下一句"){lesson.practicePhrase(next,rate:lesson.rate)}
             } else if let study=lesson.song.study,lesson.segment==nil,lesson.coaching==nil {
                 if let next=study.following {Button("下一课 · "+next.title){lesson.load(next.score)}}
                 else {Button("选一首曲子"){lesson.report=false;lesson.findScore()}}

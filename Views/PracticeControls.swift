@@ -128,13 +128,29 @@ struct BassBench:View {
     }
 }
 
-/// Untimed comparisons for a melody selected by the player. No changes to
-/// the original score, no assumed key or hidden accompaniment track.
+struct BackingSwitch:View {
+    let lesson:Lesson
+    let practice:Accompaniment
+    var body:some View {
+        HStack(spacing:0) {
+            ForEach(practice.available,id:\.self) {pattern in
+                StripChoice(title:pattern.rawValue,active:pattern==practice.pattern,color:.frost) {
+                    guard pattern != practice.pattern else {return}
+                    lesson.setBacking(pattern,hand:lesson.part,activity:lesson.mode)
+                }.accessibilityLabel("左手伴奏 · "+pattern.rawValue)
+                    .help(pattern.tip)
+            }
+        }.strip()
+    }
+}
+
+/// Compare chords for the selected melody note before trying one in context.
 struct ChordExplorer:View {
     let lesson:Lesson
     @State private var open=false
     @State private var tonic=0
     @State private var pitch=60
+    @State private var chosen:String?
     @State private var nearby=[Int]()
     var body:some View {
         Tool("music.quarternote.3","试配左手","比较旋律音能配哪些和弦"){
@@ -144,7 +160,7 @@ struct ChordExplorer:View {
             var seen=Set<Int>()
             nearby=source.dropFirst(start).prefix(8).compactMap{$0.notes.first?.pitch}.filter{seen.insert($0).inserted}
             guard let first=nearby.first else {return}
-            pitch=first;open=true
+            pitch=first;chosen=nil;open=true
         }.popover(isPresented:$open){
             VStack(alignment:.leading,spacing:14) {
                 HStack {
@@ -161,17 +177,24 @@ struct ChordExplorer:View {
                     }
                 }.strip()
                 let options=MajorHarmony.choices(tonic:tonic,pitch:pitch)
+                let selected=options.first{$0.name==chosen} ?? options.first
                 if options.isEmpty {Text("这个音不在所选大调内。检查调性，或试试相邻的长音。")}
                 ForEach(options,id:\.degree){option in
-                    Button {lesson.hearChord(option,pitch:pitch)} label:{
+                    Button {chosen=option.name;lesson.hearChord(option,pitch:pitch)} label:{
                         HStack {
                             Image(systemName:"speaker.wave.2").foregroundStyle(Color.frost)
                             Text(option.name).frame(width:45,alignment:.leading)
                             Text(option.tones).foregroundStyle(Color.frost)
                             Spacer()
                             Text(option.degree).foregroundStyle(.secondary)
-                        }.frame(height:24).contentShape(Rectangle())
+                        }.padding(.horizontal,8).frame(height:30).contentShape(Rectangle())
+                            .background(Color.frost.opacity(selected?.name==option.name ? 0.12:0),in:RoundedRectangle(cornerRadius:7))
                     }.buttonStyle(.plain).disabled(!lesson.ready)
+                        .accessibilityAddTraits(selected?.name==option.name ? .isSelected:[])
+                }
+                if let selected {
+                    Button("用 "+selected.name+" 和弦练这句") {open=false;lesson.learnBacking(chord:selected)}
+                        .buttonStyle(.borderedProminent).tint(Color.champagne)
                 }
             }.frame(minWidth:302).padding(19).preferredColorScheme(.dark)
                 .onDisappear{lesson.stopExample()}

@@ -199,10 +199,11 @@ struct PanelView:View {
         Group{
             heading("指法与提示")
             visualAids
-            Divider()
             if let study=lesson.song.study {
+                Divider()
                 note(study.guide)
-            } else {
+            } else if lesson.accompaniment==nil {
+                Divider()
                 technique
                 ViewThatFits(in:.vertical) {
                     currentNotes.fixedSize(horizontal:false,vertical:true)

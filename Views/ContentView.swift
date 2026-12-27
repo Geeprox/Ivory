@@ -59,11 +59,15 @@ struct ContentView:View {
                 }.disabled(lesson.loading)
                 VStack {
                     if let notice=lesson.notice {Text(notice).font(.system(size:13,weight:.medium)).padding(.horizontal,16).padding(.vertical,9).background(.black.opacity(0.72),in:Capsule())}
-                    else if let study=lesson.song.study, lesson.mode == .show || !lesson.playing {
+                    else if let backing=lesson.accompaniment,!lesson.memory,lesson.mode == .show || !lesson.playing {
+                        Text(backing.pattern.tip).font(.system(size:14,weight:.medium))
+                            .padding(.horizontal,18).frame(height:37).background(.black.opacity(0.82),in:Capsule())
+                            .allowsHitTesting(false)
+                    } else if let study=lesson.song.study, lesson.mode == .show || !lesson.playing {
                         StudyCoach(lesson:lesson,study:study).allowsHitTesting(true)
                     } else if lesson.mode != .show {
                         PracticePrompt(lesson:lesson)
-                        if lesson.falling == .hidden && lesson.showsTurnHints && lesson.hands == .numbered &&
+                        if !lesson.reducingHints && lesson.falling == .hidden && lesson.showsTurnHints && lesson.hands == .numbered &&
                             (lesson.song.study != nil || lesson.song.canPhrase) {
                             UpcomingNotes(lesson:lesson).allowsHitTesting(false)
                         }
@@ -166,7 +170,7 @@ struct ContentView:View {
                 panelTool(.keyboard,lesson.micEnabled ? "mic.fill":"pianokeys",
                           lesson.micLive ? (lesson.micNote.map(Keys.name) ?? "听琴"):lesson.devices.isEmpty ? "":"MIDI",
                           "琴键与输入",lit:lesson.micEnabled || !lesson.devices.isEmpty)
-                if lesson.song.study==nil && (!lesson.song.isPianoLine || lesson.song.tracks.count>1 || lesson.song.isNight) {
+                if lesson.accompaniment==nil && lesson.song.study==nil && (!lesson.song.isPianoLine || lesson.song.tracks.count>1 || lesson.song.isNight) {
                     panelTool(.tracks,"slider.horizontal.3","","音轨与编排")
                 }
                 if lesson.framing != nil && lesson.camera != .overview {
@@ -200,7 +204,18 @@ struct ContentView:View {
     private var transport:some View {
         VStack(spacing:9) {
             HStack(spacing:6) {
-                if lesson.song.study?.usesPedal != false || lesson.pedalMode != .off || !lesson.pedalPlan.events.isEmpty {
+                if let backing=lesson.accompaniment {
+                    if !lesson.memory {
+                        let label=backing.label(at:lesson.time)
+                        if !label.isEmpty {
+                            Text(label).foregroundStyle(Color.frost)
+                                .font(.system(size:15,weight:.medium,design:.rounded)).monospacedDigit().lineLimit(1)
+                        }
+                        if lesson.part != .right && lesson.mode != .show && lesson.playing {
+                            Text(backing.pattern.action).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                } else if lesson.song.study?.usesPedal != false || lesson.pedalMode != .off || !lesson.pedalPlan.events.isEmpty {
                     PedalStrip(lesson:lesson){panel = .pedal}
                         .popover(isPresented:Binding(get:{panel == .pedal},set:{if !$0 {panel=nil}})) {
                             PanelView(lesson:lesson,panel:.pedal,close:{panel=nil}).preferredColorScheme(.dark)
@@ -221,12 +236,18 @@ struct ContentView:View {
                     .accessibilityLabel("伴奏和弦 "+chord.symbol+"  "+chord.tones)
                 }
                 Spacer(minLength:0)
-                if lesson.canExploreChords {ChordExplorer(lesson:lesson)}
+                if lesson.canLearnBacking {
+                    Tool("music.quarternote.3","练伴奏","从这句的左手低音开始练习"){lesson.learnBacking()}
+                } else if lesson.canExploreChords && lesson.route==nil && !lesson.memory && !lesson.original {
+                    ChordExplorer(lesson:lesson)
+                }
                 if lesson.hasTwoHands && lesson.route==nil {
                     HandSwitch(lesson:lesson)
                 }
                 if !lesson.memory {panelTool(.hands,"hand.raised.fingers.spread","","指法与提示")}
-                if lesson.song.isPianoLine && lesson.comparisonSources.count>1 {
+                if let practice=lesson.accompaniment {
+                    BackingSwitch(lesson:lesson,practice:practice)
+                } else if lesson.song.isPianoLine && lesson.comparisonSources.count>1 {
                     panelTool(.compare,"waveform",lesson.original ? lesson.comparisonSource.rawValue:lesson.segmentNeedsCheck && !lesson.memory ? "核听本句":"对照",
                               "对照录音和钢琴示范",lit:lesson.original)
                 } else if lesson.song.isAudio && lesson.comparisonSources.contains(.recording) {
@@ -236,7 +257,9 @@ struct ContentView:View {
                 } else if lesson.canSolo {
                     Tool("pianokeys.inverse","独奏","只听教学音轨",lit:lesson.pianoOnly){lesson.togglePiano()}
                 }
-                if lesson.segment != nil {
+                if lesson.accompaniment != nil {
+                    Tool("xmark","退出伴奏练习，回到乐曲"){lesson.finishBacking()}
+                } else if lesson.segment != nil {
                     if let route=lesson.route {
                         Tool("arrow.counterclockwise",route.current.rawValue,"重新开始这一步"){lesson.rehearse(route.current)}
                     } else if lesson.segment?.phrase != nil {
@@ -297,7 +320,7 @@ struct PracticePrompt:View {
                 }
                 Text(event.down ? "踩下右踏板  ·  按住 ⇧":"抬起右踏板  ·  松开 ⇧")
             } else if let cue=lesson.waiting {
-                if let tip=lesson.turnTip(cue) {Text(tip).foregroundStyle(.secondary)}
+                if let tip=lesson.atDifficultSpot ?? lesson.turnTip(cue) {Text(tip).foregroundStyle(.secondary)}
                 ForEach(cue.notes) {n in
                     let finger = !lesson.showsFingerNumbers || lesson.motion?.limitedNotes.contains(n.id)==true ? "":" \(n.finger) 指"
                     Text("\(n.left ? "左":"右")手\(finger)  \(n.label)").foregroundStyle(n.left ? Color.frost:.champagne)
@@ -308,8 +331,8 @@ struct PracticePrompt:View {
                         .padding(.horizontal,7).padding(.vertical,3).background(.white.opacity(0.1),in:RoundedRectangle(cornerRadius:5))
                 }
             } else if lesson.playing {
-                Text(lesson.memory ? "凭记忆弹奏":lesson.results.last.isEmpty ? "跟随光点落键":lesson.results.last)
-            } else {Text("按空格开始")}
+                Text(lesson.memory ? "凭记忆弹奏":lesson.reducingHints ? "跟着色条弹":lesson.results.last.isEmpty ? "跟随光点落键":lesson.results.last)
+            } else {Text(lesson.segment?.retest==true && lesson.memory ? "隔天复测 · 按空格，听两拍再弹":"按空格开始")}
             if let p=lesson.mistake,lesson.mode == .wait {Text("刚才是 \(Keys.name(p))").foregroundStyle(.orange)}
         }.font(.system(size:14,weight:.medium)).padding(.horizontal,18).frame(height:37).background(.black.opacity(0.82),in:Capsule())
             .accessibilityElement(children:.combine)

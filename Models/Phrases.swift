@@ -129,6 +129,10 @@ struct Segment {
     let phrase:Int?
     var drill=false
     var preservedRange:Range<Double>?
+    var fewerHints=false
+    var joining:Int?
+    var recovering=false
+    var retest=false
     /// Start after the preceding chord and end strictly before the next attack.
     /// Leave enough real time for the last release when the phrase ends in a rest.
     func bounds(_ cues:[Cue],duration:Double)->Range<Double> {

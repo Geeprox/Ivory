@@ -117,7 +117,7 @@ enum ComparisonSource:String,CaseIterable {
     var loop=false {
         didSet {
             choosingEnd=false
-            if !loop {segment=nil;phraseReturn=nil}
+            if !loop {segment=nil;phraseReturn=nil;accompaniment=nil}
         }
     }
     @ObservationIgnored var phraseReturn:(mode:Mode,rate:Double)?
@@ -133,6 +133,12 @@ enum ComparisonSource:String,CaseIterable {
     var coaching:Coaching?
     var exercise:Coaching?
     var revisits:[StudyReview]
+    var book:PracticeBook
+    var practiceKey:UInt64?
+    var finderSource:UInt64?
+    var practiceSource:UInt64?
+    var songStep:SongStep?
+    var accompaniment:Accompaniment?
     var reviewNote:String?
     @ObservationIgnored var learner:Learner
     var listening:Listen?
@@ -144,6 +150,7 @@ enum ComparisonSource:String,CaseIterable {
     @ObservationIgnored let store:UserDefaults?
     init(store:UserDefaults?=ProcessInfo.processInfo.arguments.contains("--no-save") ? nil:.standard) {
         self.store=store
+        book=PracticeBook(store?.data(forKey:PracticeBook.key))
         learner=Learner(store?.data(forKey:Learner.key))
         revisits=StudyReview.decode(store?.data(forKey:StudyReview.key))
         scoreHousehold=store?.bool(forKey:"score.household") ?? false
@@ -222,7 +229,8 @@ enum ComparisonSource:String,CaseIterable {
         set {keyLabelPreference=newValue}
     }
     var showsVisualAids:Bool {!memory && route?.current != .fewer}
-    var showsFingerNumbers:Bool {showsVisualAids && hands == .numbered}
+    var reducingHints:Bool {segment?.fewerHints==true && mode == .tempo}
+    var showsFingerNumbers:Bool {showsVisualAids && !reducingHints && hands == .numbered}
     var devices=[String]()
     var voices=[Int:String]()
     var recent=[String]()
@@ -355,8 +363,8 @@ enum ComparisonSource:String,CaseIterable {
                           targets:waiting?.pitches ?? [],camera:camera,room:room,
                           opacity:aids && hands != .hidden ? 0.91:0,zoom:crop?.zoom ?? 1,lead:song.study == nil ? 3.6:3.4,
                           rolls:aids && falling != .hidden,numbers:showsFingerNumbers,
-                          hints:hints && !memory,names:aids && names,pan:crop?.center ?? 0,solfege:falling == .syllable,
-                          labelsOn:aids && (falling == .pitch || falling == .syllable),follow:crop==nil,
+                          hints:hints && !memory && !reducingHints,names:aids && !reducingHints && names,pan:crop?.center ?? 0,solfege:falling == .syllable,
+                          labelsOn:aids && !reducingHints && (falling == .pitch || falling == .syllable),follow:crop==nil,
                           part:melodyPreview ? .right:part,interval:barPreview ?? (loop ? a..<b:nil),
                           numberAll:song.study != nil && (!playing || waiting != nil),clock:clock)
     }
@@ -522,10 +530,14 @@ enum ComparisonSource:String,CaseIterable {
         }
     }
     enum Opening {case paused,demonstration,practice}
-    func load(_ score:Score,start:Opening = .paused) {
+    func load(_ score:Score,start:Opening = .paused,from itemID:String?=nil) {
         pendingAudio=nil;failedAudio=nil
         stopExample();desk=false;route=nil;findingScore=false
         pause();save()
+        resetPractice()
+        finderSource=(itemID ?? score.url?.standardizedFileURL.path).map(PracticeBook.id)
+        practiceSource=nil
+        practiceKey=nil
         revision+=1
         job?.cancel();job=nil;analysis=nil;original=false;waitingFile=nil
         source=nil;isolatedPlayer=nil;listeningStem=false
@@ -581,6 +593,7 @@ enum ComparisonSource:String,CaseIterable {
         }
         muted=defaultMuted
         restore=[];version=score.isPianoLine || score.pianoExcerpt ? .line:score.printed != nil ? .original:.playable
+        prepareSongSelection(restore:start != .demonstration)
         mode = .show;part = .both
         let entry=score.notes.first{score.initialTracks.contains($0.track)}?.start ?? 0
         time=score.isPianoLine ? max(0,score.exerciseTime-0.55):score.printed != nil || score.pianoExcerpt || score.isCover ? max(0,entry-0.55):0
@@ -591,7 +604,7 @@ enum ComparisonSource:String,CaseIterable {
             if let bassStudy {time=score.time(beat:Double(bassStudy.bar*4))}
         }
         voices=[:]
-        rebuild(startPractice:start == .practice)
+        rebuild(startPractice:start == .practice,resumeAt:start == .demonstration ? nil:Date())
         if start == .demonstration,let first=targets.first {
             time=max(0,first.start-0.55)
             resetPractice()
@@ -675,9 +688,35 @@ enum ComparisonSource:String,CaseIterable {
         flash("试听 · "+comparisonSource.rawValue)
         play()
     }
-    func rebuild(keepTail:Bool=false,startPractice:Bool=false) {
+    private func prepareAccompaniment(_ practice:Accompaniment) {
+        let line=practice.scoreNotes
+        let plan=Motion(line,fixed:Set(practice.melody.map(\.id)),simplify:false,maxSpan:technique.reach.width)
+        motion=plan;notes=plan.apply(line)
+        hasTwoHands=true;canExploreChords=false
+        targets=notes.filter(part.accepts)
+        cues=Cue.group(targets)
+        phrases=[];harmony=HarmonyGuide()
+        pedalPlan=PedalPlan();voiced=[:]
+        // No original left track or full-song backing may leak into this
+        // exercise. In single-hand practice the other hand plays along.
+        stream=mode == .show ? targets:notes.filter{!part.accepts($0)}
+        if segment==nil {
+            let range=practice.interval
+            a=range.lowerBound;b=range.upperBound
+            segment=Segment(span:cues.indices,phrase:nil,preservedRange:range)
+            loop=true;time=a
+        }
+        if let pitch=targets.first?.pitch {oct=max(0,min(7,pitch/12-1))}
+        resetPractice()
+    }
+    func rebuild(keepTail:Bool=false,startPractice:Bool=false,resumeAt:Date?=nil) {
         let running=playing;pause(finishing:keepTail)
         save()
+        if let accompaniment {
+            prepareAccompaniment(accompaniment)
+            if running {play()}
+            return
+        }
         notes=Fingering.arrange(song,tracks:focus,version:version,edits:edits,technique:technique)
         for i in notes.indices where checked[notes[i].id]==notes[i].pitch {
             notes[i].reading?.check=false
@@ -697,8 +736,7 @@ enum ComparisonSource:String,CaseIterable {
         notes=plan.apply(notes)
         hasTwoHands=notes.contains{$0.left} && notes.contains{!$0.left}
         targets=notes.filter(part.accepts)
-        let projectHand=song.canPhrase && part != .both
-        cues=Cue.group(projectHand ? notes:targets)
+        cues=Cue.group(song.canPhrase ? notes:targets)
         if let printed=song.printed {phrases=Phrase.notated(cues,bars:printed.bars)}
         else if !song.isAudio && !song.isCover && version == .line,let position=Score.fivePosition(notes) {
             phrases=Phrase.make(cues,start:notes[position.lowerBound].start)
@@ -707,10 +745,14 @@ enum ComparisonSource:String,CaseIterable {
         if song.skippedAttacks != nil && version == .line {
             Phrase.reinforce(&phrases,cues:cues)
         }
-        if projectHand {(cues,phrases)=Phrase.select(part,from:cues,phrases:phrases,duration:song.duration)}
+        let resume=restorePosition(at:resumeAt)
+        if song.canPhrase && part != .both {
+            (cues,phrases)=Phrase.select(part,from:cues,phrases:phrases,duration:song.duration)
+            targets=notes.filter(part.accepts)
+        }
         canExploreChords=song.study==nil && !cues.isEmpty && cues.allSatisfy{$0.notes.count==1} &&
             (part != .left || version == .line)
-        if startPractice {positionForPractice()}
+        if startPractice || resume != nil {positionForPractice(resume)}
         if let segment,segment.span.upperBound>cues.count || segment.span.isEmpty ||
             segment.span.lowerBound<0 || !((a..<b).contains(cues[segment.span.lowerBound].time)) ||
             !((a..<b).contains(cues[segment.span.upperBound-1].time)) {
@@ -847,13 +889,14 @@ enum ComparisonSource:String,CaseIterable {
     }
     func hasFingeringEdit(_ n:Note)->Bool {edits[n.id] != nil}
     func edit(_ n:Note,left:Bool,finger:Int) {
-        guard song.study==nil else {return}
+        guard song.study==nil,accompaniment==nil else {return}
         if finger==0 {edits.removeValue(forKey:n.id)} else {edits[n.id]=Assignment(left:left,finger:finger)}
         store?.set(try? JSONEncoder().encode(edits),forKey:editKey)
         rebuild()
     }
     func save() {
         guard results.total>0,results.total != savedCount else {return}
+        rememberPosition()
         savedCount=results.total
         let record=Attempt(title:song.title,mark:startTime,end:time,mode:mode.rawValue,count:results.total,score:results.percent,
                            rate:rate,timingMS:results.meanError,focus:segmentName)
@@ -862,6 +905,7 @@ enum ComparisonSource:String,CaseIterable {
     }
     func resetPractice() {
         coaching=nil;exercise=nil;reviewNote=nil;review=Review()
+        songStep=nil
         pedalTarget=nil;pedalHits=0;pedalMisses=0
         results=Practice();savedCount=0;startTime=time;waiting=nil;mistake=nil
     }
@@ -879,6 +923,7 @@ enum ComparisonSource:String,CaseIterable {
         let now=CACurrentMediaTime()
         mark=sequenced || (playing && visualDemo) || countIn>0 ? phraseClock.score(phraseClock.play(mark)+(now-beatClock)*rate):time
         beatClock=now;rate=original ? max(0.5,value):value
+        rememberPosition()
         if original {playback?.rate=Float(rate)}
         if sequenced {audio.speed(rate)}
     }
@@ -888,6 +933,7 @@ enum ComparisonSource:String,CaseIterable {
             // A phrase waiting for a key is also "playing". Moving out of
             // that phrase must not start an audible full-song demonstration.
             let demonstrating=wasPlaying && mode == .show
+            if accompaniment != nil {finishBacking(restore:false);return false}
             exitSegment()
             return demonstrating && mode == .show
         }

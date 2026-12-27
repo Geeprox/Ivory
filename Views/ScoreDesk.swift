@@ -87,12 +87,14 @@ struct ScoreDesk:View {
                             if lesson.mastered.contains(lesson.lessonKey(plan)) {Label("已背奏",systemImage:"checkmark")}
                         }
                         turnGuidance(group,at:index,pair:pair)
-                        HStack(spacing:10) {
-                            ForEach(plan.steps,id:\.self){step in
-                                Button(step.rawValue){lesson.rehearse(step,using:plan)}
-                                    .buttonStyle(.borderedProminent).tint(step==plan.current ? Color.champagne:.gray.opacity(0.38))
-                            }
-                        }.disabled(!lesson.ready)
+                        if lesson.accompaniment==nil {
+                            HStack(spacing:10) {
+                                ForEach(plan.steps,id:\.self){step in
+                                    Button(step.rawValue){lesson.rehearse(step,using:plan)}
+                                        .buttonStyle(.borderedProminent).tint(step==plan.current ? Color.champagne:.gray.opacity(0.38))
+                                }
+                            }.disabled(!lesson.ready)
+                        }
                     }
                     if group.flatMap(\.notes).contains(where:{$0.reading?.check==true}) {
                         HStack {

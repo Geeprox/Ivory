@@ -41,7 +41,8 @@ extension Lesson {
     private func learningID(_ point:Review.Point,_ skill:TrainingSkill)->UInt64 {
         let line=point.cue.notes.map{"\($0.pitch)/\($0.left)/\($0.finger)"}.joined(separator:",")
         let location="\(point.id).\(Int((point.cue.time*1000).rounded())).\(line)"
-        let scope="\(editKey)|\(version.rawValue)|\(part.rawValue)|\(focus.sorted())|\(location)|\(skill.rawValue)"
+        let source=accompaniment.map{"bass/"+$0.pattern.rawValue+"/"} ?? ""
+        let scope=source+"\(editKey)|\(version.rawValue)|\(part.rawValue)|\(focus.sorted())|\(location)|\(skill.rawValue)"
         return scope.utf8.reduce(UInt64(14695981039346656037)){($0 ^ UInt64($1)) &* 1099511628211}
     }
 

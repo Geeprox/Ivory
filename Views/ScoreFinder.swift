@@ -115,7 +115,7 @@ struct ScoreFinder:View {
         cancel()
         pending=item;error=nil
         let current=request
-        let practice = !demo && (item.practiceEntry || scope == .pop)
+        let practice = !demo && (item.practiceEntry || scope == .pop || lesson.book.entry(for:item.id) != nil)
         task=Task { @MainActor in
             do {
                 let score=try await item.read { portion in
@@ -125,7 +125,7 @@ struct ScoreFinder:View {
                 }
                 guard !Task.isCancelled,current==request,lesson.findingScore else {return}
                 pending=nil;task=nil
-                lesson.load(score,start:practice ? .practice:.demonstration)
+                lesson.load(score,start:practice ? .practice:.demonstration,from:item.id)
             } catch {
                 guard !Task.isCancelled,current==request,lesson.findingScore else {return}
                 pending=nil;task=nil
@@ -218,8 +218,18 @@ struct ScoreFinder:View {
     }
 
     private func row(_ item:PerformanceItem,alternate:Bool=false,comparing:Bool=false)->some View {
-        let practice=item.practiceEntry || scope == .pop
-        let detail=item.subtitle(comparing:comparing || alternate)
+        let saved=lesson.book.entry(for:item.id)?.next(at:Date())
+        let practice=item.practiceEntry || scope == .pop || saved != nil
+        let action=saved == nil ? "练习":saved?.goal?.recall != nil ? "复测":saved?.goal?.issue != nil ? "练难点":"继续"
+        let detail=saved?.position.title ?? item.subtitle(comparing:comparing || alternate)
+        let playLabel=item.needsDownload ? "下载并演奏":item.downloaded != nil ? "离线演奏":item.needsAnalysis ? "本机转谱并演奏":"演奏"
+        let spoken=(practice ? action:playLabel)+item.title+"，"+detail
+        let hint:String
+        if practice {hint=saved == nil ? "进入逐句练习，等你弹对再继续":action+" · "+detail}
+        else if item.needsDownload {hint="下载并演奏，保存到本机"}
+        else if item.downloaded != nil {hint="已下载，可离线演奏"}
+        else if item.needsAnalysis {hint="在本机估算双手钢琴谱，完成后自动演奏。下次可直接播放。"}
+        else {hint="在琴台演奏《"+item.title+"》"}
         return HStack(spacing:9) {
             Button {open(item)} label:{
                 HStack(spacing:13) {
@@ -234,28 +244,12 @@ struct ScoreFinder:View {
                         Text(detail).font(.system(size:12)).foregroundStyle(.secondary).lineLimit(1)
                     }.help(item.title+" · "+item.subtitle)
                     Spacer(minLength:8)
-                    if pending?.id==item.id {
-                        ProgressView().controlSize(.small)
-                    } else if practice {
-                        Text("练习").font(.system(size:12,weight:.semibold))
-                            .foregroundStyle(.black.opacity(0.88))
-                            .padding(.horizontal,13).frame(height:28).background(Color.champagne,in:Capsule())
-                    } else {
-                        if item.needsAnalysis {
-                            Text("转谱演奏").font(.system(size:12,weight:.medium)).foregroundStyle(Color.champagne)
-                        }
-                        Image(systemName:item.needsDownload ? "arrow.down.to.line":"play.fill")
-                            .font(.system(size:item.needsDownload ? 13:11,weight:.semibold))
-                            .foregroundStyle(.black.opacity(0.86))
-                            .frame(width:29,height:29).background(Color.champagne,in:Circle())
-                    }
+                    rowAction(item,practice:practice ? action:nil)
                 }
                 .padding(.vertical,9).padding(.leading,alternate ? 28:0).padding(.trailing,5)
                 .contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .accessibilityLabel((practice ? "练习":item.needsDownload ? "下载并演奏":item.downloaded != nil ? "离线演奏":item.needsAnalysis ? "本机转谱并演奏":"演奏")+item.title+"，"+detail)
-                .help(practice ? "进入逐句练习，等你弹对再继续":item.needsDownload ? "下载并演奏，保存到本机":item.downloaded != nil ? "已下载，可离线演奏":
-                    item.needsAnalysis ? "在本机估算双手钢琴谱，完成后自动演奏。下次可直接播放。":"在琴台演奏《"+item.title+"》")
+                .accessibilityLabel(spoken).help(hint)
                 .disabled(pending?.id==item.id)
                 .contextMenu {
                     if let file=item.downloaded {
@@ -273,6 +267,23 @@ struct ScoreFinder:View {
         }
     }
 
+    @ViewBuilder private func rowAction(_ item:PerformanceItem,practice:String?)->some View {
+        if pending?.id==item.id {
+            ProgressView().controlSize(.small)
+        } else if let practice {
+            Text(practice).font(.system(size:12,weight:.semibold))
+                .foregroundStyle(.black.opacity(0.88))
+                .padding(.horizontal,13).frame(height:28).background(Color.champagne,in:Capsule())
+        } else {
+            if item.needsAnalysis {
+                Text("转谱演奏").font(.system(size:12,weight:.medium)).foregroundStyle(Color.champagne)
+            }
+            Image(systemName:item.needsDownload ? "arrow.down.to.line":"play.fill")
+                .font(.system(size:item.needsDownload ? 13:11,weight:.semibold))
+                .foregroundStyle(.black.opacity(0.86))
+                .frame(width:29,height:29).background(Color.champagne,in:Circle())
+        }
+    }
     private func group(_ group:PerformanceLibrary.Group)->some View {
         let open=expanded.contains(group.id)
         return VStack(alignment:.leading,spacing:0) {
@@ -366,9 +377,14 @@ struct ScoreFinder:View {
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
     }
 
+    private var results:PerformanceLibrary.Results {
+        var result=library?.search(query,in:scope,downloadedOnly:scope == .classic && downloadedOnly,
+                                   online:online) ?? PerformanceLibrary.Results()
+        if query.isEmpty {result.prioritize(lesson.book)}
+        return result
+    }
     var body:some View {
-        let matches=library?.search(query,in:scope,downloadedOnly:scope == .classic && downloadedOnly,
-                                    online:online) ?? PerformanceLibrary.Results()
+        let matches=results
         VStack(alignment:.leading,spacing:14) {
             header
             searchBar(matches)
@@ -424,7 +440,7 @@ struct ScoreFinder:View {
                     if scope == .pop && scoresReady==refresh && !matches.catalogOnly.isEmpty {
                         Text("·  \(matches.catalogOnly.count) 首仅有目录").monospacedDigit()
                     }
-                    if !searching,let item=matches.returnItem {Text(item.practiceEntry ? "·  回车练习":item.needsDownload ? "·  回车下载并演奏":"·  回车演奏第一首")}
+                    if !searching,let item=matches.returnItem {Text(item.practiceEntry || lesson.book.entry(for:item.id) != nil ? "·  回车练习":item.needsDownload ? "·  回车下载并演奏":"·  回车演奏第一首")}
                 }
                 Spacer()
                 switch scope {

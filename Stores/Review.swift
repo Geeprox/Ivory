@@ -31,6 +31,10 @@ extension Lesson {
     var segmentName:String? {
         if let route {return "分步练习 · "+route.current.rawValue}
         guard let segment else {return nil}
+        if let accompaniment {return "左手伴奏 · "+accompaniment.pattern.rawValue}
+        if let next=segment.joining,let previous=segment.phrase {return "第 \(previous+1)–\(next+1) 句衔接"}
+        if segment.recovering,let i=segment.phrase {return "第 \(i+1) 句 · 难点"}
+        if segment.retest,let i=segment.phrase {return "第 \(i+1) 句 · 复测"}
         if let exercise {return exercise.skill.title+" · \(exercise.span.count) 组"}
         if segment.drill {return "分段慢练"}
         if let i=segment.phrase {
@@ -47,7 +51,10 @@ extension Lesson {
         review=Review(results,cues:cues,section:lower..<upper,study:song.study,finished:finished)
         if song.study?.usesPedal == true && route==nil &&
             (pedalMode != .manual || pedalMisses>0 || pedalHits != pedalPlan.events.count) {review.steady=false}
-        if finished {planPractice(at:date)}
+        if finished {
+            planPractice(at:date)
+            reviewSong(at:date)
+        }
         markRoute(finished)
     }
     var hasPracticeRecord:Bool {
@@ -120,6 +127,7 @@ extension Lesson {
     }
 
     func exitSegment() {
+        if accompaniment != nil {finishBacking();return}
         if route != nil {leaveRoute();return}
         let restore=phraseReturn
         pause();save();loop=false;report=false
@@ -146,6 +154,7 @@ extension Lesson {
             store?.set(index,forKey:"phrase."+editKey)
         }
         begin(Segment(span:phrase.span,phrase:index,preservedRange:phrase.scoreRange),mode:mode,rate:rate)
+        rememberPosition()
     }
     func practiceAround(_ point:Review.Point) {
         guard cues.indices.contains(point.id) else {return}
@@ -167,7 +176,16 @@ extension Lesson {
 
     // The finder already has a fresh set of cues. Pick the phrase in that
     // same pass so the hands, backing and pedals are prepared only once.
-    func positionForPractice() {
+    func positionForPractice(_ resume:SongResume?=nil) {
+        if let resume {
+            let phrase=phrases[resume.position.phrase]
+            if !phrase.reinforced {preferRepeated=false}
+            phraseReturn=(.show,rate)
+            let selection=resume.section(phrase)
+            position(selection,mode:resume.retest ? .memory:.wait,rate:resume.position.rate)
+            if !resume.retest {time=cues[selection.span.lowerBound].time}
+            return
+        }
         guard let phrase=practiceList.first(where:{$0.id==bookmark}) ??
                 practiceList.first(where:{$0.recommended}) ?? practiceList.first else {return}
         phraseReturn=(.show,rate)

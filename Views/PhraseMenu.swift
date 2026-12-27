@@ -77,6 +77,7 @@ struct PhraseMenu:View {
     private var list:some View {
         let current=lesson.segment?.phrase
         let choices=lesson.practiceList
+        let marks=lesson.reviewChoices(at:Date())
         let position=choices.first(where:{$0.id==anchor})?.id ?? choices.first(where:{$0.recommended})?.id ?? choices.first?.id
         return VStack(alignment:.leading,spacing:12) {
             HStack{
@@ -98,7 +99,10 @@ struct PhraseMenu:View {
                 ScrollView {
                     LazyVStack(spacing:2) {
                         ForEach(Array(choices.enumerated()),id:\.element.id) {rank,phrase in
-                            Button{choose(phrase.id)} label:{
+                            Button{
+                                if let review=marks[phrase.id] {open=false;lesson.reviewPhrase(review)}
+                                else {choose(phrase.id)}
+                            } label:{
                                 HStack(spacing:12){
                                     Text(String(format:"%02d",number(phrase.id,rank))).foregroundStyle(phrase.id==current ? Color.champagne:Color.milk)
                                     Text(Keys.position(phrase.time)).foregroundStyle(.secondary)
@@ -107,7 +111,8 @@ struct PhraseMenu:View {
                                     if lesson.cues[phrase.span].contains(where:{$0.notes.contains(where:{$0.reading?.check==true})}) {
                                         Image(systemName:"ear").foregroundStyle(Color.champagne).accessibilityLabel("建议核听")
                                     }
-                                    if phrase.id==current {Image(systemName:"checkmark").foregroundStyle(Color.champagne)}
+                                    if let mark=marks[phrase.id] {Text(mark.retest ? "复测":"难点").font(.caption).foregroundStyle(Color.champagne)}
+                                    else if phrase.id==current {Image(systemName:"checkmark").foregroundStyle(Color.champagne)}
                                     else if phrase.id==anchor {Text("当前位置").font(.caption).foregroundStyle(.secondary)}
                                     else if phrase.recommended {Text("起步").font(.caption).foregroundStyle(Color.frost)}
                                 }.monospacedDigit().padding(8)
