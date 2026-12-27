@@ -159,12 +159,15 @@ struct ContentView:View {
                 if lesson.song.study==nil && (!lesson.song.isPianoLine || lesson.song.tracks.count>1 || lesson.song.isNight) {
                     panelTool(.tracks,"slider.horizontal.3","","音轨与编排")
                 }
-                if lesson.framing != nil && !lesson.overview {
+                if lesson.framing != nil && lesson.camera != .overview {
                     Tool("arrow.uturn.backward","恢复自动跟随"){lesson.framing=nil}
                 }
-                Tool(lesson.camera.icon,lesson.overview ? "返回\(lesson.camera.rawValue)视角" :
-                        "\(lesson.camera.rawValue)视角 · 切换到\(lesson.camera.next.rawValue)"){lesson.cycleCamera()}
-                Tool("rectangle.split.3x1","","88 键全景",lit:lesson.overview){lesson.overview.toggle()}
+                Tool(lesson.camera.icon,"\(lesson.camera.rawValue) · 切换到\(lesson.camera.next.rawValue) · 右键选镜头"){lesson.cycleCamera()}
+                    .contextMenu {
+                        Picker("镜头",selection:Binding(get:{lesson.camera},set:lesson.selectCamera)) {
+                            ForEach(CameraMode.allCases,id:\.self) {mode in Text(mode.rawValue).tag(mode)}
+                        }.pickerStyle(.inline).labelsHidden()
+                    }
                 Tool("arrow.up.left.and.arrow.down.right","专注模式  ⌘I"){lesson.immersive=true}
             }.fixedSize()
         }.padding(.horizontal,32).padding(.top,35)

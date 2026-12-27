@@ -98,7 +98,7 @@ import MetalKit
             cmd.commit();cmd.waitUntilCompleted()
             if let error=cmd.error {throw error}
             tex.getBytes(ctx.data!,bytesPerRow:w*4,from:MTLRegionMake2D(0,0,w,h),mipmapLevel:0)
-            if input.overview {
+            if input.camera == .overview {
                 func brightness(_ x:Float,_ z:Float)->Int {
                     let xy=f.lens.project(V3(x,0,z))
                     let pixel=ctx.data!.assumingMemoryBound(to:UInt8.self).advanced(by:(Int(xy.y)*w+Int(xy.x))*4)
@@ -128,9 +128,8 @@ import MetalKit
         input.names=true;input.rolls=true;input.notes=notes;input.motion=motion;input.time=6.17
         try still(1,"-labels")
         input.notes=[];input.motion=Motion([]);input.names=false;input.rolls=false
-        input.overview=true
+        input.camera = .overview
         try still(1,"-overview")
-        input.overview=false
         for mode in [CameraMode.player,.film] {
             input.camera=mode
             for pitch in [21,108] {

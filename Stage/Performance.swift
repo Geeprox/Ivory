@@ -5,12 +5,22 @@ typealias V3 = SIMD3<Float>
 typealias V4 = SIMD4<Float>
 typealias V2 = SIMD2<Float>
 enum CameraMode:String,CaseIterable {
-    case player="演奏者", top="俯视", film="电影"
+    case player="演奏者", top="俯视", film="电影", overview="88 键全景"
     var next:Self {
-        switch self {case .player:return .top;case .top:return .film;case .film:return .player}
+        switch self {
+        case .player:return .top
+        case .top:return .film
+        case .film:return .overview
+        case .overview:return .player
+        }
     }
     var icon:String {
-        switch self {case .player:return "camera.viewfinder";case .top:return "square.3.layers.3d.top.filled";case .film:return "film"}
+        switch self {
+        case .player:return "camera.viewfinder"
+        case .top:return "square.3.layers.3d.top.filled"
+        case .film:return "film"
+        case .overview:return "rectangle.split.3x1"
+        }
     }
 }
 struct ManualFraming {
@@ -36,7 +46,7 @@ struct StageInput {
     var room=Room.night
     var opacity:Float=0.91, zoom:Float=1, lead:Double=3.1
     var rolls=true, numbers=true, hints=true, names=false
-    var pan:Float=0, solfege=false, labelsOn=true, follow=true, overview=false
+    var pan:Float=0, solfege=false, labelsOn=true, follow=true
     var part=Part.both
     var interval:Range<Double>?
     var numberAll=false
@@ -53,7 +63,7 @@ struct Lens {
         let aspect=size.x/max(size.y,1)
         center=mid;zoom=input.zoom
         let film=input.camera == .film
-        let overhead=input.camera == .top
+        let overhead=input.camera == .top || input.camera == .overview
         let t=Float(input.time)
         // A slightly higher, longer player lens keeps distal joints
         // legible even when the hands are at opposite sides of the frame.
@@ -190,6 +200,7 @@ struct Performance {
         for p in input.pressed where (21...108).contains(p) {keyData[p]=V4(1,1,2,0)}
         // The framing interval contains the whole preview in BOTH adjacent anchor shots.
         // Fit near corners in perspective as well as the strike line, even in a wide window.
+        let overview=input.camera == .overview
         func framing(_ block:Int) -> V2 {
             let a=Double(block)*2.5
             let loTime=max(a-2.65,input.interval?.lowerBound ?? 0)
@@ -201,7 +212,7 @@ struct Performance {
             let first=max(lower,notes.lowerBound(loTime-span))
             let end=notes.lowerBound(hiTime)
             var low:Float=99, high:Float = -99
-            if input.overview {
+            if overview {
                 low=Keys.x(21);high=Keys.x(108)
             } else {
                 for n in notes[first..<end] where n.end>=loTime {
@@ -217,7 +228,7 @@ struct Performance {
             }
             let center=(low+high)*0.5
             var test=input
-            if input.overview {test.camera = .top}
+            if overview {test.zoom=1}
             for _ in 0..<6 {
                 let c=Lens(size:size,mid:center,input:test)
                 var factor:Float=1
@@ -235,12 +246,11 @@ struct Performance {
         let block=Int(t/2.5)
         let segment=framing(block)
         let blend=ease(Float(t-Double(block)*2.5)/2.5)
-        let fit=segment+(framing(block+1)-segment)*blend
+        let fit=overview ? segment:segment+(framing(block+1)-segment)*blend
         var scene=input
-        let auto=input.follow || input.overview
+        let auto=input.follow || overview
         let center=auto ? fit.x:input.pan
         if auto {scene.zoom=1/fit.y}
-        if input.overview {scene.camera = .top}
         lens=Lens(size:size,mid:center,input:scene)
         uniforms=[V4(lens.eye,lens.distance),V4(lens.right,lens.width),V4(lens.up,lens.height),V4(lens.forward,lens.origin),
                   V4(size.x,size.y,Float(t),input.opacity),V4(input.room.index,center,0,0)]

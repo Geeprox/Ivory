@@ -10,8 +10,8 @@ enum Movement {
         let arms=Motion(edges)
         for size in [V2(920,610),V2(1440,900),V2(1920,720),V2(980,1200)] {
             for cam in CameraMode.allCases {
-                for full in [true,false] {
-                    let f=Performance(StageInput(time:0.04,notes:edges,motion:arms,camera:cam,zoom:1.35,overview:full),size:size)
+                for zoom:Float in [0.9,1.35] {
+                    let f=Performance(StageInput(time:0.04,notes:edges,motion:arms,camera:cam,zoom:zoom),size:size)
                     for n in edges {
                         for dx:Float in [-0.5,0.5] {
                             for z:Float in [0.1,6.4] {
@@ -24,7 +24,7 @@ enum Movement {
                 }
             }
         }
-        print("A0 and C8 in frame, 24 lens/size combinations")
+        print("A0 and C8 in frame at both zoom levels for all camera modes and window sizes")
     }
     #if MOVEMENT
     // A hint is an optical cue. It must never move a key or a fingertip.

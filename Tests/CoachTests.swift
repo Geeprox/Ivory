@@ -790,23 +790,32 @@ import Metal
         lesson.song=Study.together.score;lesson.focus=lesson.song.initialTracks;lesson.rebuild()
         guard !lesson.canMixBacking,!lesson.canSolo,lesson.stage.names,lesson.stage.follow,
               lesson.stage.rolls,lesson.stage.labelsOn,lesson.stage.numbers else {throw ImportError.bad("Course defaults")}
-        for camera in [CameraMode.top,.film,.player] {
+        let startTime=lesson.time
+        for camera in [CameraMode.top,.film,.overview,.player] {
             lesson.cycleCamera()
-            guard lesson.camera==camera,lesson.stage.follow,!lesson.overview,NSImage(systemSymbolName:camera.icon,accessibilityDescription:nil) != nil
+            guard lesson.camera==camera,lesson.stage.camera==camera,lesson.stage.follow,lesson.time==startTime,
+                  NSImage(systemSymbolName:camera.icon,accessibilityDescription:nil) != nil
             else {throw ImportError.bad("One-click camera cycle")}
+        }
+        for camera in [CameraMode.top,.player,.film] {
+            lesson.selectCamera(camera)
             let lens=Lens(size:V2(1280,800),mid:6,input:lesson.stage)
             lesson.adjustCamera(lens,pan:0.1,scale:1.2)
             let moved=lesson.stage
             guard !moved.follow,abs(moved.pan-(6-lens.width*0.1))<0.001,moved.zoom==1.2 else {throw ImportError.bad("Manual crop")}
-            lesson.overview=true
+            lesson.toggleOverview()
             lesson.adjustCamera(lens,pan:1,scale:0.5)
-            guard lesson.stage.follow,lesson.stage.zoom==1 else {throw ImportError.bad("Panorama must always fit")}
-            lesson.cycleCamera()
-            guard !lesson.overview,lesson.camera==camera,lesson.stage.pan==moved.pan,lesson.stage.zoom==moved.zoom else {
+            guard lesson.stage.camera == .overview,lesson.stage.follow,lesson.stage.zoom==1 else {throw ImportError.bad("Panorama must always fit")}
+            lesson.toggleOverview()
+            guard lesson.camera==camera,lesson.stage.pan==moved.pan,lesson.stage.zoom==moved.zoom,lesson.time==startTime else {
                 throw ImportError.bad("Restore prior view after panorama")
             }
         }
-        lesson.framing=nil
+        lesson.cycleCamera()
+        lesson.cycleCamera()
+        guard lesson.camera == .player,lesson.stage.follow,lesson.framing==nil else {
+            throw ImportError.bad("Film crop must not leak into player view")
+        }
         lesson.falling = .syllable;lesson.hands = .hands
         guard lesson.stage.solfege,lesson.stage.labelsOn,!lesson.stage.numbers,lesson.stage.opacity>0 else {throw ImportError.bad("Syllables and hands")}
         lesson.falling = .bars;lesson.hands = .hidden

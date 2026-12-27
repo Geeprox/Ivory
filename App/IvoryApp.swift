@@ -42,7 +42,8 @@ final class Delegate:NSObject,NSApplicationDelegate {
                 Divider()
                 ForEach(Mode.allCases,id:\.self){mode in Button(mode.rawValue){lesson.startActivity(mode)}}
                 Button("左手伴奏入门"){lesson.load(Study.bassMap.score)}.disabled(lesson.loading)
-                Toggle("88 键全景",isOn:Binding(get:{lesson.overview},set:{lesson.overview=$0}))
+                Button(lesson.camera == .overview ? "返回上一镜头":"88 键全景"){lesson.toggleOverview()}
+                    .keyboardShortcut("8").disabled(lesson.loading)
                 Divider()
                 Button(lesson.immersive ? "显示控制栏":"专注模式"){lesson.immersive.toggle()}.keyboardShortcut("i")
             }

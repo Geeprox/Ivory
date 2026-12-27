@@ -183,16 +183,22 @@ enum HandDisplay:String,CaseIterable {
         version != .line && !muted.isEmpty && (focus != song.initialTracks || !defaultMuted.isEmpty)
     }
     private(set) var camera=CameraMode.player
+    private var cameraBeforeOverview=CameraMode.player
     var room=Room.night
-    var overview=false
     var framing:ManualFraming?
-    func cycleCamera() {
-        if overview {overview=false;return}
-        framing=nil
-        camera=camera.next
+    func selectCamera(_ mode:CameraMode) {
+        guard camera != mode else {return}
+        if mode == .overview {
+            cameraBeforeOverview=camera
+        } else if camera != .overview || mode != cameraBeforeOverview {
+            framing=nil
+        }
+        camera=mode
     }
+    func cycleCamera() {selectCamera(camera.next)}
+    func toggleOverview() {selectCamera(camera == .overview ? cameraBeforeOverview:.overview)}
     func adjustCamera(_ lens:Lens,pan:Float,scale:Float) {
-        guard !overview,(pan != 0 || scale != 1) else {return}
+        guard camera != .overview,(pan != 0 || scale != 1) else {return}
         // Start at the displayed shot, including any zoom needed to fit both hands.
         var crop=framing ?? ManualFraming(center:lens.center,zoom:lens.zoom)
         crop.center=min(Keys.x(108),max(Keys.x(21),crop.center-pan*lens.width))
@@ -325,7 +331,7 @@ enum HandDisplay:String,CaseIterable {
     }
     var stage:StageInput {
         let aids=showsVisualAids
-        let crop=overview ? nil:framing
+        let crop=camera == .overview ? nil:framing
         let running=playing && !original && mode != .wait && countIn==0 && listening==nil
         let clock=running ? StageClock(origin:mark,host:beatClock,speed:rate,limit:upper,timing:phraseClock):nil
         return StageInput(time:time,notes:memory ? []:melodyPreview ? targets.filter{!$0.left}:targets,motion:motion,pressed:pressed,
@@ -333,7 +339,7 @@ enum HandDisplay:String,CaseIterable {
                           opacity:aids && hands != .hidden ? 0.91:0,zoom:crop?.zoom ?? 1,lead:song.study == nil ? 3.6:3.4,
                           rolls:aids && falling != .hidden,numbers:showsFingerNumbers,
                           hints:hints && !memory,names:aids && names,pan:crop?.center ?? 0,solfege:falling == .syllable,
-                          labelsOn:aids && (falling == .pitch || falling == .syllable),follow:crop==nil,overview:overview,
+                          labelsOn:aids && (falling == .pitch || falling == .syllable),follow:crop==nil,
                           part:melodyPreview ? .right:part,interval:barPreview ?? (loop ? a..<b:nil),
                           numberAll:song.study != nil && (!playing || waiting != nil),clock:clock)
     }
