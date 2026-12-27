@@ -308,10 +308,11 @@ def render(compiler):
     if len(sys.argv)<5 or (len(sys.argv)==5 and sys.argv[4] in ("--unshaped","--right-hand","--piano-track")):
         sys.exit("Usage: --piano-render REVISION BANK ([--unshaped | --right-hand] MIDI... | --piano-track LOCAL_ID...)")
     tag=sys.argv[2]
-    revisions={"efb5284":"efb5284ef3101c278d8c6cc6fdbe718a155b30e0",
+    revisions={"8cd9d51":"8cd9d51929bb5c59dae5fa0bb65a28f6a0a1bdec",
+               "efb5284":"efb5284ef3101c278d8c6cc6fdbe718a155b30e0",
                "77fa9b6":"77fa9b626df34611e84d7bc41b322f694c5c72c5",
                "973c229":"973c2293ee05dacd07040aef80b45b3ca84b032f"}
-    if tag!="live" and tag not in revisions:sys.exit("Expected live, efb5284, 77fa9b6 or 973c229")
+    if tag!="live" and tag not in revisions:sys.exit("Expected live or one of "+", ".join(revisions))
     def source(name):
         if tag=="live":return root/name
         target=work/tag/name
@@ -322,13 +323,23 @@ def render(compiler):
            "Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift",
            "Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift"]
     if tag!="77fa9b6":names.append("Services/GarageProject.swift")
-    if tag=="live":names.append("Models/PopTouch.swift")
+    if tag in ("live","8cd9d51"):names.append("Models/PopTouch.swift")
     obj=work/"Grand.o"
     flags=["-DLEGACY"] if tag=="77fa9b6" else []
+    probe=work/"PianoRender"
+    if tag=="8cd9d51":
+        # Resolve the matching checkpoint next to this CLI, without changing
+        # the app's resources or leaving a v1 model next to the live probe.
+        probe=work/tag/"PianoRender"
+        probe.parent.mkdir(exist_ok=True)
+        (probe.parent/"PopTouch.json").write_bytes(subprocess.check_output(
+            ["git","show",revisions[tag]+":Resources/PopTouch.json"]))
+        flags=["-DPOP_V1"]
+    if tag=="live":flags=["-DPOP_CURRENT"]
     header=source("Services/Grand.h")
     run("xcrun","clang","-arch","arm64","-mmacosx-version-min=14.0","-std=c11","-O3","-c",source("Services/Grand.c"),"-o",obj)
     run(*compiler,"-O","-whole-module-optimization",*flags,"-import-objc-header",header,obj,
-        *[source(n) for n in names],"Tests/PianoRender.swift","-o",work/"PianoRender")
+        *[source(n) for n in names],"Tests/PianoRender.swift","-o",probe)
     if sys.argv[4]=="--piano-track":
         from PersonalScores import NAME, MARKER, LIMIT
         from zipfile import ZipFile
@@ -342,9 +353,9 @@ def render(compiler):
                 member=library.getinfo(key+".mid")
                 if not 14<member.file_size<=LIMIT:sys.exit("Invalid local score")
                 batch+=member.file_size.to_bytes(4,"big")+library.read(member)
-        run(work/"PianoRender",work,*sys.argv[3:],input=batch)
+        run(probe,work,*sys.argv[3:],input=batch)
     else:
-        run(work/"PianoRender",work,*sys.argv[3:])
+        run(probe,work,*sys.argv[3:])
 
 def main():
     if mode=="--clean":

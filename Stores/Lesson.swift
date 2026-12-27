@@ -360,6 +360,7 @@ enum ComparisonSource:String,CaseIterable {
     @ObservationIgnored var midi=MIDIInput()
     @ObservationIgnored private var timer:Timer?
     @ObservationIgnored var voiced=[Int:Note]()
+    @ObservationIgnored var demonstrationContour:PopContour?
     private(set) var stream=[Note]()
     @ObservationIgnored private var cursor=0
     @ObservationIgnored private var cueCursor=0
@@ -770,7 +771,7 @@ enum ComparisonSource:String,CaseIterable {
         targets=notes.filter(part.accepts)
         cues=Cue.group(targets)
         phrases=[];harmony=HarmonyGuide()
-        pedalPlan=PedalPlan();voiced=[:]
+        pedalPlan=PedalPlan();voiced=[:];demonstrationContour=nil
         // No original left track or full-song backing may leak into this
         // exercise. In single-hand practice the other hand plays along.
         stream=mode == .show ? targets:notes.filter{!part.accepts($0)}
@@ -845,9 +846,11 @@ enum ComparisonSource:String,CaseIterable {
             pedalPlan=phrasePedal(notes.filter{(a..<b).contains($0.start)},until:b)
         }
         var sound=version == .line ? []:song.notes.filter{!focus.contains($0.track) && !muted.contains($0.track)}
-        voiced=[:]
+        voiced=[:];demonstrationContour=nil
         if voicesEnabled && sound.isEmpty {
-            for note in Voicing.perform(notes,song) {voiced[note.id]=note}
+            let take=Voicing.plan(notes,song,pedal:fullPedalPlan)
+            demonstrationContour=take.contour
+            for note in take.notes {voiced[note.id]=note}
             if mode == .show {plan.voice(voiced)}
         }
         motion=plan

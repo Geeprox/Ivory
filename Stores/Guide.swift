@@ -106,7 +106,7 @@ extension Lesson {
     }
     var demonstrationClock:PhraseClock {
         voicesEnabled
-            ? PhraseClock(notes,score:song):PhraseClock()
+            ? PhraseClock(notes,score:song,contour:demonstrationContour):PhraseClock()
     }
     var deskCues:[Cue] {
         if let route {return Cue.group(notes.filter{route.fingerIDs.contains($0.id)})}

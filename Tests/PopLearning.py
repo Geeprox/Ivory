@@ -16,7 +16,8 @@ sys.path.insert(0, str(Path("script").resolve()))
 from PersonalScores import LIMIT, number
 
 work, archive = map(Path, sys.argv[1:])
-WIDTH = 24
+WIDTH = 96
+TARGETS = 5
 SEED = 3217
 
 
@@ -82,7 +83,7 @@ def examples():
                 proc.stdin.flush()
                 count,=struct.unpack(">I",read(proc.stdout,4))
                 if count:
-                    rows=np.frombuffer(read(proc.stdout,4*count),dtype="<f4").reshape(-1,WIDTH+3)
+                    rows=np.frombuffer(read(proc.stdout,4*count),dtype="<f4").reshape(-1,WIDTH+TARGETS)
                     batches[int(key in test)].append(rows)
         finally:
             proc.stdin.close()
@@ -94,38 +95,45 @@ def examples():
 def stats(blocks):
     rows=np.concatenate(blocks)
     return dict(songs=len(blocks),notes=len(rows),bridge=int(rows[:,0].sum()),
-                gates=int((rows[:,-1]>=0).sum()),pedalled=int(rows[:,1].sum()))
+                gates=int((rows[:,WIDTH+2]>=0).sum()),chordNotes=int((rows[:,10]>0).sum()),
+                pedalled=int(rows[:,1].sum()))
 
 
 def learn():
     torch.set_num_threads(1)
     torch.manual_seed(SEED)
     train,test=examples()
-    metadata=dict(version=1,width=WIDTH,train=stats(train),heldOut=stats(test))
+    metadata=dict(version=2,width=WIDTH,train=stats(train),heldOut=stats(test))
     print(metadata,flush=True)
     assert len(train)>500 and len(test)>80
-    x,y=torch.from_numpy(np.concatenate(train)).split([WIDTH,3],1)
-    a,b=torch.from_numpy(np.concatenate(test)).split([WIDTH,3],1)
+    x,y=torch.from_numpy(np.concatenate(train)).split([WIDTH,TARGETS],1)
+    a,b=torch.from_numpy(np.concatenate(test)).split([WIDTH,TARGETS],1)
     del train,test
-    # Separate heads estimate note emphasis, phrase envelope and key gate.
-    # A gate is undefined at the end of a line and across a long rest.
-    network=nn.Sequential(nn.Linear(WIDTH,24),nn.Tanh(),nn.Linear(24,3))
-    optimizer=torch.optim.AdamW(network.parameters(),lr=0.006,weight_decay=0.008)
-    for epoch in range(16):
-        if epoch==12:
-            optimizer.param_groups[0]["lr"]=0.002
+    # The same nonlinear filters scan each dilated window without padding
+    # across lanes. Gate and chord losses use only observable transitions.
+    network=nn.Sequential(nn.Linear(WIDTH,48),nn.Tanh(),nn.Linear(48,24),nn.Tanh(),nn.Linear(24,TARGETS))
+    optimizer=torch.optim.AdamW(network.parameters(),lr=0.004,weight_decay=0.008)
+    for epoch in range(20):
+        if epoch in (14,18):
+            optimizer.param_groups[0]["lr"]*=0.35
         for idx in torch.randperm(len(x)).split(4096):
-            pred=network(x[idx])
+            features=x[idx]
+            pred=network(features)
             actual=y[idx]
             loss=(pred-actual).square()
-            objective=loss[:,:2].mean()+loss[:,2].masked_fill(actual[:,2]<0,0).mean()
+            objective=(loss[:,:2].mean()+loss[:,2].masked_fill(actual[:,2]<0,0).mean()+
+                       0.34*loss[:,3].mean()+0.40*loss[:,4].masked_fill(features[:,10]==0,0).mean())
             optimizer.zero_grad(set_to_none=True)
             objective.backward()
             optimizer.step()
+        if (epoch+1)%5==0:
+            print("Epoch",epoch+1,flush=True)
     def error(pred):
         residual=(pred-b).square()
         scores=[residual[:,k].mean().sqrt()*16 for k in range(2)]
         scores.append(residual[b[:,2]>=0,2].mean().sqrt())
+        scores.append(residual[:,3].mean().sqrt()*16)
+        scores.append(residual[a[:,10]>0,4].mean().sqrt()*16)
         return [round(float(t),5) for t in scores]
     with torch.no_grad():
         # A context-free but role-specific mean is the comparison.
@@ -134,15 +142,44 @@ def learn():
             part=y[x[:,0]==role]
             base[a[:,0]==role,:2]=part[:,:2].mean(0)
             base[a[:,0]==role,2]=part[part[:,2]>=0,2].mean()
+            base[a[:,0]==role,3]=part[:,3].mean()
+            base[a[:,0]==role,4]=part[x[x[:,0]==role,10]>0,4].mean()
         metadata["meanRMSE"]=error(base)
-        metadata["heldOutRMSE"]=error(network(a))
+        for layer in (network[0],network[2],network[4]):
+            for p in layer.parameters():
+                p.copy_(torch.tensor(p.double().numpy().round(7),dtype=p.dtype))
+        prediction=network(a)
+        metadata["heldOutRMSE"]=error(prediction)
+        # V1 used the same artist split and the unchanged first 24 inputs.
+        # Compare the three common targets only. No validation examples
+        # influence the weights, stopping rule or the normalization.
+        old=subprocess.run(["git","show","8cd9d51929bb5c59dae5fa0bb65a28f6a0a1bdec:Resources/PopTouch.json"],
+                           capture_output=True)
+        if old.returncode==0:
+            model=json.loads(old.stdout)
+            def apply(rows,name):
+                layer=torch.tensor(model[name])
+                return rows@layer[:,:-1].T+layer[:,-1]
+            prev=apply(apply(a[:,:24],"hidden").tanh(),"output")
+            metadata["previousRMSE"]=error(torch.cat([prev,base[:,3:]],dim=1))[:3]
         print(metadata,flush=True)
         if not all(m<n for m,n in zip(metadata["heldOutRMSE"],metadata["meanRMSE"])):
             raise RuntimeError("The held-out test did not beat the role baseline")
         def layer(l):
             return np.column_stack((l.weight.numpy(),l.bias.numpy())).astype(float).round(7).tolist()
-        metadata.update(hidden=layer(network[0]),output=layer(network[2]))
-        (work/"PopTouch.json").write_text(json.dumps(metadata,allow_nan=False,separators=(",",":"))+"\n")
+        metadata.update(hidden=layer(network[0]),context=layer(network[2]),output=layer(network[4]))
+        output=work/"PopTouch.json"
+        output.write_text(json.dumps(metadata,allow_nan=False,separators=(",",":"))+"\n")
+        probe=torch.rand((128,WIDTH))*2-1
+        expected=network(probe)
+        expected[:,2].clamp_(0,1)
+        expected*=torch.tensor([16,16,1,16,16])
+        result=subprocess.check_output([work/"PopExamples","--check",output],
+                                       input=json.dumps(probe.tolist()).encode())
+        delta=np.max(np.abs(np.asarray(json.loads(result))-expected.numpy()))
+        if not delta<0.0001:
+            raise RuntimeError("Exported Swift predictions differ from the trainer")
+        print("PASS Swift/Torch max absolute error",delta,flush=True)
 
 
 if __name__=="__main__":

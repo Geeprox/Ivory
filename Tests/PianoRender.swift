@@ -6,6 +6,11 @@ import AVFoundation
     static func main() throws {
         let args=CommandLine.arguments
         let root=URL(fileURLWithPath:args[1])
+        #if POP_V1
+        precondition(PopTouch.shared?.version==1,"Missing baseline model")
+        #elseif POP_CURRENT
+        precondition(PopTouch.shared?.version==2,"Missing contextual model")
+        #endif
         guard let bank=PianoBank(rawValue:args[2]),let g=Grand.select(bank),g.bank==bank else {
             throw ImportError.bad("Requested sample bank unavailable")
         }
@@ -15,7 +20,7 @@ import AVFoundation
         let plain=args[3]=="--unshaped",reference=args[3]=="--piano-track"
         let right=args[3]=="--right-hand"
         for (i,path) in args.dropFirst(plain || reference || right ? 4:3).enumerated() {
-            let score:Score,keys:[Note],pedal:PedalPlan,clock:PhraseClock
+            let score:Score,keys:[Note],pedal:PedalPlan,clock:PhraseClock,voiced:[Note]
             if reference {
                 // Listening reference only. Keep the original piano part's
                 // velocity, note lengths, tempo and supplied CC64 events.
@@ -32,19 +37,25 @@ import AVFoundation
                 pedal=events.isEmpty ? PedalPlan():PedalPlan.make(keys,events:events,focus:[track.id],
                     duration:score.duration,bpm:score.tempos[0].bpm)
                 clock=PhraseClock()
+                voiced=keys
             } else {
                 score=try MIDIReader.read(URL(fileURLWithPath:path))
                 let raw=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
                 keys=Motion(raw,simplify:true,pedalEvents:score.pedalEvents).apply(raw)
                 pedal=PedalPlan.performance(keys,score:score,focus:score.initialTracks)
+                #if POP_CURRENT
+                let take=Voicing.plan(keys,score,pedal:pedal)
+                clock=PhraseClock(keys,score:score,contour:take.contour)
+                voiced=plain ? keys:take.notes
+                #else
                 clock=PhraseClock(keys,score:score)
+                #if LEGACY
+                voiced=keys
+                #else
+                voiced=plain ? keys:Voicing.perform(keys,score)
+                #endif
+                #endif
             }
-            let voiced:[Note]
-            #if LEGACY
-            voiced=keys
-            #else
-            voiced=plain || reference ? keys:Voicing.perform(keys,score)
-            #endif
             // Isolate the hand only after the complete plan. Keep the
             // original pedal, balance and clock of the two-hand take.
             let line=right ? voiced.filter{!$0.left}:voiced

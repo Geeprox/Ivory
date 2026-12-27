@@ -1946,6 +1946,7 @@ import AVFoundation
                 }
                 if file.lastPathComponent=="蒲公英的约定-校订版.mid" {
                     let line=lesson.notes.filter{!$0.left}
+                    precondition(lesson.demonstrationContour != nil)
                     precondition(lesson.voicesEnabled && lesson.voiced.count==lesson.notes.count)
                     precondition(line.prefix(4).allSatisfy{$0.end-$0.start>0.30} && line[4].end-line[4].start>1.1)
                     precondition(plan.down(line[0].end))
@@ -1957,7 +1958,14 @@ import AVFoundation
                     precondition(switched.mode == .show && !switched.loop && switched.touchDrill==nil)
                     precondition(switched.stream.map(\.end)==lesson.stream.map(\.end))
                     precondition(switched.stream.map(\.release)==lesson.stream.map(\.release))
+                    precondition(switched.stream.map(\.velocity)==lesson.stream.map(\.velocity))
+                    precondition(switched.stream.map(\.connection)==lesson.stream.map(\.connection))
                     precondition(switched.pedalPlan.events.map(\.time)==plan.events.map(\.time))
+                    let clock=switched.demonstrationClock
+                    let clean=PhraseClock(lesson.notes,score:score)
+                    precondition(lesson.notes.allSatisfy{abs(clock.play($0.start)-clean.play($0.start))<1e-9})
+                    switched.selectVersion(.original)
+                    precondition(switched.demonstrationContour==nil && switched.voiced.isEmpty)
                     print("PASS phrased pickup (held ms)",line.prefix(5).map{Int((($0.end-$0.start)*1000).rounded())})
                     precondition(line[3].pitch==line[4].pitch && line[3].end<line[4].start)
                     precondition(extra==2 && !raw.down(line[1].end) && plan.down(line[4].start))

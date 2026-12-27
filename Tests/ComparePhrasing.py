@@ -36,8 +36,17 @@ def metrics(melody, pcm, selected):
     movement = np.abs(np.diff(levels)[selected])
     velocity = np.abs(np.diff(melody[:,9])[selected])
     phrases = np.array_split(melody[:,9], max(1,len(melody)//12))
+    # Use fixed seconds, not a fixed note count. A fast run and a sparse
+    # passage should have the same influence on the long-range measurement.
+    frames=8*44100
+    blocks=len(pcm)//frames
+    levels8=[10*np.log10(1e-12+np.mean(np.square(pcm[i*frames:(i+1)*frames],dtype=np.float64)))
+             for i in range(blocks)]
+    contrast=float(np.ptp(np.percentile(levels8,[10,90]))) if blocks>=5 else None
     return dict(meanAttackChangeDB=round(float(movement.mean()),5),
                 p90AttackChangeDB=round(float(np.percentile(movement,90)),5),
+                p98AttackChangeDB=round(float(np.percentile(movement,98)),5),
+                eightSecondContrastDB=round(contrast,5) if contrast is not None else None,
                 meanVelocityChange=round(float(velocity.mean()),5),
                 blockMeanVelocitySD=round(float(np.std([block.mean() for block in phrases])),5),
                 peak=round(float(np.max(np.abs(pcm))),5))
@@ -99,8 +108,10 @@ def compare(a,b,name,reference=None):
     if not pairs.any():
         raise ValueError("No close melody attacks in "+name)
     timing = np.abs(raw[:,[5,7]]-test[:,[5,7]])
+    deviation = np.abs(test[:,[4,6]]-test[:,[5,7]])
     result=dict(notes=len(raw),pedalChanges=len(ref["pedal"]),pedalAfter=len(new["pedal"]),pairs=int(pairs.sum()),
                 maximumTimeShiftMS=round(1000*float(timing.max()),3),
+                maximumDeviationFromScoreMS=round(1000*float(deviation.max()),3),
                 identicalPCM=bool(np.array_equal(left,right)),
                 before=metrics(raw[chosen],left,pairs),after=metrics(test[chosen],right,pairs))
     if reference is not None:

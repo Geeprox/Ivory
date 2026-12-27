@@ -5,6 +5,20 @@ import Foundation
 @main enum PopExamples {
     static func main() throws {
         let input=FileHandle.standardInput,output=FileHandle.standardOutput
+        // The trainer supplies synthetic inputs to check exported coefficients
+        // and all five output transformations against the Swift evaluator.
+        if CommandLine.arguments.count==3,CommandLine.arguments[1]=="--check" {
+            let url=URL(fileURLWithPath:CommandLine.arguments[2])
+            let model=try JSONDecoder().decode(PopTouch.self,from:Data(contentsOf:url))
+            let rows=try JSONDecoder().decode([[Float]].self,from:input.readDataToEndOfFile())
+            let result=rows.map { row -> [Double] in
+                precondition(row.count==PopContext.width)
+                let p=model.predict(row)
+                return [p.accent,p.energy,Double(p.gate),p.broad,p.balance]
+            }
+            output.write(try JSONEncoder().encode(result))
+            return
+        }
         while true {
             let header=input.readData(ofLength:4)
             if header.isEmpty {break}
@@ -12,18 +26,22 @@ import Foundation
             guard header.count==4,(15...2_000_000).contains(size) else {throw ImportError.bad("Invalid example")}
             let score=try MIDIReader.decode(input.readData(ofLength:size),title:"")
             var rows=[Float]()
-            for track in score.tracks {
-                let voice=track.sourceName.uppercased().trimmingCharacters(in:.whitespaces)
-                guard voice=="PIANO" || voice=="BRIDGE" else {continue}
-                let notes=score.notes.filter{$0.track==track.id}
+            func part(_ voice:String)->[Note] {
+                let ids=Set(score.tracks.filter{$0.sourceName.uppercased().trimmingCharacters(in:.whitespaces)==voice}.map(\.id))
+                return score.notes.filter{ids.contains($0.track)}
+            }
+            let upper=part("BRIDGE"),lower=part("PIANO")
+            for lead in [false,true] {
+                let notes=lead ? upper:lower
                 guard notes.count>=48,Set(notes.map(\.velocity)).count>=12 else {continue}
-                let lane=PopContext(notes,score:score,lead:voice=="BRIDGE")
+                let lane=PopContext(notes,score:score,lead:lead,partner:lead ? lower:upper)
                 let means=lane.groups.map{g in
                     Double(g.notes.map(\.velocity).reduce(0,+))/Double(g.notes.count)
                 }
                 let baseline=means.reduce(0,+)/Double(means.count)
                 guard means.map({abs($0-baseline)}).reduce(0,+)/Double(means.count)>3 else {continue}
                 let swell=lane.phrases.flatMap{lane.windows($0,radius:2.5,means)}
+                let contour=lane.passages.flatMap{lane.windows($0,radius:10,means)}
                 lane.visit { i,n,features in
                     precondition(features.count==PopContext.width)
                     let local=(Double(n.velocity)-swell[i])/16
@@ -36,6 +54,8 @@ import Foundation
                     rows.append(Float(min(2,max(-2,local))))
                     rows.append(Float(min(2,max(-2,long))))
                     rows.append(Float(gate))
+                    rows.append(Float(min(2,max(-2,(contour[i]-baseline)/16))))
+                    rows.append(Float(min(2,max(-2,(Double(n.velocity)-means[i])/16))))
                 }
             }
             var count=UInt32(rows.count).bigEndian

@@ -99,7 +99,7 @@ struct PhraseClock {
     private var offset=[Double]()
     private static let hz=50.0
     init() {}
-    init(_ notes:[Note],score:Score) {
+    init(_ notes:[Note],score:Score,contour:PopContour?=nil) {
         guard score.duration>=0.1,score.duration<3600,score.study==nil else {return}
         let line:[Note]
         if score.hasHarmony,let track=score.melodyTrack {
@@ -141,21 +141,14 @@ struct PhraseClock {
         // in both directions and avoids a second free-running clock.
         // Phrase-scale timing only. Closely spaced impulses must not make
         // successive sixteenths alternate between dragging and rushing.
-        let pop=PopTouch.applies(line,score)
-        if pop {
-            // Follow the pop score's pulse. Place the breath across an
-            // entire line rather than importing a mazurka tempo response.
-            let lane=PopContext(line,score:score,lead:true)
-            for range in lane.phrases where range.count>=4 {
-                let a=lane.groups[range.lowerBound].time,b=lane.groups[range.upperBound-1].time
-                guard b-a>=1.25 else {continue}
-                impulse(a+(b-a)*0.42,(b-a)*0.43,-0.016)
-                impulse(b,min(1.4,(b-a)*0.36),0.024)
-            }
+        var direction=contour
+        if direction==nil,PopTouch.applies(line,score),let model=PopTouch.shared {
+            let ids=Set(line.map(\.id))
+            direction=model.upper(line,other:notes.filter{!ids.contains($0.id)},score:score).1
         }
         let raw=offset
         let radius=14
-        let shape=pop ? nil:PhraseShape(line,score:score)
+        let shape=PhraseShape(line,score:score)
         var tempoIndex=0
         for i in 1..<end {
             var sum=0.0
@@ -163,11 +156,14 @@ struct PhraseClock {
                 sum+=raw[j]*Double(radius+1-abs(i-j))
             }
             offset[i]=sum*0.32/Double((radius+1)*(radius+1))
+            let t=Double(i)/Self.hz
+            let breath=direction?.at(t).offset
+            if let breath {offset[i]=0.40*offset[i]+breath}
             if let shape {
-                let t=Double(i)/Self.hz
                 while tempoIndex+1<score.tempos.count && score.tempos[tempoIndex+1].time<=t {tempoIndex+=1}
                 let p=score.tempos[tempoIndex]
-                offset[i]=0.70*offset[i]+shape.at(p.beat+(t-p.time)*p.bpm/60).offset
+                let response=shape.at(p.beat+(t-p.time)*p.bpm/60).offset
+                offset[i]=breath==nil ? 0.70*offset[i]+response:offset[i]+0.18*response
             }
         }
         let step=0.018/Self.hz
@@ -462,13 +458,19 @@ enum Voicing {
         let treble=notes.filter{n in score.melodyTrack.map{n.track==$0} ?? !n.left}
         return Cue.group(treble).compactMap{$0.notes.max{$0.pitch<$1.pitch}}
     }
-    static func perform(_ notes:[Note],_ score:Score)->[Note] {
-        guard supports(score),notes.count>=12 else {return notes}
+    static func perform(_ notes:[Note],_ score:Score)->[Note] {plan(notes,score).notes}
+    static func plan(_ notes:[Note],_ score:Score,pedal:PedalPlan?=nil)->(notes:[Note],contour:PopContour?) {
+        guard supports(score),notes.count>=12 else {return (notes,nil)}
         let line=leaders(notes,score)
-        guard line.count>=4 else {return notes}
+        guard line.count>=4 else {return (notes,nil)}
         if PopTouch.applies(line,score),let model=PopTouch.shared {
-            return model.interpret(notes,line:line,score:score)
+            let foot=pedal ?? PedalPlan.performance(notes,score:score,focus:score.initialTracks)
+            let take=model.interpret(notes,line:line,score:score,sustained:foot.down)
+            return (take.notes,take.contour)
         }
+        return (standard(notes,line:line,score:score),nil)
+    }
+    private static func standard(_ notes:[Note],line:[Note],score:Score)->[Note] {
         let beat=60/max(30,min(220,score.tempos[0].bpm))
         let variation=Set(line.map(\.velocity)).count
         // A second accent for every dense chord and abrupt ducking at

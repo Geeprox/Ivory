@@ -18,7 +18,7 @@ import AVFoundation
         let notes=Voicing.perform(score.notes,score)
         guard let pop=PopTouch.shared else {fatalError("Missing or invalid pop parameters")}
         let lane=PopContext(score.notes,score:score,lead:true)
-        let direct=pop.interpret(score.notes,line:score.notes,score:score)
+        let direct=pop.interpret(score.notes,line:score.notes,score:score,sustained:{_ in false}).notes
         precondition(notes.map(\.velocity)==direct.map(\.velocity))
         precondition(zip(notes,score.notes).allSatisfy{n,src in
             n.id==src.id && n.start==src.start && n.end==src.end && n.pitch==src.pitch &&
@@ -42,6 +42,14 @@ import AVFoundation
         let spaced=PopContext(changed,score:score,lead:true)
         precondition(spaced.phrases.first==0..<32 && spaced.phrases.count>=3)
         precondition(spaced.phrases.flatMap{Array($0)}==Array(changed.indices))
+        precondition(spaced.passages==[0..<32,32..<132])
+        let context=features(spaced)
+        precondition(context.allSatisfy{$0.count==96 && $0.allSatisfy{$0.isFinite && abs($0)<=1}})
+        changed[32].pitch+=7
+        let varied=features(PopContext(changed,score:score,lead:true))
+        precondition(context[31]==varied[31] && context[40] != varied[40])
+        let partner=features(PopContext(score.notes,score:score,lead:true,partner:score.notes))
+        precondition(partner[4] != features(lane)[4])
         print("Pop model, feature isolation, phrase boundaries and repeats passed")
         func movement(_ line:[Note])->Int {
             zip(line,line.dropFirst()).reduce(0){$0+abs($1.0.velocity-$1.1.velocity)}
@@ -57,6 +65,7 @@ import AVFoundation
             last=stamp
         }
         precondition(last==score.duration)
+        checkContour(score)
         var pickup=score
         pickup.notes=[72,67,63,60,48,60].enumerated().map { i,pitch in
             let t=Double(min(4,i))*0.35
@@ -92,6 +101,49 @@ import AVFoundation
         precondition(!PopTouch.applies(score.notes,score))
         precondition(Voicing.perform(score.notes,score).map(\.velocity)==score.notes.map(\.velocity))
         print("Phrase continuity, crescendo, clock bounds and printed score passed")
+    }
+
+    // A single rising and falling line that crosses multiple local phrases.
+    // The two repeated backing keys have no dynamics of their own.
+    static func checkContour(_ pulse:Score) {
+        var score=pulse
+        score.tempos=[Tempo(beat:0,time:0,bpm:120)]
+        score.duration=29
+        score.tracks.append(Track(id:1,name:"Bass",instrument:.piano,count:112,sourceName:"Ivory Score Harmony LH"))
+        score.initialTracks=[0,1]
+        score.notes=[]
+        for i in 0..<56 {
+            let t=Double(i)*0.5
+            for (j,pitch) in [67,48,55].enumerated() {
+                score.notes.append(Note(id:3*i+j,track:j==0 ? 0:1,pitch:pitch,velocity:j==0 ? 90-abs(30-i):46,
+                                        start:t,end:t+0.43,release:t+0.43,left:j != 0))
+            }
+        }
+        let take=Voicing.plan(score.notes,score)
+        guard let contour=take.contour else {fatalError("Missing shared direction")}
+        let points=contour.points
+        precondition(points.count==56 && points[30].level>points[3].level+3 &&
+                     points[30].level>points[54].level+3)
+        precondition(points[15].offset<0 && points[45].offset>0)
+        precondition(contour.at(score.duration+3).level==0)
+        precondition(zip(points,points.dropFirst()).allSatisfy{abs($0.level-$1.level)<2})
+        func mean(_ range:Range<Int>,_ part:Int)->Double {
+            range.map{Double(take.notes[3*$0+part].velocity)}.reduce(0,+)/Double(range.count)
+        }
+        precondition(mean(26..<34,1)+mean(26..<34,2)>mean(2..<10,1)+mean(2..<10,2))
+        precondition(take.notes.indices.contains{j in j%3==1 && take.notes[j].velocity != take.notes[j+1].velocity})
+        let clock=PhraseClock(score.notes,score:score,contour:contour)
+        let replay=PhraseClock(score.notes,score:score)
+        for i in 0...2900 {
+            let t=Double(i)*0.01
+            precondition(abs(clock.play(t)-replay.play(t))<1e-9 && abs(clock.score(clock.play(t))-t)<1e-8)
+        }
+        var concert=score
+        concert.tracks[0]=Track(id:0,name:"Pulse",instrument:.piano,count:56,sourceName:"Ivory Score Concert RH")
+        precondition(Voicing.plan(concert.notes,concert).contour != nil)
+        score.study = .staccato
+        precondition(Voicing.plan(score.notes,score).contour==nil)
+        print("PASS shared 56-beat contour, independent inner voices and identical replay clock")
     }
 
     static func checkFingerChange(_ g:Grand) {
