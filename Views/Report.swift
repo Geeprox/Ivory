@@ -30,6 +30,7 @@ struct Report:View {
     private var heading:String {
         if !review.finished {return "这次练习"}
         if let plan=lesson.coaching {return plan.heading}
+        if lesson.testResult==true {return (lesson.testItem?.kind == .read ? "视奏":"听后模仿")+"通过"}
         if take.hits+take.wrong==0 {return "还没收到按键"}
         if take.acoustic {return "核对一下听到的音"}
         if !take.mistimed.isEmpty {return "跟着拍子再弹一遍"}
@@ -61,7 +62,7 @@ struct Report:View {
                 CloseSheet{lesson.report=false}
             }.font(.callout).foregroundStyle(Color.champagne)
             VStack(alignment:.leading,spacing:6) {
-                Text(plan?.step == .drill ? target?.problems.first ?? heading:heading)
+                Text(plan?.step == .drill ? plan?.diagnosis ?? target?.problems.first ?? heading:heading)
                     .font(.system(size:20,weight:.semibold)).lineLimit(2)
                 if let plan {
                     Text(plan.prompt).foregroundStyle(Color.milk).fixedSize(horizontal:false,vertical:true)
@@ -86,7 +87,9 @@ struct Report:View {
                 HStack {
                     play(.player).disabled(take.hits+take.wrong==0)
                     Spacer()
-                    if let title=lesson.backingStep {
+                    if lesson.testItem != nil && review.steady {
+                        Button("换一句 · "+lesson.firstTake.next.name){lesson.startFirstTake()}.buttonStyle(.borderedProminent)
+                    } else if let title=lesson.backingStep {
                         Button(title){lesson.followBackingStep()}.buttonStyle(.borderedProminent).disabled(!lesson.ready)
                     } else if let step=lesson.songStep {
                         Button(step.title){lesson.followSongStep()}.buttonStyle(.borderedProminent).disabled(!lesson.ready)
@@ -307,8 +310,19 @@ private struct FocusLine:View {
                                 if !keys.isEmpty && (plan.skill == .timing || plan.skill == .sync) {
                                     Capsule().fill(.white.opacity(0.25)).frame(width:1,height:9)
                                 }
-                                Circle().fill(!keys.isEmpty && (measured || preview) ? tint:Color.clear)
-                                    .frame(width:6,height:6).offset(x:offset).shadow(color:lit ? tint:.clear,radius:4)
+                                if plan.skill == .balance {
+                                    if let level=point.dynamics,let key=keys.first {
+                                        let value=preview ? plan.example(key).velocity:(left ? level.left:level.right)
+                                        GeometryReader {bounds in
+                                            Capsule().fill(tint)
+                                                .frame(width:max(2,(bounds.size.width-8)*CGFloat(value)/127),height:4)
+                                                .offset(x:4,y:2)
+                                        }
+                                    }
+                                } else {
+                                    Circle().fill(!keys.isEmpty && (measured || preview) ? tint:Color.clear)
+                                        .frame(width:6,height:6).offset(x:offset).shadow(color:lit ? tint:.clear,radius:4)
+                                }
                             }.frame(height:8)
                         }.frame(maxWidth:.infinity,minHeight:28)
                             .opacity(lit || focus ? 1:0.68)
@@ -321,6 +335,7 @@ private struct FocusLine:View {
                 .animation(reduced ? nil:.easeInOut(duration:0.22),value:preview)
                 .accessibilityElement(children:.ignore)
                 .accessibilityLabel("第 \(point.number) 组，"+point.placement)
+                .accessibilityValue(point.dynamics.map{"右手力度 \($0.right)，左手力度 \($0.left)"} ?? "")
             }
         }
     }

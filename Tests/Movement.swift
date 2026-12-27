@@ -356,6 +356,7 @@ enum Movement {
                 let score=try MIDIReader.read(URL(fileURLWithPath:path))
                 let keys=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
                 var motion=Motion(keys,simplify:true,pedalEvents:score.pedalEvents)
+                motion.voice(Dictionary(uniqueKeysWithValues:Voicing.perform(motion.apply(keys),score).map{($0.id,$0)}))
                 if let rate=ProcessInfo.processInfo.environment["IVORY_SLOW"].flatMap(Double.init),rate>=0.25,rate<1 {
                     let normal=motion.apply(keys)
                     _=motion.pace(rate)

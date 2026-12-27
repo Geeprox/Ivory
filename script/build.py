@@ -197,6 +197,34 @@ if mode=="--prepare-songs" or prior.get("personalLibrary"):
 def save(): manifest.write_text(json.dumps(entry,ensure_ascii=False,indent=2))
 save()
 print(cache,flush=True)
+def inputs():
+    # Never touch linked scores, the user's Downloads, or a signing key when
+    # opening an unchanged build. Hash sources as well as optional bank files.
+    h=hashlib.sha256()
+    files=[Path("script")/s for s in ("build.py","Icon.swift","PersonalScores.py")]
+    for folder in ("App","Services","Stage","Stores","Views","Models","Resources"):
+        for f in Path(folder).rglob("*"):
+            if f.name.startswith(".") or f.name=="Hand.glb":continue
+            if folder!="Resources" and f.suffix not in (".swift",".c",".h") and "nmp.mlpackage" not in f.parts:continue
+            if f.is_file():files.append(f)
+    for f in sorted(files):
+        if not f.exists():continue
+        h.update(str(f).encode()+b"\0")
+        h.update(hashlib.sha256(f.read_bytes()).digest())
+    h.update(os.environ.get("IVORY_SIGN_IDENTITY","-").encode())
+    return h.hexdigest()
+
+def open_unchanged(digest):
+    if app.is_symlink() or not bin.is_file():return False
+    try:info=plistlib.loads((app/"Contents/Info.plist").read_bytes())
+    except (OSError,plistlib.InvalidFileException):return False
+    if info.get("CFBundleIdentifier")!="studio.dailybits.Ivory" or info.get("IvoryInputs")!=digest:return False
+    run("codesign","--verify","--strict",app)
+    entry["reuse"]=True
+    print("Opening verified Ivory without rebuilding or signing",flush=True)
+    run("open",app)
+    return True
+
 def stop():
     # Match only an instance launched from this checkout.
     for row in subprocess.check_output(["ps","-axo","pid=,comm="],text=True).splitlines():
@@ -216,39 +244,54 @@ def stop():
 def verified_launch():
     # A live pid can still be waiting for the default audio device.
     import ctypes, uuid, time
-    token=ctypes.c_int()
     changed=ctypes.c_int()
     lib=ctypes.CDLL("/usr/lib/libSystem.B.dylib")
     nonce=str(uuid.uuid4()).upper()
-    channel=("studio.dailybits.Ivory.ready."+nonce).encode()
-    if lib.notify_register_check(channel,ctypes.byref(token)):sys.exit("Cannot register startup check")
+    tokens={}
+    phases={}
     try:
-        lib.notify_check(token,ctypes.byref(changed))
+        for phase in ("window","midi","device","bank","ready"):
+            channel=("studio.dailybits.Ivory."+phase+"."+nonce).encode()
+            token=ctypes.c_int()
+            if lib.notify_register_check(channel,ctypes.byref(token)):sys.exit("Cannot register startup check")
+            tokens[phase]=token
+            lib.notify_check(token,ctypes.byref(changed))
+        started=time.monotonic()
         run("open","-n",app,"--args","--verify-window="+nonce,
             *(["--no-save"] if os.getenv("IVORY_VERIFY_EPHEMERAL")=="1" else []))
-        started=time.monotonic()
         # HAL can take a minute to hand an output device to a new process.
         # Keep verification attached to the same launch during that wait.
         deadline=started+90
         waiting=False
         while time.monotonic()<deadline:
-            if lib.notify_check(token,ctypes.byref(changed)):sys.exit("Startup notification error")
-            if changed.value:break
+            for phase,token in tokens.items():
+                if phase in phases:continue
+                if lib.notify_check(token,ctypes.byref(changed)):sys.exit("Startup notification error")
+                if changed.value:
+                    phases[phase]=round(time.monotonic()-started,3)
+                    print(phase,phases[phase],"s",flush=True)
+            if "ready" in phases:break
             if not waiting and time.monotonic()-started>=18:
                 waiting=True
                 print("Still waiting for Ivory's window and audio output",flush=True)
-            time.sleep(0.12)
+            time.sleep(0.025)
         else:sys.exit("Timed out waiting for a visible window and running AVAudioEngine")
         print("Ivory visible window and audio engine ready",round(time.monotonic()-started,2),"s")
+        run("/usr/bin/python3","-IB","Tests/ActiveAudio.py",bin,"--startup")
     finally:
-        lib.notify_cancel(token)
+        entry["launchSeconds"]=phases
+        for token in tokens.values():lib.notify_cancel(token)
 def cleanup():
     if not work.exists():return
     if work.resolve()!=work or prior.get("status")=="running":sys.exit("Check ownership first")
     if subprocess.run(["git","-C",work,"rev-parse","--is-inside-work-tree"],capture_output=True).returncode==0:sys.exit("Unexpected repository")
     if subprocess.run(["lsof","+D",work],capture_output=True).stdout:sys.exit("Build still in use")
     if any(p.is_symlink() and not str(p.resolve()).startswith(str(work)+"/") for p in work.rglob("*")):sys.exit("Unexpected reference")
-    entry.update(lastRun=prior.get("command"),lastStatus=prior.get("status"),lastWrite=max(p.stat().st_mtime for p in work.rglob("*") if p.exists()))
+    # Reopening a signed app or reusing a build produces no compiler files.
+    last=max((p.stat().st_mtime for p in work.rglob("*") if p.exists()),default=work.stat().st_mtime)
+    entry.update(lastRun=prior.get("command"),lastStatus=prior.get("status"),lastWrite=last)
+    for name in ("launchSeconds","reuse","privateScores"):
+        if name in prior:entry[name]=prior[name]
     shutil.rmtree(work)
     assert not work.exists()
 def main():
@@ -257,6 +300,8 @@ def main():
         return
     work.mkdir(exist_ok=True)
     os.environ.update(TMPDIR=str(work)+"/",CLANG_MODULE_CACHE_PATH=str(work/"modules"))
+    digest=inputs() if mode in ("run","--build","--verify","--debug","--telemetry","--logs","--rehearse") else None
+    if mode=="run" and len(sys.argv)<=2 and open_unchanged(digest):return
     if mode=="--active-audio":
         run("codesign","--verify","--strict",app)
         run("/usr/bin/python3","-IB","Tests/ActiveAudio.py",bin)
@@ -305,7 +350,6 @@ def main():
         run("codesign","--verify","--strict",app)
         stop()
         verified_launch()
-        run("/usr/bin/python3","-IB","Tests/ActiveAudio.py",bin)
         return
     if mode=="--profile":
         run(runtime/"python/bin/python","-I","-B","Tests/HandProfile.py",work)
@@ -514,7 +558,7 @@ def main():
     res.mkdir(exist_ok=True,parents=True)
     if personal:
         shutil.copyfile(work/NAME,private)
-    elif private.exists():
+    elif private.exists() and mode!="run":
         private.unlink()  # Only the marked build product. Never change the original library.
     # Retire only the known, previously packaged local evaluation copy.
     # Leave its source and any other user-owned files alone.
@@ -531,7 +575,7 @@ def main():
     if (work/"Ivory.icns").exists():shutil.copyfile(work/"Ivory.icns",res/"Ivory.icns")
     for file in Path("Resources").glob("*"):
         if file.is_file() and file.name!="Hand.glb" and not file.name.startswith("."):shutil.copyfile(file,res/file.name)
-    (app/"Contents/Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="Ivory",
+    (app/"Contents/Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="Ivory",IvoryInputs=digest,
         CFBundleIdentifier="studio.dailybits.Ivory",CFBundleIconFile="Ivory.icns",CFBundleName="Ivory",
         CFBundlePackageType="APPL",CFBundleShortVersionString="1.0",CFBundleVersion="1",
         NSMicrophoneUsageDescription="在你开启听琴练习时，识别琴音与和弦。仅在本机分析，不保存录音。",
@@ -543,7 +587,8 @@ def main():
             dict(CFBundleTypeName="MIDI",CFBundleTypeRole="Viewer",LSHandlerRank="Alternate",CFBundleTypeExtensions=["mid","midi"]),
             dict(CFBundleTypeName="Audio",CFBundleTypeRole="Viewer",LSHandlerRank="Alternate",CFBundleTypeExtensions=["m4a","mp3","wav","flac","aif","aiff","caf","aac"])
         ])))
-    run("codesign","--force","--sign","-","--timestamp=none",app)
+    identity=os.environ.get("IVORY_SIGN_IDENTITY","-")
+    run("codesign","--force","--sign",identity,"--timestamp=none",app)
     run("codesign","--verify","--strict",app)
     if mode=="--build":return
     if mode=="--debug":run("lldb","--",bin);return

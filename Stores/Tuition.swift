@@ -21,6 +21,7 @@ struct PracticeMeter {
 
 extension Lesson {
     func preparePulse() {
+        halfBeat=nil
         meter=PracticeMeter(song.meter)
         let lead=time<=lower+0.001
         countTarget=lead ? cues.first(where:{$0.time>=time-0.005 && $0.time<upper})?.time ?? time:time
@@ -31,6 +32,10 @@ extension Lesson {
     }
     func advancePulse(_ t:Double) {
         if countIn>0 && t>=countTarget {countIn=0}
+        if let half=halfBeat,t>=half {
+            halfBeat=nil
+            if subdividing && t<nextClick && t-half<0.07*rate {audio.click(accent:false)}
+        }
         guard t>=nextClick,nextClick<upper else {return}
         let pulse=max(beatNumber,Int(floor(song.beat(at:t)/meter.quarters+1e-7)))
         if countIn>0 {countIn=max(0,meter.first(song,at:countTarget)-pulse)}
@@ -38,6 +43,13 @@ extension Lesson {
         if clicks && !micLive && at<upper && t-at<0.09*rate {audio.click(accent:pulse%meter.pulses==0)}
         beatNumber=pulse+1
         nextClick=meter.time(song,beatNumber)
+        if subdividing && pulse>=meter.first(song,at:countTarget) {
+            let half=meter.time(song,pulse)+(nextClick-at)*0.5
+            if half<upper && half>t {halfBeat=half}
+        }
+    }
+    var subdividing:Bool {
+        exercise?.step == .drill && exercise?.trial?.method == .pulse && clicks && !micLive && mode == .tempo
     }
     func firstPedalAction(_ time:Double)->Int {
         let first=segment.flatMap{cues.indices.contains($0.span.lowerBound) ? cues[$0.span.lowerBound].time:nil}
@@ -118,6 +130,7 @@ extension Lesson {
         return !study.usesPedal || (pedalMode == .manual && pedalMisses==0 && pedalHits==pedalPlan.events.count)
     }
     func finishStudy() {
+        guard testItem==nil else {return}
         if let study=song.study,studied,segment==nil,review.finished,!results.interrupted,!results.acoustic {
             if review.steady && review.expressionTip==nil && mode == .memory && rate>=1 {
                 independentStudies.insert(study.id)
@@ -138,7 +151,7 @@ extension Lesson {
         earPreview=playing
     }
     func selectStudy(_ study:Study) {
-        if song.study==study {curriculum=false}
+        if song.study==study && testItem==nil {curriculum=false}
         else {load(study.score)}
     }
     func studyRun(_ mode:Mode) {

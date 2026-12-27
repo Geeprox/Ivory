@@ -1,13 +1,20 @@
 import Foundation
 
 enum TrainingSkill:String,Codable,CaseIterable {
-    case pitch,timing,sync,legato,pedal
+    case pitch,timing,sync,legato,pedal,balance
 }
 
 /// These limits are feedback goals for the built-in drills, in real milliseconds.
 /// The wider recognition window determines which note a player intended.
 struct Review {
     static let timingGoal=90, syncGoal=70, connectionGoal=120
+    // Keep MIDI velocity separate from time offsets. Compare hands within
+    // a strike, never relative to the level of the output device.
+    struct Balance {
+        let left:Int,right:Int
+        var difference:Int {left-right}
+    }
+    var comparedDynamics=false
     struct Point:Identifiable {
         let id:Int, number:Int, cue:Cue
         var signed=[Int:Int]()
@@ -16,6 +23,7 @@ struct Review {
         var priority=0
         var issue:TrainingSkill?
         var measures=[TrainingSkill:Int]()
+        var dynamics:Balance?
         private(set) var handTiming=[Bool:Int]()
         private(set) var syncPair:(left:Int,right:Int)?
         func offset(left:Bool,for skill:TrainingSkill)->Int? {

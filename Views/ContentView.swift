@@ -60,11 +60,28 @@ struct ContentView:View {
                 VStack {
                     if let notice=lesson.notice {Text(notice).font(.system(size:13,weight:.medium)).padding(.horizontal,16).padding(.vertical,9).background(.black.opacity(0.72),in:Capsule())}
                     else if lesson.guessingChord {EmptyView()}
+                    else if let item=lesson.testItem,lesson.freshTest || lesson.pendingTest != nil {
+                        VStack(spacing:4) {
+                            Text(lesson.pendingTest != nil ? "准备新短句":lesson.earPreview ? "先听一遍，右手从中央 C 开始":
+                                 lesson.countIn>0 ? "准备  ·  \(lesson.countIn)":item.kind == .read ? "照谱弹，保持拍子":"凭听觉弹出来")
+                                .font(.system(size:14,weight:.medium)).monospacedDigit()
+                            if item.kind == .read {
+                                Notation(group:lesson.cues,selected:-1,offset:0,reveal:false,score:item.score,sightReading:true,choose:{_ in})
+                                    .frame(width:400)
+                            }
+                        }.padding(.horizontal,18).padding(.vertical,10)
+                            .background(.black.opacity(0.82),in:RoundedRectangle(cornerRadius:18))
+                            .allowsHitTesting(false)
+                    }
                     else if let backing=lesson.accompaniment,!lesson.memory,lesson.mode == .show || !lesson.playing {
                         let hint=backing.guide.map{$0.summary($0.index(at:lesson.time))} ?? backing.pattern.tip
                         Text(hint).font(.system(size:14,weight:.medium))
                             .padding(.horizontal,18).frame(height:37).background(.black.opacity(0.82),in:Capsule())
                             .allowsHitTesting(false)
+                    } else if lesson.testItem != nil,lesson.mode == .show || !lesson.playing {
+                        Text(lesson.playing ? "听一遍，再自己试试":"按空格继续练这句")
+                            .font(.system(size:14,weight:.medium)).padding(.horizontal,18)
+                            .frame(height:37).background(.black.opacity(0.82),in:Capsule()).allowsHitTesting(false)
                     } else if let study=lesson.song.study, lesson.mode == .show || !lesson.playing {
                         StudyCoach(lesson:lesson,study:study).allowsHitTesting(true)
                     } else if lesson.mode != .show {
@@ -279,7 +296,7 @@ struct ContentView:View {
                     LoopRange(lesson:lesson)
                 } else if !lesson.playablePhrases.isEmpty {
                     PhraseMenu(lesson:lesson)
-                } else if lesson.song.study != nil && !lesson.earPreview {
+                } else if lesson.song.study != nil && !lesson.earPreview && !lesson.freshTest && lesson.pendingTest==nil {
                     Tool("ear","听后模仿","先听，再撤掉提示背奏"){lesson.listenThenPlay()}.disabled(!lesson.ready)
                 }
             }.frame(height:48)
@@ -337,6 +354,8 @@ struct PracticePrompt:View {
                     Text("键盘 "+hint).font(.system(size:12,weight:.medium,design:.rounded))
                         .padding(.horizontal,7).padding(.vertical,3).background(.white.opacity(0.1),in:RoundedRectangle(cornerRadius:5))
                 }
+            } else if lesson.playing,let exercise=lesson.exercise,exercise.step == .drill {
+                Text(exercise.prompt)
             } else if lesson.playing {
                 Text(lesson.memory ? "凭记忆弹奏":lesson.reducingHints ? "跟着色条弹":lesson.results.last.isEmpty ? "跟随光点落键":lesson.results.last)
             } else {Text(lesson.segment?.retest==true && lesson.memory ? "复测 · 按空格，听两拍再弹":"按空格开始")}

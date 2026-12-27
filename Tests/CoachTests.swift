@@ -40,6 +40,133 @@ import Metal
             }
             app.pause(finishing:true);app.assess(finished:true,at:when);app.report=true
         }
+        // The absolute error at the final note is identical in the first
+        // three takes. The exercise and the reason must not be identical.
+        func pattern(_ shift:(Int,Bool)->Double)->Lesson {
+            let trial=student(.together)
+            for (i,cue) in trial.cues.enumerated() {
+                for n in cue.notes {
+                    let d=shift(i,n.left)
+                    trial.results.hit(n,at:n.start+d,stamp:n.start+d,rate:1,free:false)
+                    trial.results.release(n.pitch,at:n.end+d)
+                }
+            }
+            trial.pause(finishing:true);trial.assess(finished:true);trial.report=true
+            return trial
+        }
+        let lag=pattern{_,_ in 0.14},late=pattern{i,_ in Double(i)*0.01}
+        let lone=pattern{i,_ in i==14 ? 0.14:0}
+        let rush=pattern{i,_ in Double(i) * -0.01}
+        let splitTrial=pattern{_,left in left ? 0.046:-0.046}
+        print("Diagnoses",[lag,late,lone,rush,splitTrial].map{$0.coaching?.trial?.situation.pattern.rawValue ?? "none"})
+        guard lag.coaching?.trial?.situation.pattern == .offset,late.coaching?.trial?.situation.pattern == .drift,
+              lone.coaching?.trial?.situation.pattern == .isolated,
+              splitTrial.coaching?.diagnosis?.contains("左手偏晚")==true,
+              rush.coaching?.diagnosis?.contains("越弹越快")==true,
+              late.coaching?.diagnosis?.contains("越弹越慢")==true,
+              let slowPlan=late.coaching,let trial=slowPlan.trial,trial.method == .pulse,
+              slowPlan.rate<1 else {throw ImportError.bad("Diagnosis lost the shape of the error")}
+        let layoutTrend=Report(lesson:late).background(Color(white:0.125)).environment(\.colorScheme,.dark)
+        let trend=ImageRenderer(content:layoutTrend)
+        trend.scale=2
+        guard let im=trend.cgImage,let data=NSBitmapImageRep(cgImage:im).representation(using:.png,properties:[:]) else {
+            throw ImportError.bad("Missing teaching report")
+        }
+        try data.write(to:root.appendingPathComponent("teacher-review.png"))
+        late.followCoach()
+        guard late.subdividing,late.rate==0.65 else {throw ImportError.bad("No split beat")}
+        perform(late);late.followCoach()
+        guard late.reducingHints,!late.subdividing else {throw ImportError.bad("Hint withdrawal")}
+        perform(late);late.followCoach()
+        guard late.rate==1,late.teacher.history.isEmpty else {throw ImportError.bad("Self-credited drill")}
+        perform(late,issue:.timing,at:14,delta:0.15)
+        guard late.teacher.history.count==1,late.teacher.history.first?.passed==false else {throw ImportError.bad("Missed relapse")}
+        let situation=trial.situation
+        var a=TeachingPolicy(),b=TeachingPolicy()
+        for _ in 0..<6 {
+            for method in [TeachingPolicy.Method.pulse,.focus,.connect] {
+                let attempt=TeachingPolicy.Trial(situation:situation,method:method)
+                a.observe(attempt,passed:method == .connect,store:nil)
+                b.observe(attempt,passed:method == .focus,store:nil)
+            }
+        }
+        let savedTeacher=TeachingPolicy(try JSONEncoder().encode(a.history))
+        guard savedTeacher.choose(situation,repeated:false,canPulse:true).method == .connect,
+              b.choose(situation,repeated:false,canPulse:true).method == .focus,
+              TeachingPolicy(Data()).history.isEmpty else {throw ImportError.bad("Individual interventions did not diverge")}
+        print("PASS teacher: progressive delay/rush, offset, isolated and bilateral lag, faded cues, relapse and two learners")
+        // Drive the live input path. The same pitches and timings must not
+        // produce a dynamic diagnosis from the onscreen or computer keyboard.
+        func playDynamics(_ lesson:Lesson,midi:Bool=true,soft:Bool=false,fixed:Bool=false,accent:Bool=false) {
+            for i in lesson.segment?.span ?? lesson.cues.indices {
+                for note in lesson.cues[i].notes {
+                    let quiet=soft || (accent && i != 4)
+                    let velocity=fixed ? 80:(note.left ? (quiet ? 50:87):68)+i%6
+                    let time=lesson.beatClock+(note.start-lesson.mark)/lesson.rate
+                    lesson.key(note.pitch,velocity,stamp:time,midi:midi)
+                    lesson.key(note.pitch,0,stamp:time+0.3,midi:midi)
+                }
+            }
+            lesson.pause(finishing:true);lesson.assess(finished:true);lesson.report=true
+        }
+        let unequal=student(.voicing)
+        playDynamics(unequal)
+        guard let emphasis=unequal.coaching,emphasis.skill == .balance,
+              emphasis.diagnosis?.contains("左手更重")==true,unequal.profile.history.contains(where:{$0.skill == .balance && !$0.passed}),
+              let low=unequal.notes.first(where:\.left),emphasis.example(low).velocity<low.velocity else {
+            throw ImportError.bad("Missing MIDI balance diagnosis")
+        }
+        let blend=ImageRenderer(content:Report(lesson:unequal).background(Color(white:0.125)).environment(\.colorScheme,.dark))
+        blend.scale=2
+        guard let sample=blend.cgImage,let png=NSBitmapImageRep(cgImage:sample).representation(using:.png,properties:[:]) else {throw ImportError.bad("Balance preview")}
+        try png.write(to:root.appendingPathComponent("balance-review.png"))
+        for _ in 0..<3 {unequal.followCoach();playDynamics(unequal,soft:true)}
+        guard unequal.teacher.history.first?.passed==true else {throw ImportError.bad("Voicing transfer")}
+        for item in 0..<3 {
+            let test=student(.voicing)
+            playDynamics(test,midi:item != 0,fixed:item==1,accent:item==2)
+            guard test.coaching==nil,test.review.steady,test.review.comparedDynamics==(item==2) else {throw ImportError.bad("False dynamic diagnosis")}
+        }
+        print("PASS velocity: MIDI dominance, original-context retest, one accent, fixed velocity and computer keys")
+        var pool=FirstTake(),seen=Set<UInt64>()
+        for _ in 0..<40 {
+            let fresh=pool.reserve()
+            guard seen.insert(fresh.id).inserted else {throw ImportError.bad("Duplicate unseen exercise")}
+        }
+        let test=Lesson(store:nil)
+        test.volume=0
+        func nextTest() {
+            test.startFirstTake()
+            test.ready=true
+            test.presentFirstTake(test.auditionID)
+        }
+        nextTest()
+        guard test.freshTest,test.mode == .memory,test.stage.notes.isEmpty,test.stage.opacity==0 else {throw ImportError.bad("First read leaked answer")}
+        let staff=Notation(group:test.cues,selected:-1,offset:0,reveal:false,score:test.song,sightReading:true,choose:{_ in})
+        let page=ImageRenderer(content:staff.frame(width:400).background(Color.black))
+        page.scale=2
+        guard let cg=page.cgImage,cg.width==800,cg.height==200,
+              let data=NSBitmapImageRep(cgImage:cg).representation(using:.png,properties:[:]) else {throw ImportError.bad("Reading layout")}
+        try data.write(to:root.appendingPathComponent("reading-strip.png"))
+        perform(test);test.finishStudy()
+        guard test.testResult==true,test.firstTake.next == .ear,test.completed.isEmpty,test.independentStudies.isEmpty else {
+            throw ImportError.bad("Sight reading cross-credited an existing lesson")
+        }
+        test.retry(.memory);perform(test)
+        guard test.firstTake.reading==1,test.testResult==nil else {throw ImportError.bad("Replay credited twice")}
+        nextTest()
+        guard test.earPreview,test.stage.notes.isEmpty,test.stage.opacity==0 else {throw ImportError.bad("Ear preview leaked answer")}
+        test.mark=test.upper;test.beatClock=CACurrentMediaTime();test.tick()
+        guard test.freshTest,test.mode == .memory else {throw ImportError.bad("Echo did not transfer")}
+        perform(test);test.finishStudy()
+        guard test.firstTake.next == .read,test.testResult==true,test.firstTake.ear==1 else {throw ImportError.bad("Ear first take missing")}
+        nextTest();test.pause();test.studyRun(.memory);perform(test)
+        guard test.testResult==nil,test.firstTake.reading==1 else {throw ImportError.bad("Interrupted test credited")}
+        nextTest();test.results.acoustic=true;perform(test)
+        guard test.testResult==nil,test.firstTake.reading==1 else {throw ImportError.bad("Mic guess credited")}
+        let snapshot=FirstTake.load(try JSONEncoder().encode(test.firstTake))
+        guard snapshot.serial==test.firstTake.serial,snapshot.ear==1 else {throw ImportError.bad("First take progress lost")}
+        print("PASS 40 distinct five-finger trials, first sight and ear, no double credit, no interrupted or microphone credit")
         guard Set(Study.path)==Set(Study.allCases),Study.path.count==33,Study.path.filter(\.isCheckpoint).count==7,
               Study.middle.following == .pulse,Study.song.following == .staccato,Study.recital.following==nil
         else {throw ImportError.bad("Missing study or broken stable ID")}
@@ -167,8 +294,8 @@ import Metal
         var outside=Practice()
         outside.wrongKey(55,at:1.30,expected:chord[1],rate:1)
         for n in chord {outside.omit(n)}
-        let late=Review(outside,cues:Cue.group(chord),section:0..<2,study:nil,finished:true)
-        guard let missed=late.focus,missed.issue == .timing,missed.offset(left:true,for:.timing)==300,
+        let outOfTime=Review(outside,cues:Cue.group(chord),section:0..<2,study:nil,finished:true)
+        guard let missed=outOfTime.focus,missed.issue == .timing,missed.offset(left:true,for:.timing)==300,
               missed.offset(left:false,for:.timing)==nil,missed.offset(left:true,for:.sync)==nil
         else {throw ImportError.bad("Out-of-window attack displayed as on time")}
         print("Hand split matches the selected pair, +300 ms and missing hand distinguished, slower full takes preserve pending goal")
@@ -200,6 +327,7 @@ import Metal
               app.playing,app.completed.isEmpty else {throw ImportError.bad("Transfer left original context")}
         guard app.nextReview()?.group==5 else {throw ImportError.bad("Lost original position in curriculum")}
         perform(app)
+        guard app.teacher.history.count==1,app.teacher.history.first?.passed==true else {throw ImportError.bad("Original context pass not learned")}
         guard let passed=app.revisits.first?.passed,app.nextReview(at:passed.addingTimeInterval(86399))==nil,
               let due=app.nextReview(at:passed.addingTimeInterval(86400)),due.group==5,due.speed==1,
               app.reviewNote?.contains("24") == true else {throw ImportError.bad("Retention window")}

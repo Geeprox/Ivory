@@ -10,14 +10,31 @@ final class MIDIInput {
     private var sources=[MIDIEndpointRef]()
     var onPedal:(Int)->Void = {_ in}
     private var keys=Set<Int>()
+    private var opening=false
     func start() {
+        guard !opening else {return}
         guard client==0 else {refresh();return}
+        opening=true
+        DispatchQueue.global(qos:.userInitiated).async { [self] in
+            let result=register()
+            DispatchQueue.main.async { [self] in
+                opening=false
+                if let result {
+                    (client,port)=result
+                    refresh()
+                }
+                LaunchCheck.post("midi")
+            }
+        }
+    }
+    private func register()->(MIDIClientRef,MIDIPortRef)? {
+        var client=MIDIClientRef(),port=MIDIPortRef()
         guard MIDIClientCreateWithBlock("Ivory" as CFString,&client,{[weak self] msg in
             let id=msg.pointee.messageID
             if id == .msgObjectAdded || id == .msgObjectRemoved || id == .msgSetupChanged {
                 DispatchQueue.main.async{self?.refresh()}
             }
-        })==noErr else {return}
+        })==noErr else {return nil}
         guard MIDIInputPortCreateWithBlock(client,"Ivory In" as CFString,&port,{ [weak self] list,_ in
             let ptr=UnsafeRawPointer(list).advanced(by:MemoryLayout<MIDIPacketList>.offset(of:\.packet)!)
             var packet=ptr.assumingMemoryBound(to:MIDIPacket.self)
@@ -29,8 +46,8 @@ final class MIDIInput {
                 DispatchQueue.main.async {self?.receive(bytes,stamp:seconds)}
                 packet=UnsafePointer(MIDIPacketNext(packet))
             }
-        })==noErr else {return}
-        refresh()
+        })==noErr else {MIDIClientDispose(client);return nil}
+        return (client,port)
     }
     func refresh() {
         guard port != 0 else {return}

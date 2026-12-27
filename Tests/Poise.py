@@ -28,7 +28,7 @@ def read(n):
     if not p.exists():
         start = offsets[n]
         size = 2_000_000 if n in (46, 105) else 1_100_000
-        raw = subprocess.check_output(["curl", "-fsSL", "--retry", "1", "--max-time", "40",
+        raw = subprocess.check_output(["curl", "-fsSL", "--retry", "2", "--max-time", "180",
                                        "--max-filesize", str(size), "--range", f"{start}-{start+size-1}", url])
         assert raw[:4] == b"PK\x03\x04" and len(raw) == size
         width, extra = struct.unpack_from("<HH", raw, 26)
@@ -99,6 +99,16 @@ def axes(h):
             index = np.arange(t-12, t+16, 3)
             if height[index].max()>.08 or height[index].min()<-.03:
                 continue
+            # Remove the straight travel between positions. Learn the wrist
+            # arc (up, toward player, palm pitch) and the arrival speed of
+            # the supporting tip in the same 3D window. No score data.
+            approach = (height[t-3,digit]-height[t,digit])*59.94/3
+            if .02 < approach < 1.6 and speed[index].max() < .65:
+                angle = np.arctan2(arch[index,2], norm(arch[index,:2]))
+                arc = np.stack((h[index,0,2]/.0235, h[index,0,0]/.0235, angle), axis=1)
+                residual = arc-np.linspace(arc[0], arc[-1], len(index))
+                if np.max(abs(residual[:,:2]))<1.2:
+                    strokes.append((approach,residual))
             sample = features[index].copy()
             if digit:
                 sample[:, digit-1] = 0
@@ -107,7 +117,37 @@ def axes(h):
 
 
 gestures = [[] for _ in range(5)]
-values, states = map(np.concatenate, zip(*(axes(read(n)) for n in offsets)))
+strokes=[]
+sets=[]
+for n in offsets:
+    sets.append(axes(read(n)))
+    if n==86:
+        training=len(strokes)
+values, states = map(np.concatenate, zip(*sets))
+
+def model(examples):
+    speed,clips=map(np.array,zip(*examples))
+    cut=np.median(speed)
+    result=[]
+    for group in (clips[speed<=cut],clips[speed>cut]):
+        assert len(group)>80
+        profile=np.median(group,axis=0)
+        profile[1:-1]=(profile[:-2]+2*profile[1:-1]+profile[2:])*.25
+        result.append(profile)
+    return cut,np.stack(result).astype(np.float64)
+
+threshold,fit=model(strokes[:training])
+test=strokes[training:]
+assert len(test)>30
+held=np.stack([v for _,v in test])
+pred=np.stack([fit[int(s>threshold)] for s,_ in test])
+print("Wrist",training,len(test),"test MAE",np.mean(abs(held),axis=(0,1)).round(5),
+      "with arc",np.mean(abs(held-pred),axis=(0,1)).round(5))
+_,curves=model(strokes)
+print("Range",curves.min(axis=(0,1)).round(5),curves.max(axis=(0,1)).round(5))
+# Vertical displacement did not beat straight interpolation on exercise
+# 105. Keep the existing spring for height and fit only depth and pitch.
+(root/"wrist.json").write_text(json.dumps(curves[:,:,1:].round(6).tolist(),separators=(',',':'))+'\n')
 profile = []
 for i in range(6):
     examples = values[states == i]

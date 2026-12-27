@@ -52,9 +52,13 @@ extension Lesson {
         if song.study?.usesPedal == true && route==nil &&
             (pedalMode != .manual || pedalMisses>0 || pedalHits != pedalPlan.events.count) {review.steady=false}
         if finished {
+            if route==nil,part == .both,!original,song.study == .voicing || song.melodyTrack != nil {
+                review.compareVoices(results,melody:song.melodyTrack)
+            }
             recordEvidence(at:date)
             recordBacking(at:date)
             planPractice(at:date)
+            finishFirstTake(at:date)
             reviewSong(at:date)
         }
         markRoute(finished)
@@ -87,7 +91,7 @@ extension Lesson {
             guard isolatedPlayer.play() else {return}
         } else if kind == .focus {
             guard let plan=coaching else {return}
-            let line=cues[plan.span].flatMap(\.notes)
+            let line=cues[plan.span].flatMap(\.notes).map{plan.example($0)}
             let start=cues[plan.span.lowerBound].time
             let end=Segment(span:plan.span,phrase:nil).bounds(cues,duration:song.duration).upperBound
             let damper=pedalMode == .off ? PedalPlan():phrasePedal(line,until:end)

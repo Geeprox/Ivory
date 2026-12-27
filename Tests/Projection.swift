@@ -79,8 +79,9 @@ import MetalKit
         for (index,path) in args.dropFirst(3).enumerated() {
             let score=try MIDIReader.read(URL(fileURLWithPath:path))
             let keys=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
-            let route=Motion(keys,simplify:true,pedalEvents:score.pedalEvents)
+            var route=Motion(keys,simplify:true,pedalEvents:score.pedalEvents)
             let track=route.apply(keys)
+            route.voice(Dictionary(uniqueKeysWithValues:Voicing.perform(track,score).map{($0.id,$0)}))
             let timing=PhraseClock(track,score:score)
             if label=="hands" {
                 // Reuse identical score instants and player lens for the

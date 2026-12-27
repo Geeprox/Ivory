@@ -81,12 +81,14 @@ extension TrainingSkill {
         case .timing:return "稳住节拍"
         case .sync:return "双手一起落键"
         case .legato:return "连好两个音"
+        case .balance:return "让右手旋律浮出来"
         case .pedal:return "练手脚配合"
         }
     }
     func prompt(_ ms:Int?,change:Bool,opening:Bool)->String {
         switch self {
         case .pitch:return "先找到亮起的音，再连起来弹。"
+        case .balance:return "右手保持原来的力度，左手贴着键面轻轻弹。"
         case .timing:
             if opening {return "手指先就位，听两拍预备。"}
             return (ms ?? 0)>0 ? "前一音还在响时，先移到下一键。":"前一音数足拍，再落键。"
@@ -102,7 +104,7 @@ extension TrainingSkill {
         }
     }
     var retryMode:Mode {
-        switch self {case .pitch,.pedal:return .wait;case .timing,.sync,.legato:return .tempo}
+        switch self {case .pitch,.pedal:return .wait;case .timing,.sync,.legato,.balance:return .tempo}
     }
 }
 
@@ -122,6 +124,8 @@ struct Coaching {
     let step:Step
     let prompt:String
     let evidence:String
+    var diagnosis:String?
+    var trial:TeachingPolicy.Trial?
     var heading:String {
         switch step {
         case .drill:return skill.title
@@ -131,7 +135,9 @@ struct Coaching {
     }
     var action:String {
         switch step {
-        case .drill:return (skill.retryMode == .wait ? "慢练":"跟拍练")+" \(span.count) 组"
+        case .drill:
+            let name=trial?.method == .pulse ? "分拍练":trial?.method == .connect ? "连起来练":skill.retryMode == .wait ? "慢练":"跟拍练"
+            return name+" \(span.count) 组"
         case .confirm:return "再练一遍"
         case .restore:return context.wholeStudy ? "回到整课":"回到原句"
         }

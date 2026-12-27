@@ -238,6 +238,16 @@ struct FingerCoordination:Decodable {
 // smooth load envelopes. A chord contributes a mixture, not a switch to
 // a different pose each time one note enters or leaves.
 struct HandSupport {
+    private static let arcs:[[V2]] = {
+        let file=Bundle.main.url(forResource:"wrist",withExtension:"json") ?? URL(fileURLWithPath:"Resources/wrist.json")
+        guard let data=try? Data(contentsOf:file),
+              let curves=try? JSONDecoder().decode([[[Float]]].self,from:data),curves.count==2,
+              curves.allSatisfy({$0.count==10 && $0.allSatisfy{$0.count==2 && abs($0[0])<0.25 && abs($0[1])<0.05}})
+        else {return []}
+        return curves.map{$0.map{V2($0[0],$0[1])}}
+    }()
+    private var wristSum=V2.zero
+    var wristArc:V2 {wristSum/max(1,intensity)}
     private static let shape:[[V3]] = {
         let url=Bundle.main.url(forResource:"poise",withExtension:"json") ?? URL(fileURLWithPath:"Resources/poise.json")
         guard let bytes=try? Data(contentsOf:url),let rows=try? JSONDecoder().decode([[[Float]]].self,from:bytes),
@@ -260,6 +270,14 @@ struct HandSupport {
         let i=Int(u),v=u-Float(i)
         let envelope=smooth(min(u,9-u)*0.42)*(0.45+Float(note.velocity)/190)
         intensity+=envelope
+        if !Self.arcs.isEmpty {
+            // Arrival speed groups are geometric proxies. Use the same
+            // dynamic and articulation as the hammer, not raw MIDI velocity.
+            let attack=smooth((Float(note.velocity)-47)/49)*(1-0.24*note.connection)
+            let a=simd_mix(Self.arcs[0][i],Self.arcs[1][i],V2(repeating:attack))
+            let b=simd_mix(Self.arcs[0][i+1],Self.arcs[1][i+1],V2(repeating:attack))
+            wristSum+=(a+(b-a)*v)*envelope
+        }
         for k in 0..<4 where note.finger != k+2 {
             let a=Self.shape[column+i][k],b=Self.shape[column+i+1][k]
             let da=(b-Self.shape[column+max(i-1,0)][k])*0.5

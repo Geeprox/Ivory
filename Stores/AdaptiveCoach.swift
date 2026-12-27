@@ -7,7 +7,7 @@ extension Lesson {
     }
 
     private func recordStudyReview(at now:Date) {
-        guard let study=song.study,part == .both,!loop,exercise==nil else {return}
+        guard testItem==nil,let study=song.study,part == .both,!loop,exercise==nil else {return}
         if let pending=revisits.first(where:{$0.lesson==study.id}),rate<pending.speed {return}
         if let coaching,coaching.step == .drill {
             let item=StudyReview(lesson:study.id,group:coaching.target+1,skill:coaching.skill,speed:rate)
@@ -18,6 +18,7 @@ extension Lesson {
                   let index=revisits.firstIndex(where:{$0.lesson==study.id}),
                   rate>=revisits[index].speed else {return}
             let item=revisits[index]
+            if item.skill == .balance && (!review.comparedDynamics || review.expressionTip != nil) {return}
             guard item.due(now) else {return}
             if let point=review.points.first(where:{$0.number==item.group}) {
                 let key=learningID(point,item.skill)
@@ -46,7 +47,7 @@ extension Lesson {
     private func learningID(_ point:Review.Point,_ skill:TrainingSkill)->UInt64 {
         let line=point.cue.notes.map{"\($0.pitch)/\($0.left)/\($0.finger)"}.joined(separator:",")
         let location="\(point.id).\(Int((point.cue.time*1000).rounded())).\(line)"
-        let source=accompaniment.map{"bass/"+$0.pattern.rawValue+"/"} ?? ""
+        let source=testItem.map{"test/\($0.id)/"} ?? accompaniment.map{"bass/"+$0.pattern.rawValue+"/"} ?? ""
         let scope=source+"\(editKey)|\(version.rawValue)|\(part.rawValue)|\(focus.sorted())|\(location)|\(skill.rawValue)"
         return scope.utf8.reduce(UInt64(14695981039346656037)){($0 ^ UInt64($1)) &* 1099511628211}
     }
@@ -72,6 +73,7 @@ extension Lesson {
               last.id+1==cues.count || cues[last.id+1].time>=upper else {return}
 
         defer {recordStudyReview(at:now)}
+        gradeTransfer(bounds)
         let issues=review.points.filter{$0.issue != nil}
         let point:Review.Point,skill:TrainingSkill
         if let worst=issues.max(by:{priority($0)<priority($1)}),let issue=worst.issue {
@@ -87,7 +89,12 @@ extension Lesson {
         }
         let success=issues.isEmpty
         let ms=point.measures[skill]
-        if success && skill.retryMode == .tempo && ms==nil {
+        if success && skill == .balance {
+            guard point.dynamics != nil,review.comparedDynamics,review.expressionTip==nil else {
+                if !review.comparedDynamics {reviewNote="节奏已稳，这遍没有足够的 MIDI 力度数据。"}
+                return
+            }
+        } else if success && skill.retryMode == .tempo && ms==nil {
             guard skill == .legato,point.cue.notes.allSatisfy({results.touches[$0.id]?.release != nil}) else {return}
         }
         let context=contextForPractice(at:point.id,within:bounds)
@@ -101,20 +108,45 @@ extension Lesson {
 
         if success,let exercise {
             let back=exercise.step == .confirm && trace.mastery>=0.8
-            let prompt=back ? "听听这一处能否接稳。":"眼睛先看下一组。"
+            let prompt=skill == .balance ? "保持左手轻，听右手能否连成一句。":back ? "听听这一处能否接稳。":"眼睛先看下一组。"
             coaching=Coaching(context:context,skill:skill,target:point.id,span:exercise.span,rate:rate,
-                              step:back ? .restore:.confirm,prompt:prompt,evidence:comparison)
+                              step:back ? .restore:.confirm,prompt:prompt,evidence:comparison,trial:exercise.trial)
         } else {
             let repeatIssue=trace.mastery<0.24
-            let radius=repeatIssue ? 1:2
+            let finding=PlayingPattern.diagnose(review.points.filter{context.section.span.contains($0.id)},
+                                                target:point,skill:skill)
+            let situation=TeachingPolicy.Situation(skill:skill,pattern:finding.kind,severity:finding.severity,
+                speed:context.rate,blind:context.mode == .memory,combined:part == .both && hasTwoHands)
+            let trial=teacher.choose(situation,repeated:repeatIssue,
+                canPulse:skill == .timing && clicks && activeBank != .system && song.study?.usesPedal != true)
+            let radius=skill == .balance ? (trial.method == .focus ? 3:4):repeatIssue ? 1:trial.method == .focus ? 2:4
             let span=(point.id-radius..<point.id+radius+1).clamped(to:bounds).clamped(to:context.section.span)
-            let slow=repeatIssue ? max(0.25,min(0.5,rate*0.8)):skill.retryMode == .tempo ? 0.75:0.5
-            let tip=skill.prompt(ms,change:song.study == .change,opening:point.id==span.lowerBound)
+            let diagnosis=skill == .balance ? review.balanceSummary(in:span):finding.observation
+            let timed=trial.method == .connect ? 0.85:trial.method == .pulse ? 0.65:0.75
+            let slow=repeatIssue ? max(0.25,min(0.5,rate*0.8)):skill.retryMode == .tempo ? timed:0.5
+            var tip=finding.cue ?? skill.prompt(ms,change:song.study == .change,opening:point.id==span.lowerBound)
+            if trial.method == .pulse && finding.kind != .drift {tip="跟着轻响数半拍，保持音与音的间隔。"}
             let pattern=profile.recurring(PracticeProfile.Skill(skill),at:now)
             coaching=Coaching(context:context,skill:skill,target:point.id,
                               span:song.study?.usesPedal==true ? bounds:span,rate:min(slow,rate),step:.drill,
-                              prompt:tip,evidence:pattern ?? (comparison.isEmpty && repeatIssue ? "同一处又遇到了":comparison))
+                              prompt:tip,evidence:pattern ?? (comparison.isEmpty && repeatIssue ? "同一处又遇到了":comparison),
+                              diagnosis:diagnosis,trial:trial)
         }
+    }
+
+    // Exactly one reward, and only after a complete return at the original
+    // speed and assistance level. Reset/seek and interruption cancel credit.
+    private func gradeTransfer(_ bounds:Range<Int>) {
+        guard let plan=transferAttempt,let trial=plan.trial else {return}
+        transferAttempt=nil
+        guard plan.context.section.span==bounds,plan.context.rate==rate,plan.context.mode==mode,
+              mode == .tempo || mode == .memory,exercise==nil,segment?.drill != true,
+              review.points.contains(where:{$0.id==plan.target}),
+              plan.skill != .pedal || (pedalMode == .manual && pedalHits+pedalMisses>0) else {return}
+        if plan.skill == .balance && !review.comparedDynamics {return}
+        let stable=review.steady && review.expressionTip==nil
+        teacher.observe(trial,passed:stable,store:store)
+        if stable {reviewNote="回到原速后，这一段也弹稳了。"}
     }
 
     private func priority(_ point:Review.Point)->Int {
@@ -129,6 +161,7 @@ extension Lesson {
             let original=plan.context
             if original.wholeStudy {rate=original.rate;studyRun(original.mode)}
             else {begin(original.section,mode:original.mode,rate:original.rate)}
+            if playing {transferAttempt=plan}
         } else {
             let drill=Segment(span:plan.span,phrase:plan.context.section.phrase,drill:true)
             begin(drill,mode:plan.skill.retryMode,rate:plan.rate)

@@ -5,7 +5,7 @@ import Foundation
 struct PracticeProfile {
     static let key="practice.evidence.v1"
     enum Skill:String,Codable,CaseIterable {
-        case keys,timing,reading,coordination,touch,harmony,pedal
+        case keys,timing,reading,coordination,touch,harmony,pedal,balance
         var title:String {
             switch self {
             case .keys:return "找键"
@@ -13,6 +13,7 @@ struct PracticeProfile {
             case .reading:return "读谱"
             case .coordination:return "双手同步"
             case .touch:return "触键"
+            case .balance:return "声部平衡"
             case .harmony:return "左手伴奏"
             case .pedal:return "换踏板"
             }
@@ -24,6 +25,7 @@ struct PracticeProfile {
             case .reading:return [.steps,.intervals]
             case .coordination:return [.alternating,.together,.counterpoint]
             case .touch:return [.rightFive,.staccato,.voicing]
+            case .balance:return [.voicing]
             case .harmony:return [.triads,.bassMap,.harmonize]
             case .pedal:return [.pedal,.change]
             }
@@ -34,6 +36,7 @@ struct PracticeProfile {
             case .sync:self = .coordination
             case .timing:self = .timing
             case .legato:self = .touch
+            case .balance:self = .balance
             case .pedal:self = .pedal
             }
         }

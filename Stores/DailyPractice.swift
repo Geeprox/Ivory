@@ -2,6 +2,7 @@ import Foundation
 
 extension Lesson {
     var learningSource:UInt64 {
+        if let item=testItem {return PracticeBook.id("first.\(item.id)")}
         if let study=song.study {return PracticeBook.id("study.\(study.id)")}
         return practiceSource ?? PracticeBook.id(editKey)
     }
@@ -15,7 +16,7 @@ extension Lesson {
         guard review.finished,!results.acoustic,!results.interrupted,!original,mode != .show,
               !review.points.isEmpty,results.hits+results.wrong>0,
               !review.points.contains(where:{$0.cue.notes.contains{$0.reading?.check==true}}) else {return}
-        let independent=mode == .memory && rate>=1 && segment?.drill != true
+        let independent=mode == .memory && rate>=1 && segment?.drill != true && (testItem==nil || freshTest)
         let source=learningSource
         func record(_ skill:PracticeProfile.Skill,_ pass:Bool,_ error:Int?=nil) {
             profile.observe(skill,pass:pass,source:source,at:date,error:error,independent:independent)
@@ -37,11 +38,9 @@ extension Lesson {
             if review.steady,let study=song.study,review.points.count==cues.count {
                 if study == .staccato || study == .heldBass {
                     if results.touches.values.allSatisfy({$0.release != nil}) {record(.touch,review.expressionTip==nil)}
-                } else if study == .voicing {
-                    let velocities=results.touches.values.compactMap(\.velocity)
-                    if Set(velocities).count>1 && !usedComputer {record(.touch,review.expressionTip==nil)}
                 }
             }
+            if review.comparedDynamics {record(.balance,review.steady && review.expressionTip==nil)}
             if (accompaniment != nil || song.study?.teachesBass==true) && part != .right &&
                 review.points.contains(where:{$0.cue.notes.contains(where:\.left)}) {
                 record(.harmony,review.steady)
@@ -56,6 +55,7 @@ extension Lesson {
         let title:String
         var read=false
         var transfer=false
+        var firstTry=false
     }
     func dailyTask(at date:Date=Date())->DailyTask {
         if let review=nextReview(at:date),let study=Study(rawValue:review.lesson) {
@@ -74,12 +74,17 @@ extension Lesson {
                 return DailyTask(study:target,title:focus.title+" · "+target.title+" · 5 分钟")
             }
         }
+        if completed.contains(Study.echo.id),completed.contains(Study.rightFive.id),
+           firstTake.last.map({!Calendar.current.isDate($0,inSameDayAs:date)}) ?? true {
+            return DailyTask(study:firstTake.next.study,title:"新短句 · "+firstTake.next.name+" · 2 分钟",firstTry:true)
+        }
         let goal=next.isCheckpoint && (steady[String(next.id)] ?? 0)>=1 ? "独奏 · ":""
         return DailyTask(study:next,title:goal+next.title+(next.level == .beginning ? " · 5 分钟":" · 10 分钟"))
     }
 
     func startDaily(_ task:DailyTask) {
         curriculum=false
+        if task.firstTry {startFirstTake();return}
         if task.read {openDesk();return}
         if task.transfer {
             let id=notebook.beginStudy(at:Date())

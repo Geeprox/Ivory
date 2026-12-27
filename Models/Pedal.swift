@@ -343,6 +343,7 @@ enum Voicing {
         }
         var result=notes
         let positions=Dictionary(uniqueKeysWithValues:notes.indices.map{(notes[$0].id,$0)})
+        let profile=PianistProfile.shared
         var cursor=0
         for group in Cue.group(notes) {
             let t=group.time
@@ -363,6 +364,20 @@ enum Voicing {
                     if cursor>0 {
                         let prev=line[cursor-1]
                         let gap=n.start-prev.end
+                        // Keep short passing tones inside their phrase. Only
+                        // ease isolated loud spikes between quieter neighbours.
+                        // Spare beat accents, rests, leaps and deliberate peaks.
+                        if let profile,next>cursor,gap-prev.earlyLift<0.065,
+                           line[next].start-n.end-n.earlyLift<0.065,
+                           line[next].start-n.start<beat*0.8,n.start-prev.start<beat*0.8,
+                           abs(n.pitch-prev.pitch)<5,abs(line[next].pitch-n.pitch)<5,
+                           abs(score.beat(at:n.start)-score.beat(at:n.start).rounded())>0.12 {
+                            let ceiling=max(prev.velocity,line[next].velocity)
+                            let excess=Double(n.velocity-ceiling)-profile.touch(abs(n.pitch-prev.pitch)).delta
+                            if excess>0 && excess<profile.span {
+                                v-=min(4,excess*0.55)*min(1,mix+0.26)
+                            }
+                        }
                         if gap<0.072 && prev.pitch != n.pitch && n.end-n.start>0.13 {
                             let carry=Float(min(0.78,max(0,(0.072-gap)/0.1)))
                             result[index].connection=max(n.connection,carry)

@@ -7,7 +7,8 @@ struct SongResume {
     func section(_ phrase:Phrase)->Segment {
         if !retest,let offset=goal?.group,(0..<phrase.span.count).contains(offset) {
             let center=phrase.span.lowerBound+offset
-            return Segment(span:(center-1..<center+2).clamped(to:phrase.span),phrase:phrase.id,drill:true,recovering:true)
+            let radius=goal?.issue == .balance ? 3:1
+            return Segment(span:(center-radius..<center+radius+1).clamped(to:phrase.span),phrase:phrase.id,drill:true,recovering:true)
         }
         return Segment(span:phrase.span,phrase:phrase.id,preservedRange:phrase.scoreRange,retest:retest)
     }
@@ -142,6 +143,10 @@ extension Lesson {
             return
         }
         guard clean,coaching==nil else {return}
+        if previous?.issue == .balance && !review.comparedDynamics {
+            reviewNote="节奏已稳，声部平衡留到接上力度键盘再测。"
+            return
+        }
         if let previous,rate+0.0001<previous.position.rate {
             reviewNote=String(format:"这次慢练已稳，复测目标仍为 %g×。",previous.position.rate)
             return

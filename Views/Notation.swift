@@ -4,6 +4,7 @@ import SwiftUI
 /// and flags approximate the pulse subdivision, never a published score.
 struct Notation:View {
     let group:[Cue],selected:Int,offset:Int,reveal:Bool,score:Score
+    var sightReading=false
     let choose:(Int)->Void
     static func step(_ key:Int)->Int {
         key/12*7+[0,1,1,2,2,3,4,4,5,5,6,6][key%12]
@@ -27,6 +28,7 @@ struct Notation:View {
         GeometryReader {proxy in
             let w=(proxy.size.width-84)/CGFloat(max(1,group.count))
             Canvas {ctx,size in
+                if sightReading {ctx.translateBy(x:0,y:-17)}
                 let ink=Color(white:0.88)
                 func line(_ x:CGFloat,_ y:CGFloat,_ u:CGFloat,_ v:CGFloat,_ color:Color,_ weight:CGFloat=1) {
                     var path=Path()
@@ -38,16 +40,20 @@ struct Notation:View {
                 }
                 let ox:CGFloat=66
                 let rect=CGRect(x:ox+CGFloat(selected)*w+3,y:6,width:w-6,height:size.height-12)
-                ctx.fill(Path(roundedRect:rect,cornerRadius:10),with:.color(Color.champagne.opacity(0.10)))
-                for bottom:CGFloat in [85,173] {
+                if group.indices.contains(selected) {
+                    ctx.fill(Path(roundedRect:rect,cornerRadius:10),with:.color(Color.champagne.opacity(0.10)))
+                }
+                let bottom:CGFloat=sightReading ? 85:173
+                for bottom:CGFloat in sightReading ? [85]:[85,173] {
                     for i in 0...4 {
                         let y=bottom-CGFloat(i)*10
                         line(18,y,size.width-18,y,ink.opacity(0.44),0.8)
                     }
                 }
-                line(18,45,18,173,ink.opacity(0.54))
-                line(size.width-18,45,size.width-18,173,ink.opacity(0.54))
-                Self.clefs(&ctx,ink)
+                line(18,45,18,bottom,ink.opacity(0.54))
+                line(size.width-18,45,size.width-18,bottom,ink.opacity(0.54))
+                if sightReading && group.count>4 {line(ox+4*w,45,ox+4*w,85,ink.opacity(0.54))}
+                Self.clefs(&ctx,ink,trebleOnly:sightReading)
                 if reveal {
                     caption("右手",40,228,11,.champagne)
                     caption("左手",40,247,11,.frost)
@@ -102,7 +108,7 @@ struct Notation:View {
                     }
                 }
             }.accessibilityHidden(true)
-            HStack(spacing:0) {
+            if !sightReading {HStack(spacing:0) {
                 ForEach(group.indices,id:\.self){i in
                     Button {choose(i)} label:{Color.clear.contentShape(Rectangle())}
                         .buttonStyle(.plain).frame(width:w,height:proxy.size.height)
@@ -112,10 +118,11 @@ struct Notation:View {
                         }.joined(separator:"、"):"")
                         .accessibilityAddTraits(i==selected ? .isSelected:[])
                 }
-            }.padding(.leading,66)
-        }.frame(height:reveal ? 267:224).background(Color.black.opacity(0.24),in:RoundedRectangle(cornerRadius:12))
+            }.padding(.leading,66)}
+        }.frame(height:sightReading ? 100:reveal ? 267:224)
+            .background(Color.black.opacity(sightReading ? 0:0.24),in:RoundedRectangle(cornerRadius:12))
     }
-    private static func clefs(_ c:inout GraphicsContext,_ color:Color) {
+    private static func clefs(_ c:inout GraphicsContext,_ color:Color,trebleOnly:Bool) {
         func p(_ x:CGFloat,_ y:CGFloat)->CGPoint {CGPoint(x:x,y:y)}
         var g=Path()
         g.move(to:p(40,80))
@@ -126,12 +133,14 @@ struct Notation:View {
         g.addCurve(to:p(46,93),control1:p(31,42),control2:p(42,60))
         g.addCurve(to:p(35,94),control1:p(47,103),control2:p(32,104))
         c.stroke(g,with:.color(color),style:StrokeStyle(lineWidth:2.35,lineCap:.round))
+        c.fill(Path(ellipseIn:CGRect(x:31.7,y:90.7,width:6.6,height:6.6)),with:.color(color))
+        if trebleOnly {return}
         var f=Path()
         f.move(to:p(33,143))
         f.addCurve(to:p(49,146),control1:p(30,131),control2:p(50,128))
         f.addCurve(to:p(30,164),control1:p(48,155),control2:p(39,161))
         c.stroke(f,with:.color(color),lineWidth:3.1)
-        for (x,y,r):(CGFloat,CGFloat,CGFloat) in [(35,94,3.3),(34,143,3.7),(55,138,1.7),(55,148,1.7)] {
+        for (x,y,r):(CGFloat,CGFloat,CGFloat) in [(34,143,3.7),(55,138,1.7),(55,148,1.7)] {
             c.fill(Path(ellipseIn:CGRect(x:x-r,y:y-r,width:r*2,height:r*2)),with:.color(color))
         }
     }

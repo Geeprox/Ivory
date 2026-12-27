@@ -1,9 +1,120 @@
 import AVFoundation
+import AudioToolbox
+
+/// Only --verify and --reopen subscribe to these one-shot process-local
+/// milestones. No window title, MIDI endpoint, device, or score is reported.
+enum LaunchCheck {
+    static let nonce=ProcessInfo.processInfo.arguments.first{$0.hasPrefix("--verify-window=")}
+        .flatMap{UUID(uuidString:String($0.dropFirst("--verify-window=".count)))}
+    static func post(_ phase:String) {
+        if let nonce {ivoryPostReady("studio.dailybits.Ivory."+phase+"."+nonce.uuidString)}
+    }
+}
+
+/// A dedicated output-only client. AVAudioEngine's default I/O unit can ask
+/// for microphone access while connecting a duplex device, even if the graph
+/// contains only a piano. Render the same graph manually into a playback queue.
+/// Input is owned exclusively by Listening, after an explicit opt-in.
+private final class Speaker {
+    private static let frames:UInt32=256
+    private let delivery=DispatchQueue(label:"studio.dailybits.Ivory.output",qos:.userInteractive)
+    private var device:AudioQueueRef?
+    private(set) var route:PlaybackRoute?
+    var active:Bool {device != nil}
+    private func check(_ status:OSStatus)throws {
+        if status != noErr {throw NSError(domain:NSOSStatusErrorDomain,code:Int(status))}
+    }
+    func start(_ engine:AVAudioEngine)throws {
+        guard device==nil else {return}
+        let route=try PlaybackRoute()
+        let count=Self.frames
+        let render=engine.manualRenderingBlock
+        guard let scratch=AVAudioPCMBuffer(pcmFormat:Grand.format,frameCapacity:count),
+              let channels=scratch.floatChannelData else {throw CocoaError(.fileReadUnknown)}
+        scratch.frameLength=count
+        let list=scratch.mutableAudioBufferList
+        let left=channels[0],right=channels[1]
+        var format=AudioStreamBasicDescription(mSampleRate:Grand.format.sampleRate,mFormatID:kAudioFormatLinearPCM,
+            mFormatFlags:kAudioFormatFlagsNativeFloatPacked,mBytesPerPacket:8,mFramesPerPacket:1,
+            mBytesPerFrame:8,mChannelsPerFrame:2,mBitsPerChannel:32,mReserved:0)
+        let bytes=count*format.mBytesPerFrame
+        var output:AudioQueueRef?
+        let first=DispatchSemaphore(value:0)
+        var started=false
+        try check(AudioQueueNewOutputWithDispatchQueue(&output,&format,0,delivery){q,b in
+            // All storage is allocated once. This callback is serial and
+            // holds the backing memory for the entire render block lifetime.
+            withExtendedLifetime(scratch) {
+                let dest=b.pointee.mAudioData.assumingMemoryBound(to:Float.self)
+                var status:OSStatus=noErr
+                let ok=render(count,list,&status) == .success && status==noErr
+                if ok {
+                    for i in 0..<Int(count) {
+                        dest[2*i]=left[i];dest[2*i+1]=right[i]
+                    }
+                } else {memset(dest,0,Int(bytes))}
+                b.pointee.mAudioDataByteSize=bytes
+                if AudioQueueEnqueueBuffer(q,b,0,nil)==noErr && ok && !started {
+                    started=true;first.signal()
+                }
+            }
+        })
+        guard let output else {throw CocoaError(.fileReadUnknown)}
+        device=output
+        do {
+            self.route=route
+            try route.bind(output)
+            for _ in 0..<3 {
+                var buffer:AudioQueueBufferRef?
+                try check(AudioQueueAllocateBuffer(output,bytes,&buffer))
+                guard let buffer else {throw CocoaError(.fileReadUnknown)}
+                memset(buffer.pointee.mAudioData,0,Int(bytes))
+                buffer.pointee.mAudioDataByteSize=bytes
+                try check(AudioQueueEnqueueBuffer(output,buffer,0,nil))
+            }
+            try check(AudioQueueStart(output,nil))
+            guard first.wait(timeout:.now()+3) == .success else {throw CocoaError(.fileReadUnknown)}
+            LaunchCheck.post("device")
+        } catch {stop();throw error}
+    }
+    func stop() {
+        guard let device else {return}
+        AudioQueueStop(device,true)
+        AudioQueueDispose(device,true)
+        delivery.sync {}
+        self.device=nil
+        route=nil
+    }
+    deinit {stop()}
+}
 
 /// Synth data is private to one serial queue, including graph mutation during import.
 final class PianoAudio {
     private let queue=DispatchQueue(label:"studio.dailybits.Ivory.sound",qos:.userInteractive)
     private lazy var engine=AVAudioEngine()
+    private let speaker=Speaker()
+    private var routeListener:AudioObjectPropertyListenerBlock?
+    private func observeRoute() {
+        guard routeListener==nil else {return}
+        var address=PlaybackRoute.defaultAddress
+        let listener:AudioObjectPropertyListenerBlock={ [weak self] _,_ in
+            guard let self, self.engine.isRunning, self.speaker.route?.target != PlaybackRoute.current else {return}
+            self.speaker.stop()
+            do {try self.speaker.start(self.engine)}
+            catch {self.engine.stop();self.outputLost?()}
+        }
+        if AudioObjectAddPropertyListenerBlock(PlaybackRoute.system,&address,queue,listener)==noErr {
+            routeListener=listener
+        }
+    }
+    var outputLost:(()->Void)?
+    deinit {
+        if let routeListener {
+            var address=PlaybackRoute.defaultAddress
+            AudioObjectRemovePropertyListenerBlock(PlaybackRoute.system,&address,queue,routeListener)
+        }
+        speaker.stop()
+    }
     private lazy var room=AVAudioUnitReverb()
     private var connected=false
     private var samplers=[Instrument:AVAudioUnitSampler]()
@@ -17,11 +128,23 @@ final class PianoAudio {
     private var stringsNode:AVAudioSourceNode?
     private var onGrand=Set<Int>(),fallback=Set<Int>()
     private lazy var music=AVAudioMixerNode()
+    private let loading=DispatchQueue(label:"studio.dailybits.Ivory.samples",qos:.userInitiated)
+    private var warmBank:(PianoBank,Grand?)?
+    func warm(_ bank:PianoBank) {
+        // Output device negotiation and FLAC decoding have no dependencies.
+        // Never wait for either one on the event loop.
+        loading.async { [self] in
+            warmBank=(bank,Grand.select(bank))
+            LaunchCheck.post("bank")
+        }
+        queue.async { [self] in try? connect() }
+    }
     // Querying the default audio device can wait on a HAL driver. Even
     // mainMixerNode connects the output unit. Never do this at view init.
-    private func connect() {
+    private func connect() throws {
         dispatchPrecondition(condition:.onQueue(queue))
         guard !connected else {return}
+        try engine.enableManualRenderingMode(.realtime,format:Grand.format,maximumFrameCount:512)
         engine.attach(music)
         engine.attach(room)
         room.loadFactoryPreset(.mediumHall)
@@ -33,12 +156,19 @@ final class PianoAudio {
     }
     func configure(_ score:Score,bank:PianoBank = .automatic,completion:@escaping ([Int:String],String?,Bool,PianoBank?)->Void) {
         queue.async { [self] in
-            connect()
+            do {try connect()} catch {
+                DispatchQueue.main.async{completion([:],"钢琴播放引擎未能启动。",false,nil)}
+                return
+            }
             stopAll()
-            let next=Grand.select(bank,reusing:grand)
+            let prepared=loading.sync { () -> (PianoBank,Grand?)? in
+                defer {warmBank=nil}
+                return warmBank
+            }
+            let next=prepared?.0==bank ? prepared?.1:Grand.select(bank,reusing:grand)
             var requested=Set(score.tracks.map(\.instrument)).union([.piano])
             if next != nil {requested.remove(.piano)}
-            if next !== grand || Set(samplers.keys) != requested {engine.stop()}
+            if next !== grand || Set(samplers.keys) != requested {speaker.stop();engine.stop()}
             if next !== grand {
                 if let node=stringsNode {engine.detach(node);stringsNode=nil}
                 grand=next
@@ -72,9 +202,18 @@ final class PianoAudio {
             let actual:PianoBank?=grand?.bank ?? (samplers[.piano] != nil ? PianoBank.system:nil)
             if let actual,bank != .automatic,bank != actual {problem="所选音源不可用，已改用"+actual.title+"。"}
             if actual==nil {problem="未能载入钢琴音源，请切换音源后重试。"}
-            else if !engine.isRunning {do {try engine.start()} catch {problem="无法启动音频输出。请检查声音设备并重新打开乐曲。"}}
+            else {
+                do {
+                    if !engine.isRunning {try engine.start()}
+                    try speaker.start(engine)
+                    observeRoute()
+                } catch {
+                    speaker.stop();engine.stop()
+                    problem="无法启动音频输出。请检查声音设备并重新打开乐曲。"
+                }
+            }
             let labels=channels.mapValues{names[$0] ?? "替代音色"}
-            let error=problem,running=engine.isRunning
+            let error=problem,running=engine.isRunning && speaker.active
             DispatchQueue.main.async{completion(labels,error,running,actual)}
         }
     }

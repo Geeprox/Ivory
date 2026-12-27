@@ -13,3 +13,10 @@ Rows 6-55 are median changes within 10 time bins around each of five
 estimated contact types. 828 windows, each spanning about 450 ms.
 The right hand mirrors these statistics. No motion sequences, meshes,
 music, or performer identities are bundled. No endorsement implied.
+
+wrist.json is a CC BY-NC 4.0 adaptation from the same four exercises.
+Tests/Poise.py estimates the median fore-aft offset and palm pitch relative
+to straight travel for 581 low and high arrival-speed windows, with the
+first three exercises used to assess transfer to the fourth. Height was
+excluded after validation. The right hand mirrors this left-hand profile.
+Playback velocity is an approximation of approach speed, not measured force.

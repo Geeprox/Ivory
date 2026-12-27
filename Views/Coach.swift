@@ -61,6 +61,18 @@ struct Curriculum:View {
                         }.buttonStyle(.plain)
                     }
                     Spacer(minLength:3)
+                    if level == .reading || level == .beginning {
+                        Button {lesson.startFirstTake()} label:{
+                            HStack {
+                                Image(systemName:lesson.firstTake.next == .read ? "music.quarternote.3":"ear")
+                                Text("试一段新旋律")
+                                Spacer()
+                                Text(lesson.firstTake.next.name).font(.caption)
+                                Image(systemName:"chevron.right").font(.caption)
+                            }.foregroundStyle(Color.champagne).padding(.horizontal,10)
+                                .frame(height:28).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
                     if !level.repertoire.isEmpty {
                         Divider()
                         Menu {

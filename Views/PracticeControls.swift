@@ -28,8 +28,9 @@ struct ActivitySwitch:View {
     var body:some View {
         HStack(spacing:0) {
             ForEach(Mode.allCases,id:\.self) {mode in
-                StripChoice(title:mode.rawValue,active:mode==lesson.mode) {lesson.startActivity(mode)}
-                    .help([Mode.show:"听示范",.wait:"弹对再继续",.tempo:"跟节拍弹",.memory:"撤掉提示独奏"][mode]!)
+                let reading=lesson.freshTest && lesson.testItem?.kind == .read && mode == .memory
+                StripChoice(title:reading ? "视奏":mode.rawValue,active:mode==lesson.mode) {lesson.startActivity(mode)}
+                    .help(reading ? "看谱独奏":[Mode.show:"听示范",.wait:"弹对再继续",.tempo:"跟节拍弹",.memory:"撤掉提示独奏"][mode]!)
             }
         }.strip()
     }

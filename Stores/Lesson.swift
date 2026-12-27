@@ -138,9 +138,17 @@ enum ComparisonSource:String,CaseIterable {
     var review=Review()
     var coaching:Coaching?
     var exercise:Coaching?
+    @ObservationIgnored var teacher:TeachingPolicy
+    @ObservationIgnored var transferAttempt:Coaching?
+    @ObservationIgnored var halfBeat:Double?
     var revisits:[StudyReview]
     var profile:PracticeProfile
     @ObservationIgnored var pendingDaily:(Int,Mode)?
+    var firstTake:FirstTake
+    var testItem:FirstTake.Item?
+    var testResult:Bool?
+    var pendingTest:Int?
+    var freshTest=false
     @ObservationIgnored var pendingBacking:(Int,HarmonyNotebook.Task)?
     var book:PracticeBook
     var practiceKey:UInt64?
@@ -170,6 +178,8 @@ enum ComparisonSource:String,CaseIterable {
     @ObservationIgnored let store:UserDefaults?
     init(store:UserDefaults?=ProcessInfo.processInfo.arguments.contains("--no-save") ? nil:.standard) {
         self.store=store
+        firstTake=FirstTake.load(store?.data(forKey:FirstTake.key))
+        teacher=TeachingPolicy(store?.data(forKey:TeachingPolicy.key))
         harmonyRecall=Array((store?.stringArray(forKey:"practice.harmony.v1") ?? []).prefix(32))
         book=PracticeBook(store?.data(forKey:PracticeBook.key))
         profile=PracticeProfile(store?.data(forKey:PracticeProfile.key))
@@ -252,7 +262,7 @@ enum ComparisonSource:String,CaseIterable {
         set {keyLabelPreference=newValue}
     }
     var showsVisualAids:Bool {!memory && route?.current != .fewer}
-    var reducingHints:Bool {segment?.fewerHints==true && mode == .tempo}
+    var reducingHints:Bool {(segment?.fewerHints==true || exercise?.step == .confirm) && mode == .tempo}
     var showsFingerNumbers:Bool {showsVisualAids && !reducingHints && hands == .numbered}
     var devices=[String]()
     var voices=[Int:String]()
@@ -362,7 +372,7 @@ enum ComparisonSource:String,CaseIterable {
 
     var lower:Double {barPreview?.lowerBound ?? (loop ? a:0)}
     var upper:Double {barPreview?.upperBound ?? (loop ? b:song.duration)}
-    var memory:Bool {mode == .memory || earPreview}
+    var memory:Bool {mode == .memory || earPreview || pendingTest != nil}
     var handTitle:String {
         if part != .both {return part.rawValue}
         if let s=song.study {return s.splitKeys ? "双手":s.leftOnly ? "左手":"右手"}
@@ -391,10 +401,18 @@ enum ComparisonSource:String,CaseIterable {
     var editKey:String { (song.isPianoLine ? "line.fingers.":"fingers.")+(song.url?.path ?? song.title)+".\(song.notes.count)." + String(Int(song.duration*1000))+scoreIdentity }
     func start() {
         guard timer==nil else {return}
+        audio.outputLost={ [weak self] in
+            DispatchQueue.main.async {
+                guard let self else {return}
+                self.pause();self.prepareAudio()
+            }
+        }
         midi.onChange={ [weak self] names in self?.devices=names }
-        midi.onKey={ [weak self] p,v in self?.key(p,v,stamp:self?.midi.timestamp ?? CACurrentMediaTime()) }
+        midi.onKey={ [weak self] p,v in self?.key(p,v,stamp:self?.midi.timestamp ?? CACurrentMediaTime(),midi:true) }
         midi.onPedal={ [weak self] value in self?.pedalInput(midi:value,stamp:self?.midi.timestamp ?? CACurrentMediaTime()) }
+        if revision==0 && !loading {audio.warm(pianoBank)}
         midi.start()
+        if LaunchCheck.nonce != nil {checkWindow()}
         mastered=Set(store?.stringArray(forKey:"masteredPhrases") ?? [])
         independentStudies=Set(store?.array(forKey:"independentStudies") as? [Int] ?? [])
         completed=Set(store?.array(forKey:"completedStudies") as? [Int] ?? [])
@@ -412,6 +430,14 @@ enum ComparisonSource:String,CaseIterable {
         guard !loading && revision==0 else {return}
         let next=recommendedStudy
         load(next.score)
+    }
+    private func checkWindow() {
+        if NSApp?.windows.contains(where:{$0.isVisible && $0.identifier?.rawValue.hasPrefix("ivory")==true})==true {
+            LaunchCheck.post("window")
+            if ready {LaunchCheck.post("ready")}
+        } else {
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.02){[weak self] in self?.checkWindow()}
+        }
     }
     func handle(_ event:NSEvent) -> Bool {
         if report || curriculum || desk || findingScore {return false}
@@ -551,6 +577,7 @@ enum ComparisonSource:String,CaseIterable {
     }
     enum Opening {case paused,demonstration,practice}
     func load(_ score:Score,start:Opening = .paused,from itemID:String?=nil) {
+        testItem=nil;pendingTest=nil;freshTest=false
         guessingChord=false
         clearHarmonyQuestion()
         pendingDaily=nil
@@ -683,6 +710,7 @@ enum ComparisonSource:String,CaseIterable {
             self.audioWaiting=false
             self.voices=labels;self.ready=running;self.audioFailed = !running
             self.activeBank=actual
+            if let token=self.pendingTest {self.presentFirstTake(token)}
             if let (token,target)=self.pendingDaily {
                 self.pendingDaily=nil
                 if running && self.canStartDemo(token) {self.studyRun(target)}
@@ -696,11 +724,7 @@ enum ComparisonSource:String,CaseIterable {
             if wasSilent && running {self.flash("音频已就绪，按空格继续有声示范。")}
             // Uniquely named, one-shot verification. No device or song
             // details leave the process and normal launches do not post.
-            if running,NSApp?.windows.contains(where:{$0.isVisible})==true,
-               let arg=ProcessInfo.processInfo.arguments.first(where:{$0.hasPrefix("--verify-window=")}),
-               let id=UUID(uuidString:String(arg.dropFirst("--verify-window=".count))) {
-                ivoryPostReady("studio.dailybits.Ivory.ready."+id.uuidString)
-            }
+            if running,LaunchCheck.nonce != nil {self.checkWindow()}
             if let text=error ?? score.openingNote {self.flash(text)}
             if demonstrate && self.canStartDemo(request) {
                 if running && !self.targets.isEmpty {self.play()}
@@ -800,7 +824,6 @@ enum ComparisonSource:String,CaseIterable {
             !((a..<b).contains(cues[segment.span.upperBound-1].time)) {
             loop=false
         }
-        motion=plan
         pedalPlan=song.study?.usesPedal == false ? PedalPlan():PedalPlan.performance(notes,score:song,focus:focus,
             natural:version == .playable && technique.touch == .natural)
         fullPedalPlan=pedalPlan
@@ -814,7 +837,9 @@ enum ComparisonSource:String,CaseIterable {
         voiced=[:]
         if voicesEnabled && sound.isEmpty {
             for note in Voicing.perform(notes,song) {voiced[note.id]=note}
+            if mode == .show {plan.voice(voiced)}
         }
+        motion=plan
         if mode == .show && part != .both {
             // Demonstration must match the visible hand. During practice the
             // omitted hand still plays along with the learner.
@@ -949,6 +974,8 @@ enum ComparisonSource:String,CaseIterable {
         store?.set(try? JSONEncoder().encode(sessions),forKey:"history")
     }
     func resetPractice() {
+        freshTest=false;testResult=nil
+        transferAttempt=nil;halfBeat=nil
         coaching=nil;exercise=nil;reviewNote=nil;review=Review()
         songStep=nil
         pedalTarget=nil;pedalHits=0;pedalMisses=0
@@ -993,6 +1020,7 @@ enum ComparisonSource:String,CaseIterable {
         return true
     }
     func changeRate(_ value:Double) {
+        if value != rate {freshTest=false}
         if mode != .wait && results.total>0 && rate != value {results.interrupted=true}
         let now=CACurrentMediaTime()
         mark=sequenced || (playing && visualDemo) || countIn>0 ? phraseClock.score(phraseClock.play(mark)+(now-beatClock)*rate):time
@@ -1035,6 +1063,7 @@ enum ComparisonSource:String,CaseIterable {
         if playing {pause();save()} else {play()}
     }
     func pause(finishing:Bool=false) {
+        if !finishing {freshTest=false;pendingTest=nil}
         if harmonyAudition {stopExample()}
         barPreview=nil;melodyPreview=false
         earPreview=false
@@ -1172,11 +1201,11 @@ enum ComparisonSource:String,CaseIterable {
             }
         }
         if drained {
-            let echo=earPreview
+            let echo=earPreview,firstEcho=freshTest && testItem?.kind == .ear
             let excerpt=barPreview
             pause(finishing:true);save()
             if let excerpt {time=excerpt.lowerBound;return}
-            if echo {studyRun(.memory);return}
+            if echo {studyRun(.memory);freshTest=firstEcho && playing;return}
             if mode == .show,accompaniment?.guide != nil,accompaniment?.studyRange==nil {return}
             if let segment,mode == .show {begin(segment,mode:.wait,rate:rate,keepTail:true)}
             else if loop && segment==nil {time=a;resetPractice();play(keepTail:true)}
@@ -1189,7 +1218,7 @@ enum ComparisonSource:String,CaseIterable {
     func key(_ pitch:Int,_ vel:Int) {
         key(pitch,vel,stamp:CACurrentMediaTime())
     }
-    func key(_ pitch:Int,_ vel:Int,stamp:Double,acoustic:Bool=false) {
+    func key(_ pitch:Int,_ vel:Int,stamp:Double,acoustic:Bool=false,midi:Bool=false) {
         guard (0...127).contains(pitch), !original, !loading, !report, !curriculum, !desk else {return}
         if guessingChord && !playing {
             if !acoustic {answerOnPiano(pitch,velocity:vel)}
@@ -1220,7 +1249,7 @@ enum ComparisonSource:String,CaseIterable {
             guard j>=i else {return}
             let n=targets[i..<j].filter{$0.pitch==pitch && $0.start>=lower && !results.answered.contains($0.id) && !results.omissions.contains($0.id)}
                 .min{abs($0.start-t)<abs($1.start-t)}
-            if let n {results.hit(n,at:t,stamp:stamp,rate:rate,free:false,velocity:vel)} else {miss(pitch,at:t)}
+            if let n {results.hit(n,at:t,stamp:stamp,rate:rate,free:false,velocity:midi ? vel:nil)} else {miss(pitch,at:t)}
         }
     }
     private func miss(_ pitch:Int,at t:Double) {

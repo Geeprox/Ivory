@@ -25,5 +25,7 @@ def read(obj,tag,qualifier=None):
 process=read(1,b"id2p",pid)
 if not process or read(process,b"ppid")!=pid.value:raise RuntimeError("No matching Core Audio process")
 active=read(process,b"piro")
-print("Ivory PID",pid.value,"Core Audio process",process,"output running",active)
+recording=read(process,b"piri")
+print("Ivory PID",pid.value,"Core Audio process",process,"output running",active,"input running",recording)
 if active!=1:raise RuntimeError("Output is inactive")
+if "--startup" in sys.argv and recording:raise RuntimeError("Unexpected audio input at launch")

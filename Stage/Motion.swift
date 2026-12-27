@@ -43,6 +43,22 @@ struct Motion {
     // loop selections can safely use this same search horizon.
     let longestNote:Double
     private var leftDrive=TendonPath([]),rightDrive=TendonPath([])
+    /// A score's final dynamic is decided after reach and key releases.
+    /// Feed it back into muscle excitation without replanning fingering.
+    mutating func voice(_ notes:[Int:Note]) {
+        func update(_ frames:inout [Anchor]) {
+            for i in frames.indices {
+                for j in frames[i].notes.indices {
+                    guard let n=notes[frames[i].notes[j].id] else {continue}
+                    frames[i].notes[j].velocity=n.velocity
+                    frames[i].notes[j].connection=n.connection
+                }
+            }
+        }
+        guard !notes.isEmpty else {return}
+        update(&left);update(&right)
+        leftDrive=TendonPath(left);rightDrive=TendonPath(right)
+    }
     static let maxSpeed:Float=55
     // Planning budgets, in white keys and seconds. For a cubic rest-to-
     // rest transfer, peak speed is 1.5d/T and peak acceleration is 6d/T².
@@ -782,8 +798,9 @@ struct Motion {
         let weightShift=quiet*0.057+unloaded*0.082
         let breathe=sin(torso)*weightShift
         let lateral=cos(torso+side*0.32)*weightShift
+        let arc=live.support.wristArc
         center+=V3(lateral,0.098*unloaded-0.145*compression+0.68*breathe,
-                   -0.12*unloaded-0.08*compression+0.83*breathe)
+                   -0.12*unloaded-0.08*compression+0.83*breathe+0.58*arc.x)
         func turn(_ k:Int,_ angle:Float,_ axis:V3) {
             turns[k]=(simd_quatf(angle:angle,axis:axis)*simd_quatf(vector:turns[k])).vector
         }
@@ -792,7 +809,7 @@ struct Motion {
         let roll = -0.041*tanh(torque/(0.7+weight))-live.support.tilt*0.68-wrist.y*0.21
         turn(0,roll*0.78,V3(0,0,1))
         turn(1,roll,V3(0,0,1))
-        turn(1,0.026*compression-0.019*unloaded-0.09*breathe,V3(1,0,0))
+        turn(1,0.026*compression-0.019*unloaded-0.09*breathe+0.66*arc.y,V3(1,0,0))
         // Open vertical room at the knuckles. The wrist sinks slightly as
         // the MCPs rise, especially over a group of raised black keys.
         let arch=live.support.arch+0.056*max(0,min(1,10-center.z))+wrist.w*0.076-wrist.x*0.20
