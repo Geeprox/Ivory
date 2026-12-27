@@ -15,7 +15,6 @@ final class PianoAudio {
     private var live:Set<Int>=[]
     private var grand:Grand?
     private var stringsNode:AVAudioSourceNode?
-    private var resonance=true
     private var onGrand=Set<Int>(),fallback=Set<Int>()
     private lazy var music=AVAudioMixerNode()
     // Querying the default audio device can wait on a HAL driver. Even
@@ -48,7 +47,6 @@ final class PianoAudio {
                     engine.attach(node)
                     engine.connect(node,to:music,format:Grand.format)
                     stringsNode=node
-                    ivoryAcoustics(next.piano,resonance ? 1:0)
                 }
             }
             for key in Array(samplers.keys) where !requested.contains(key) {
@@ -80,14 +78,13 @@ final class PianoAudio {
             DispatchQueue.main.async{completion(labels,error,running,actual)}
         }
     }
-    func set(volume:Float,ambience:Float,resonance:Bool=true) {
+    func set(volume:Float,ambience:Float) {
         queue.async { [self] in
-            self.volume=volume; roomMix=ambience;self.resonance=resonance
+            self.volume=volume;roomMix=ambience
             if connected {
                 engine.mainMixerNode.outputVolume=volume
                 room.wetDryMix=ambience
             }
-            if let grand {ivoryAcoustics(grand.piano,resonance ? 1:0)}
         }
     }
     private func sampler(_ note:Note)->AVAudioUnitSampler? {samplers[channels[note.track] ?? .piano] ?? samplers[.piano]}

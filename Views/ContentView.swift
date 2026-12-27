@@ -6,7 +6,7 @@ extension Color {
     static let milk=Color(red:1,green:0.956,blue:0.893)
 }
 enum Panel: String,Identifiable {
-    case piece,tracks,scene,keyboard,speed,loop,sound,hands,pedal,compare
+    case piece,tracks,keyboard,speed,loop,sound,hands,pedal,compare
     var id:String{rawValue}
 }
 struct Tool:View {
@@ -36,7 +36,7 @@ struct ContentView:View {
     var body:some View {
         ZStack {
             Color.black
-            PianoView(input:lesson.stage,onKey:lesson.key,onError:{lesson.message=$0})
+            PianoView(input:lesson.stage,onKey:lesson.key,onAdjust:lesson.adjustCamera,onError:{lesson.message=$0})
             if !lesson.immersive {
                 LinearGradient(stops:[.init(color:.black.opacity(0.60),location:0),.init(color:.clear,location:0.24),
                                       .init(color:.clear,location:0.755),.init(color:.black.opacity(0.78),location:0.867),
@@ -53,8 +53,8 @@ struct ContentView:View {
                         StudyCoach(lesson:lesson,study:study).allowsHitTesting(true)
                     } else if lesson.mode != .show {
                         PracticePrompt(lesson:lesson)
-                        if !lesson.rolls && lesson.hints && lesson.numbers && !lesson.memory &&
-                            lesson.route?.current != .fewer && (lesson.song.study != nil || lesson.song.canPhrase) {
+                        if lesson.falling == .hidden && lesson.showsTurnHints && lesson.hands == .numbered &&
+                            (lesson.song.study != nil || lesson.song.canPhrase) {
                             UpcomingNotes(lesson:lesson).allowsHitTesting(false)
                         }
                     }
@@ -156,10 +156,14 @@ struct ContentView:View {
                 panelTool(.keyboard,lesson.micEnabled ? "mic.fill":"pianokeys",
                           lesson.micLive ? (lesson.micNote.map(Keys.name) ?? "听琴"):lesson.devices.isEmpty ? "":"MIDI",
                           "琴键与输入",lit:lesson.micEnabled || !lesson.devices.isEmpty)
-                if lesson.song.study==nil {
+                if lesson.song.study==nil && (!lesson.song.isPianoLine || lesson.song.tracks.count>1 || lesson.song.isNight) {
                     panelTool(.tracks,"slider.horizontal.3","","音轨与编排")
                 }
-                panelTool(.scene,"camera.viewfinder","","视角与提示")
+                if lesson.framing != nil && !lesson.overview {
+                    Tool("arrow.uturn.backward","恢复自动跟随"){lesson.framing=nil}
+                }
+                Tool(lesson.camera.icon,lesson.overview ? "返回\(lesson.camera.rawValue)视角" :
+                        "\(lesson.camera.rawValue)视角 · 切换到\(lesson.camera.next.rawValue)"){lesson.cycleCamera()}
                 Tool("rectangle.split.3x1","","88 键全景",lit:lesson.overview){lesson.overview.toggle()}
                 Tool("arrow.up.left.and.arrow.down.right","专注模式  ⌘I"){lesson.immersive=true}
             }.fixedSize()
@@ -208,12 +212,12 @@ struct ContentView:View {
                 if lesson.hasTwoHands && lesson.route==nil {
                     HandSwitch(lesson:lesson)
                 }
-                panelTool(.hands,"hand.raised.fingers.spread","","指法与手型")
+                if !lesson.memory {panelTool(.hands,"hand.raised.fingers.spread","","指法与提示")}
                 if lesson.song.isPianoLine {
                     panelTool(.compare,"waveform",lesson.original ? lesson.playerName:"对照","原曲、分离钢琴与教学钢琴",lit:lesson.original)
                 } else if lesson.song.isAudio {
                     Tool("waveform","原曲",lesson.original ? "切回钢琴改编":"对照原曲",lit:lesson.original){lesson.compare()}
-                } else if lesson.song.study==nil && lesson.version != .line && lesson.song.tracks.count>lesson.focus.count {
+                } else if lesson.canSolo {
                     Tool("pianokeys.inverse","独奏","只听教学音轨",lit:lesson.pianoOnly){lesson.togglePiano()}
                 }
                 if lesson.segment != nil {
@@ -262,7 +266,7 @@ struct ContentView:View {
                 HStack(spacing:6){
                     panelTool(.speed,"gauge.with.dots.needle.50percent",String(format:"%.2f×",lesson.rate),"播放速度")
                     panelTool(.loop,"repeat","循环","划定自定循环",lit:lesson.loop && lesson.segment==nil)
-                    panelTool(.sound,lesson.volume==0 || lesson.visualDemo ? "speaker.slash":"speaker.wave.2",lesson.visualDemo ? "静音示范":"","音量和伴奏")
+                    panelTool(.sound,lesson.volume==0 || lesson.visualDemo ? "speaker.slash":"speaker.wave.2",lesson.visualDemo ? "静音示范":"","音量与钢琴音源")
                 }.frame(maxWidth:.infinity,alignment:.trailing)
             }
         }.padding(.horizontal,28).padding(.bottom,18)
@@ -283,7 +287,7 @@ struct PracticePrompt:View {
             } else if let cue=lesson.waiting {
                 if let tip=lesson.turnTip(cue) {Text(tip).foregroundStyle(.secondary)}
                 ForEach(cue.notes) {n in
-                    let finger=lesson.motion?.limitedNotes.contains(n.id)==true ? "":" \(n.finger) 指"
+                    let finger = !lesson.showsFingerNumbers || lesson.motion?.limitedNotes.contains(n.id)==true ? "":" \(n.finger) 指"
                     Text("\(n.left ? "左":"右")手\(finger)  \(n.label)").foregroundStyle(n.left ? Color.frost:.champagne)
                 }
                 if !lesson.micLive && (lesson.devices.isEmpty || lesson.usedComputer),

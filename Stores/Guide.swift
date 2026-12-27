@@ -46,7 +46,7 @@ struct LessonRoute {
 }
 
 extension Lesson {
-    var showsTurnHints:Bool {hints && !memory && route?.current != .fewer}
+    var showsTurnHints:Bool {hints && showsVisualAids}
     func turns(from:Cue,to:Cue)->[ThumbTurn] {
         guard to.time>from.time else {return []}
         return [false,true].compactMap { left in
@@ -102,7 +102,7 @@ extension Lesson {
         return turnTip(cue) ?? song.study?.tip(cue)
     }
     var voicesEnabled:Bool {
-        shapePhrases && version == .playable && technique.touch == .natural && focus==song.initialTracks && Voicing.supports(song)
+        version == .playable && technique.touch == .natural && focus==song.initialTracks && Voicing.supports(song)
     }
     var demonstrationClock:PhraseClock {
         voicesEnabled

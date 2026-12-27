@@ -3,6 +3,13 @@ import Observation
 import AVFoundation
 import UniformTypeIdentifiers
 
+enum FallingNotes:String,CaseIterable {
+    case pitch="音名",syllable="唱名",bars="仅色条",hidden="隐藏"
+}
+enum HandDisplay:String,CaseIterable {
+    case numbered="带指号",hands="仅手型",hidden="隐藏"
+}
+
 @Observable final class Lesson {
     var song=Score.demo
     var focus=Set<Int>()
@@ -145,7 +152,6 @@ import UniformTypeIdentifiers
     var mistake:Int?
     var results=Practice()
     var sessions=[Attempt]()
-    var resonance=true
     private(set) var pianoBank=PianoBank.automatic
     private(set) var activeBank:PianoBank?
     func selectBank(_ selection:PianoBank) {
@@ -157,22 +163,52 @@ import UniformTypeIdentifiers
     }
     var volume:Float=0.76
     var backing=0.65
-    var pianoOnly=false
-    var camera=CameraMode.player
+    // The accompaniment fader only affects non-focus attacks sent to PianoAudio.advance.
+    var canMixBacking:Bool {
+        !original && !micLive && !melodyPreview && listening == nil &&
+            stream.contains{!focus.contains($0.track) && $0.start>=lower && $0.start<upper}
+    }
+    private var defaultMuted:Set<Int> {
+        (song.printed != nil || song.pianoExcerpt) ? Set(song.tracks.map(\.id)).subtracting(song.initialTracks):[]
+    }
+    var pianoOnly:Bool {
+        song.tracks.count>focus.count && song.tracks.allSatisfy{focus.contains($0.id) || muted.contains($0.id)}
+    }
+    var canSolo:Bool {
+        song.study==nil && !song.isAudio && version != .line && (mode != .show || part == .both) &&
+            !micLive && song.tracks.count>focus.count
+    }
+    var canRestoreTracks:Bool {focus != song.initialTracks || muted != defaultMuted}
+    var canUnmuteAll:Bool {
+        version != .line && !muted.isEmpty && (focus != song.initialTracks || !defaultMuted.isEmpty)
+    }
+    private(set) var camera=CameraMode.player
     var room=Room.night
-    var opacity:Float=0.91
-    var zoom:Float=1
-    var pan:Float=0
-    var rollLabels=true
-    var solfege=false
     var overview=false
-    var follow=true
-    var rolls=true
-    var numbers=true
+    var framing:ManualFraming?
+    func cycleCamera() {
+        if overview {overview=false;return}
+        framing=nil
+        camera=camera.next
+    }
+    func adjustCamera(_ lens:Lens,pan:Float,scale:Float) {
+        guard !overview,(pan != 0 || scale != 1) else {return}
+        // Start at the displayed shot, including any zoom needed to fit both hands.
+        var crop=framing ?? ManualFraming(center:lens.center,zoom:lens.zoom)
+        crop.center=min(Keys.x(108),max(Keys.x(21),crop.center-pan*lens.width))
+        crop.zoom=min(1.35,max(0.35,crop.zoom*scale))
+        framing=crop
+    }
+    var falling=FallingNotes.pitch
+    var hands=HandDisplay.numbered
     var hints=true
-    var names=false
-    var fade=false
-    var lead=3.6
+    private var keyLabelPreference:Bool?
+    var names:Bool {
+        get {keyLabelPreference ?? (song.study != nil)}
+        set {keyLabelPreference=newValue}
+    }
+    var showsVisualAids:Bool {!memory && route?.current != .fewer}
+    var showsFingerNumbers:Bool {showsVisualAids && hands == .numbered}
     var devices=[String]()
     var voices=[Int:String]()
     var recent=[String]()
@@ -252,9 +288,8 @@ import UniformTypeIdentifiers
     @ObservationIgnored var audio=PianoAudio()
     @ObservationIgnored var midi=MIDIInput()
     @ObservationIgnored private var timer:Timer?
-    var shapePhrases=true
     @ObservationIgnored var voiced=[Int:Note]()
-    @ObservationIgnored private var stream=[Note]()
+    private var stream=[Note]()
     @ObservationIgnored private var cursor=0
     @ObservationIgnored private var cueCursor=0
     @ObservationIgnored private var missCursor=0
@@ -289,14 +324,17 @@ import UniformTypeIdentifiers
         return part.rawValue
     }
     var stage:StageInput {
-        let amount=route?.current == .fewer ? 3:fade && mode != .show ? min(4,results.consecutive/8):0
+        let aids=showsVisualAids
+        let crop=overview ? nil:framing
         let running=playing && !original && mode != .wait && countIn==0 && listening==nil
         let clock=running ? StageClock(origin:mark,host:beatClock,speed:rate,limit:upper,timing:phraseClock):nil
         return StageInput(time:time,notes:memory ? []:melodyPreview ? targets.filter{!$0.left}:targets,motion:motion,pressed:pressed,
                           targets:waiting?.pitches ?? [],camera:camera,room:room,
-                          opacity:memory || amount>=2 ? 0:amount==1 ? opacity*0.45:opacity,zoom:zoom,lead:lead,
-                          rolls:rolls && !memory && amount<3,numbers:numbers && !memory && amount<2,
-                          hints:hints && !memory && amount<4,names:names && !memory && amount<3,pan:pan,solfege:solfege,labelsOn:rollLabels,follow:follow,overview:overview,part:melodyPreview ? .right:part,interval:barPreview ?? (loop ? a..<b:nil),
+                          opacity:aids && hands != .hidden ? 0.91:0,zoom:crop?.zoom ?? 1,lead:song.study == nil ? 3.6:3.4,
+                          rolls:aids && falling != .hidden,numbers:showsFingerNumbers,
+                          hints:hints && !memory,names:aids && names,pan:crop?.center ?? 0,solfege:falling == .syllable,
+                          labelsOn:aids && (falling == .pitch || falling == .syllable),follow:crop==nil,overview:overview,
+                          part:melodyPreview ? .right:part,interval:barPreview ?? (loop ? a..<b:nil),
                           numberAll:song.study != nil && (!playing || waiting != nil),clock:clock)
     }
     var next:Cue? { waiting ?? cues.first(where:{$0.time>=time-0.073 && $0.time<upper}) }
@@ -466,7 +504,7 @@ import UniformTypeIdentifiers
         stopExample();desk=false;route=nil;findingScore=false
         pause();save()
         revision+=1
-        job?.cancel();job=nil;analysis=nil;original=false;pianoOnly=false;waitingFile=nil
+        job?.cancel();job=nil;analysis=nil;original=false;waitingFile=nil
         source=nil;isolatedPlayer=nil;listeningStem=false
         notice=nil;report=false;curriculum=false
         micRequest+=1
@@ -518,19 +556,16 @@ import UniformTypeIdentifiers
         if let data=store?.data(forKey:editKey),let list=try? JSONDecoder().decode([Int:Assignment].self,from:data) {
             edits=list.filter{(1...5).contains($0.value.finger)}
         }
-        pianoOnly=score.printed != nil || score.pianoExcerpt
-        muted=pianoOnly ? Set(score.tracks.map(\.id)).subtracting(focus):[]
+        muted=defaultMuted
         restore=[];version=score.isPianoLine || score.pianoExcerpt ? .line:score.printed != nil ? .original:.playable
         mode = .show;part = .both
         let entry=score.notes.first{score.initialTracks.contains($0.track)}?.start ?? 0
-        time=score.isPianoLine ? max(0,score.exerciseTime-0.55):pianoOnly || score.isCover ? max(0,entry-0.55):0
+        time=score.isPianoLine ? max(0,score.exerciseTime-0.55):score.printed != nil || score.pianoExcerpt || score.isCover ? max(0,entry-0.55):0
         pedalMode=score.study?.usesPedal == false ? .off:.auto
-        rate=1;loop=false;a=0;b=score.duration;pan=0;zoom=1;choosingEnd=false
+        rate=1;loop=false;a=0;b=score.duration;framing=nil;choosingEnd=false
         if let study=score.study {
             oct=study.leftOnly || study.splitKeys ? 3:4
             if let bassStudy {time=score.time(beat:Double(bassStudy.bar*4))}
-            rollLabels=true;rolls=true;hints=true;names=true;numbers=true;opacity=0.90;fade=false
-            follow=true;overview=false;camera = .player;lead=3.4
         }
         voices=[:]
         rebuild(startPractice:start == .practice)
@@ -600,7 +635,7 @@ import UniformTypeIdentifiers
             }
         }
     }
-    func soundLevels(){source?.volume=volume;isolatedPlayer?.volume=volume;audio.set(volume:volume,ambience:room.mix,resonance:resonance)}
+    func soundLevels(){source?.volume=volume;isolatedPlayer?.volume=volume;audio.set(volume:volume,ambience:room.mix)}
     func compare(stem:Bool=false,piano:Bool=false,fromPhrase:Bool=false) {
         let useRecording = !piano && (song.isPianoLine || !original)
         guard !useRecording || (stem ? isolatedPlayer:source) != nil else {flash("这条录音无法播放");return}
@@ -691,11 +726,10 @@ import UniformTypeIdentifiers
     func toggleFocus(_ id:Int,solo:Bool=false) {
         if focus.count==1 && focus.contains(id) && !solo {flash("至少保留一条教学音轨");return}
         route=nil;loop=false
+        restore=[]
         if solo {focus=[id];muted=Set(song.tracks.map(\.id)).subtracting([id])}
-        else if focus.contains(id) {
-            focus.remove(id)
-            if pianoOnly {muted.insert(id)}
-        } else {focus.insert(id);muted.remove(id)}
+        else if focus.contains(id) {focus.remove(id)}
+        else {focus.insert(id);muted.remove(id)}
         rebuild()
         if version == .line,let n=notes.first,time<n.start-0.55 {seek(max(0,n.start-0.45),leaveLoop:true)}
         if solo,let n=notes.first {seek(max(0,n.start-0.45),leaveLoop:true)}
@@ -710,14 +744,22 @@ import UniformTypeIdentifiers
     }
     func defaultTracks() {
         pause();save();route=nil;loop=false;part = .both;focus=song.initialTracks
-        pianoOnly=song.printed != nil || song.pianoExcerpt
-        muted=pianoOnly ? Set(song.tracks.map(\.id)).subtracting(focus):[]
+        muted=defaultMuted
         restore=[];rebuild()
         if let first=notes.first {seek(max(0,first.start-0.45),leaveLoop:true)}
     }
     func togglePiano() {
         if pianoOnly {muted=restore.subtracting(focus)} else {restore=muted;muted=Set(song.tracks.map(\.id)).subtracting(focus)}
-        pianoOnly.toggle();rebuild()
+        rebuild()
+    }
+    func unmuteAll() {
+        muted=[];restore=[];rebuild()
+    }
+    func toggleBacking(_ id:Int) {
+        guard !focus.contains(id),version != .line else {return}
+        if !muted.insert(id).inserted {muted.remove(id)}
+        restore=[]
+        rebuild()
     }
     func checkReading(_ n:Note) {
         pause()
@@ -781,6 +823,7 @@ import UniformTypeIdentifiers
             self.audio.play(pitch,velocity:0)
         }
     }
+    func hasFingeringEdit(_ n:Note)->Bool {edits[n.id] != nil}
     func edit(_ n:Note,left:Bool,finger:Int) {
         guard song.study==nil else {return}
         if finger==0 {edits.removeValue(forKey:n.id)} else {edits[n.id]=Assignment(left:left,finger:finger)}

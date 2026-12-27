@@ -4,14 +4,13 @@ extension Lesson {
     func beginner() {
         pause();save()
         version = .playable;part = .both;focus=[0];muted=Set(song.tracks.map(\.id)).subtracting(focus)
-        pianoOnly=true;rate=0.5;oct=4;rollLabels=true;rolls=true;hints=true;names=true;opacity=0.84
-        numbers=true;pan=0;zoom=1;camera = .player;follow=true
+        rate=0.5;oct=4;framing=nil
         range(0,2.68);changeMode(.wait)
     }
     func pianoLesson(high:Bool) {
         pause();save()
         version = .playable;part = .both;focus=high ? [7]:[6];muted=[]
-        pianoOnly=false;rate=0.5;pan=0;zoom=1;follow=true
+        rate=0.5;framing=nil
         let offset=high ? 62.24:60.0
         range(song.time(beat:offset)-0.083,song.time(beat:offset+8)-0.083)
         changeMode(.show); play()

@@ -4,7 +4,18 @@ import simd
 typealias V3 = SIMD3<Float>
 typealias V4 = SIMD4<Float>
 typealias V2 = SIMD2<Float>
-enum CameraMode:String,CaseIterable {case player="演奏者", top="俯视", film="电影"}
+enum CameraMode:String,CaseIterable {
+    case player="演奏者", top="俯视", film="电影"
+    var next:Self {
+        switch self {case .player:return .top;case .top:return .film;case .film:return .player}
+    }
+    var icon:String {
+        switch self {case .player:return "camera.viewfinder";case .top:return "square.3.layers.3d.top.filled";case .film:return "film"}
+    }
+}
+struct ManualFraming {
+    var center:Float,zoom:Float
+}
 enum Room:String,CaseIterable {
     case night="夜曲",studio="琴房",stage="音乐厅",moon="月光"
     var index:Float {Float(Self.allCases.firstIndex(of:self)!)}
@@ -34,13 +45,13 @@ struct StageInput {
 
 struct Lens {
     let eye:V3, right:V3, up:V3, forward:V3, center:Float
-    let width:Float, height:Float, distance:Float
+    let width:Float, height:Float, distance:Float, zoom:Float
     let size:V2
     let origin:Float
     init(size:V2,mid:Float,input:StageInput) {
         self.size=size
         let aspect=size.x/max(size.y,1)
-        center=mid
+        center=mid;zoom=input.zoom
         let film=input.camera == .film
         let overhead=input.camera == .top
         let t=Float(input.time)

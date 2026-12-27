@@ -79,6 +79,9 @@ final class Grand {
         bank=requested
         guard let handle=ivoryCreate() else {return nil}
         piano=handle
+        // All Ivory banks include the soundboard, sympathetic strings and key returns.
+        // Only offline measurements bypass them to isolate the raw samples.
+        ivoryAcoustics(handle,1)
         if bank == .salamander || bank == .modelB {
             guard loadBundled() else {return nil}
             ivoryPrepare(handle,bank == .salamander ? 440.8:439.5)

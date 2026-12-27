@@ -19,7 +19,7 @@ struct PerformanceEvent {
 }
 
 struct Practice {
-    var hits=0, wrong=0, missed=0, consecutive=0
+    var hits=0, wrong=0, missed=0
     var offsets=[Double](), lengths=[Double]()
     var touches=[Int:Touch]()
     var down=[Int:(id:Int,expected:Double)]()
@@ -47,7 +47,7 @@ struct Practice {
         take.append(PerformanceEvent(time:stamp,pitch:pitch,value:value))
     }
     mutating func hit(_ n:Note,at t:Double,stamp:Double,rate:Double,free:Bool,velocity:Int?=nil) {
-        hits+=1;consecutive+=1;answered.insert(n.id)
+        hits+=1;answered.insert(n.id)
         let delta=(t-n.start)/rate
         if !free {offsets.append(delta)}
         touches[n.id]=Touch(onset:stamp,delta:free ? nil:delta,rate:rate,velocity:velocity)
@@ -64,10 +64,10 @@ struct Practice {
     }
     mutating func omit(_ n:Note) {
         guard !answered.contains(n.id),!mistimed.contains(n.id),omissions.insert(n.id).inserted else {return}
-        consecutive=0;missed+=1
+        missed+=1
     }
     mutating func wrongKey(_ pitch:Int,at time:Double,expected:Note?,rate:Double) {
-        consecutive=0;wrong+=1
+        wrong+=1
         let name=Keys.name(pitch)
         var message:String?
         var offsetMS:Int?

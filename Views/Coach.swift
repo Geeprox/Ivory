@@ -150,7 +150,7 @@ struct StudyCoach:View {
                 else if let cue=lesson.next {
                     HStack(spacing:16){
                         ForEach(cue.notes) {n in
-                            Text("\(n.left ? "左":"右")  \(n.label)  ·  \(n.finger) 指")
+                            Text("\(n.left ? "左":"右")  \(n.label)"+(lesson.showsFingerNumbers ? "  ·  \(n.finger) 指":""))
                                 .foregroundStyle(n.left ? Color.frost:Color.champagne)
                         }
                         if let tip=lesson.turnTip(cue) {Text(tip)}

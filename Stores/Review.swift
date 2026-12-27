@@ -128,9 +128,8 @@ extension Lesson {
         route=nil
         pause();save()
         notice=nil;original=false;mode = .wait;version=song.isPianoLine ? .line:.playable;part = .both
-        focus=song.initialTracks;muted=[];pianoOnly=false
-        rollLabels=true;rolls=true;hints=true;names=true;numbers=true;opacity=0.84
-        pan=0;zoom=1;camera = .player;follow=true;overview=false
+        focus=song.initialTracks;muted=[]
+        framing=nil
         rebuild()
         if let p=practiceList.first(where:{$0.recommended}) ?? practiceList.first(where:{$0.span.count==5}) ?? practiceList.first {practicePhrase(p.id)}
         else if !cues.isEmpty {begin(Segment(span:0..<min(5,cues.count),phrase:nil),mode:.wait,rate:0.5)}

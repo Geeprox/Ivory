@@ -555,8 +555,12 @@ import Metal
             guard abs(clock.score(clock.play(t))-t)<1e-5,abs(clock.play(t)-t)<0.01001,clock.play(t+0.01)>clock.play(t)
             else {throw ImportError.bad("Playback clock failed to invert")}
         }
-        piece.shapePhrases=false;piece.rebuild()
-        guard piece.voiced.isEmpty else {throw ImportError.bad("Phrasing switch")}
+        piece.technique.touch = .detached;piece.rebuild()
+        guard !piece.voicesEnabled,piece.voiced.isEmpty else {throw ImportError.bad("Respect detached articulation")}
+        piece.technique.touch = .natural;piece.selectVersion(.original)
+        guard !piece.voicesEnabled,piece.voiced.isEmpty else {throw ImportError.bad("Preserve written dynamics")}
+        piece.selectVersion(.playable)
+        guard piece.voicesEnabled,!piece.voiced.isEmpty else {throw ImportError.bad("Automatic phrasing")}
         print("PASS lesson to 9 repertoire choices, offline search, practice, phrasing and clock",changed.count)
         // No personal scores in this directory.
         let shader=root.appendingPathComponent("Ivory.metal")
@@ -781,6 +785,40 @@ import Metal
         p.pause()
         print("Mid-pedal entry skipped only the previous lift and required the next real press")
     }
+    @MainActor static func checkStageControls() throws {
+        let lesson=Lesson(store:nil)
+        lesson.song=Study.together.score;lesson.focus=lesson.song.initialTracks;lesson.rebuild()
+        guard !lesson.canMixBacking,!lesson.canSolo,lesson.stage.names,lesson.stage.follow,
+              lesson.stage.rolls,lesson.stage.labelsOn,lesson.stage.numbers else {throw ImportError.bad("Course defaults")}
+        for camera in [CameraMode.top,.film,.player] {
+            lesson.cycleCamera()
+            guard lesson.camera==camera,lesson.stage.follow,!lesson.overview,NSImage(systemSymbolName:camera.icon,accessibilityDescription:nil) != nil
+            else {throw ImportError.bad("One-click camera cycle")}
+            let lens=Lens(size:V2(1280,800),mid:6,input:lesson.stage)
+            lesson.adjustCamera(lens,pan:0.1,scale:1.2)
+            let moved=lesson.stage
+            guard !moved.follow,abs(moved.pan-(6-lens.width*0.1))<0.001,moved.zoom==1.2 else {throw ImportError.bad("Manual crop")}
+            lesson.overview=true
+            lesson.adjustCamera(lens,pan:1,scale:0.5)
+            guard lesson.stage.follow,lesson.stage.zoom==1 else {throw ImportError.bad("Panorama must always fit")}
+            lesson.cycleCamera()
+            guard !lesson.overview,lesson.camera==camera,lesson.stage.pan==moved.pan,lesson.stage.zoom==moved.zoom else {
+                throw ImportError.bad("Restore prior view after panorama")
+            }
+        }
+        lesson.framing=nil
+        lesson.falling = .syllable;lesson.hands = .hands
+        guard lesson.stage.solfege,lesson.stage.labelsOn,!lesson.stage.numbers,lesson.stage.opacity>0 else {throw ImportError.bad("Syllables and hands")}
+        lesson.falling = .bars;lesson.hands = .hidden
+        guard lesson.stage.rolls,!lesson.stage.labelsOn,!lesson.stage.numbers,lesson.stage.opacity==0 else {throw ImportError.bad("Bars only")}
+        lesson.falling = .hidden;lesson.hands = .numbered
+        guard !lesson.stage.rolls,!lesson.stage.labelsOn,lesson.stage.numbers else {throw ImportError.bad("Finger numbers without bars")}
+        lesson.mode = .memory
+        guard !lesson.stage.names,!lesson.stage.numbers,!lesson.stage.hints,lesson.stage.opacity==0 else {throw ImportError.bad("Recall hides assistance")}
+        lesson.mode = .show
+        guard lesson.stage.names,lesson.stage.numbers,!lesson.stage.rolls else {throw ImportError.bad("Restore aids after recall")}
+        print("PASS camera cycle, crop, panorama, practice aids, recall and single-instrument mixer")
+    }
     static func testPrintedMusic(_ root:URL)throws {
         func check(_ test:Bool,_ name:String) {
             if !test {print("FAIL",name);exit(1)}
@@ -789,7 +827,21 @@ import Metal
         lesson.load(try MusicXML.read(root.appendingPathComponent("fixture.mxl")))
         check(lesson.targets.count==10 && lesson.muted==[0] && lesson.phrases.count==4,"piano staves only")
         check(lesson.pedalPlan.recorded && lesson.pedalPlan.events.count==4,"written pedal")
+        check(!lesson.canMixBacking && lesson.canSolo && lesson.pianoOnly && !lesson.canRestoreTracks,"muted accompaniment")
+        lesson.togglePiano()
+        check(lesson.canMixBacking && !lesson.pianoOnly && lesson.canRestoreTracks,"audible accompaniment")
+        lesson.original=true
+        check(!lesson.canMixBacking,"original recording bypasses accompaniment")
+        lesson.original=false;lesson.micLive=true
+        check(!lesson.canMixBacking,"no accompaniment while listening")
+        lesson.micLive=false;lesson.toggleBacking(0)
+        check(lesson.pianoOnly && !lesson.canMixBacking && !lesson.canRestoreTracks,"muting last track matches solo")
+        lesson.unmuteAll()
+        lesson.changePart(.right)
+        check(!lesson.canMixBacking && !lesson.canSolo,"single-hand demonstration has no backing")
+        lesson.changePart(.both)
         lesson.selectVersion(.line)
+        check(!lesson.canMixBacking && !lesson.canSolo && !lesson.canUnmuteAll,"melody-only mixer")
         check(lesson.notes.map(\.pitch)==[65,64,62,65,64,62] && lesson.canExploreChords,"upper staff melody")
         lesson.toggleFocus(2,solo:true)
         check(lesson.notes.map(\.pitch)==[67,67],"solo lower staff")
@@ -847,6 +899,7 @@ import Metal
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
         do {
+            try checkStageControls()
             try checkCoach(root)
             try checkLibraryDrop(root)
             try checkWaitingDemo(root)

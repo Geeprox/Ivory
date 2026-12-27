@@ -4,6 +4,7 @@ import SwiftUI
 struct PianoView:NSViewRepresentable {
     let input:StageInput
     let onKey:(Int,Int)->Void
+    let onAdjust:(Lens,Float,Float)->Void
     let onError:(String)->Void
     func makeNSView(context:Context)->StageView {
         let view=StageView(frame:.zero,device:MTLCreateSystemDefaultDevice())
@@ -12,6 +13,7 @@ struct PianoView:NSViewRepresentable {
         view.autoResizeDrawable=false
         view.colorPixelFormat = .bgra8Unorm
         view.onKey=onKey
+        view.onAdjust=onAdjust
         do {
             guard let gpu=view.device,let src=Bundle.main.url(forResource:"Ivory",withExtension:"metal") else {
                 throw ImportError.bad("无法初始化 3D 琴台，请检查 Metal 和应用资源。")
@@ -64,6 +66,8 @@ final class StageView:MTKView {
         if !continuous {needsDisplay=true}
     }
     var onKey:((Int,Int)->Void)?
+    var onAdjust:((Lens,Float,Float)->Void)?
+    private var panning=false
     private var camera:Lens?
     private var held:Int?
     private var redrawLatest=false
@@ -126,7 +130,24 @@ final class StageView:MTKView {
             held=key
         }
     }
-    override func mouseDown(with event:NSEvent){touch(event)}
-    override func mouseDragged(with event:NSEvent){touch(event)}
-    override func mouseUp(with event:NSEvent){if let held {onKey?(held,0)};held=nil}
+    override func magnify(with event:NSEvent) {
+        if let camera {onAdjust?(camera,0,1+Float(event.magnification))}
+    }
+    override func scrollWheel(with event:NSEvent) {
+        guard event.modifierFlags.contains(.option),let camera else {super.scrollWheel(with:event);return}
+        let delta=Float(event.scrollingDeltaY)*(event.hasPreciseScrollingDeltas ? 0.006:0.08)
+        onAdjust?(camera,0,exp(delta))
+    }
+    override func mouseDown(with event:NSEvent) {
+        panning=event.modifierFlags.contains(.option)
+        if !panning {touch(event)}
+    }
+    override func mouseDragged(with event:NSEvent) {
+        if !panning {touch(event)}
+        else if let camera {onAdjust?(camera,Float(event.deltaX/max(1,bounds.width)),1)}
+    }
+    override func mouseUp(with event:NSEvent) {
+        if let held {onKey?(held,0)}
+        held=nil;panning=false
+    }
 }

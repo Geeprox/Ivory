@@ -227,6 +227,19 @@ import AVFoundation
         func rms(_ data:[Float])->Double {
             sqrt(data.reduce(0){$0+Double($1*$1)}/Double(data.count))
         }
+        func stroke(_ strength:Int,_ enabled:Int32?=nil)->[Float] {
+            if let enabled {ivoryAcoustics(g.piano,enabled)}
+            g.reset();_=render(0.12)
+            g.pedal(127);g.play(1,62,strength)
+            _=render(0.02)
+            return render(0.35)
+        }
+        let initial=stroke(75),enabled=stroke(75,1),bypassed=stroke(75,0)
+        let added=rms(zip(bypassed,enabled).map(-))
+        let difference=rms(zip(initial,enabled).map(-))
+        print("Acoustic default vs enabled",difference,"body + strings",added,"versus",rms(bypassed))
+        precondition(added>0.00001 && added<0.6*rms(bypassed) && difference<added*0.1)
+        ivoryAcoustics(g.piano,1)
         func test(_ pedal:Int)->[Double] {
             g.reset();_=render(0.1)
             g.play(1,60,86)
@@ -486,17 +499,6 @@ import AVFoundation
         let repeated=rms(render(0.12))
         g.play(82,64,0);_=render(0.98)
         precondition(repeated>0.001 && rms(render(0.12))<repeated*0.01)
-        func stroke(_ strength:Int,_ enabled:Int32)->[Float] {
-            ivoryAcoustics(g.piano,enabled)
-            g.reset();_=render(0.12)
-            g.pedal(127);g.play(1,62,strength)
-            _=render(0.02)
-            return render(0.35)
-        }
-        let clean=stroke(75,0),resonant=stroke(75,1)
-        let added=rms(zip(clean,resonant).map(-))
-        print("body + strings",added,"versus",rms(clean))
-        precondition(added>0.00001 && added<0.6*rms(clean))
         for boundary in [53,73,93] {
             let a=stroke(boundary-1,0),b=stroke(boundary,0)
             let step=rms(zip(a,b).map(-))/rms(a)
