@@ -9,6 +9,7 @@ struct Touch {
     let delta:Double?
     let rate:Double
     var release:Double?
+    var velocity:Int?
 }
 
 /// Playback uses elapsed time for the learner and score time for the example.
@@ -45,11 +46,11 @@ struct Practice {
         if pitch==nil && take.last?.pitch==nil && take.last?.value==value {return}
         take.append(PerformanceEvent(time:stamp,pitch:pitch,value:value))
     }
-    mutating func hit(_ n:Note,at t:Double,stamp:Double,rate:Double,free:Bool) {
+    mutating func hit(_ n:Note,at t:Double,stamp:Double,rate:Double,free:Bool,velocity:Int?=nil) {
         hits+=1;consecutive+=1;answered.insert(n.id)
         let delta=(t-n.start)/rate
         if !free {offsets.append(delta)}
-        touches[n.id]=Touch(onset:stamp,delta:free ? nil:delta,rate:rate)
+        touches[n.id]=Touch(onset:stamp,delta:free ? nil:delta,rate:rate,velocity:velocity)
         down[n.pitch]=(n.id,(n.end-n.start)/rate)
         last=n.label+(free ? "  正确":abs(delta)<0.055 ? "  正拍":delta>0 ? "  晚了 \(Int((delta*1000).rounded())) ms":"  早了 \(Int((-delta*1000).rounded())) ms")
     }

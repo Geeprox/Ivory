@@ -37,7 +37,7 @@ final class Delegate:NSObject,NSApplicationDelegate {
                         }
                     }
                 }
-                Button("钢琴入门课"){lesson.pause();lesson.curriculum=true}
+                Button("钢琴课程"){lesson.pause();lesson.curriculum=true}
                 if FileManager.default.isReadableFile(atPath:PianoStems.vocalSong.path) {
                     Button("夜的第七章 · 从有人声原曲提取"){lesson.open(PianoStems.vocalSong,separate:true)}
                 }

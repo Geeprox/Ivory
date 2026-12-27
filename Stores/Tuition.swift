@@ -116,7 +116,11 @@ extension Lesson {
         return !study.usesPedal || (pedalMode == .manual && pedalMisses==0 && pedalHits==pedalPlan.events.count)
     }
     func finishStudy() {
-        if let study=song.study,studied {
+        if let study=song.study,studied,segment==nil,review.finished,!results.interrupted,!results.acoustic {
+            if review.steady && review.expressionTip==nil && mode == .memory && rate>=1 {
+                independentStudies.insert(study.id)
+                store?.set(independentStudies.sorted(),forKey:"independentStudies")
+            }
             completed.insert(study.id)
             store?.set(completed.sorted(),forKey:"completedStudies")
             let key=String(study.id)
@@ -125,6 +129,11 @@ extension Lesson {
                 store?.set(steady,forKey:"steadyStudies")
             }
         }
+    }
+    func listenThenPlay() {
+        guard song.study != nil,ready else {return}
+        studyRun(.show)
+        earPreview=playing
     }
     func studyRun(_ mode:Mode) {
         guard let study=song.study else {return}

@@ -10,7 +10,7 @@
 ./script/build_and_run.sh
 ```
 
-脚本使用 Swift、Clang 和系统框架，在当前目录生成本地签名的 `Ivory.app` 并打开。只构建可加 `--build`。无须安装 GarageBand、注册账号或下载音频模型。第一次可以打开「入门课」体验五指练习。
+脚本使用 Swift、Clang 和系统框架，在当前目录生成本地签名的 `Ivory.app` 并打开。只构建可加 `--build`。无须安装 GarageBand、注册账号或下载音频模型。第一次可以打开「课程」，从找到中央 C 开始。
 
 ## 从一首曲子开始
 
@@ -25,13 +25,19 @@
 
 同一首曲子默认显示一个版本，点「其他版本」可以换谱。匹配到本机分轨谱时，Ivory 会比较旋律、起音、伴奏、双手跨度和踏板。不同乐章分别显示。推荐结果反映谱面匹配程度和可弹性，实际编配风格仍由演奏者选择。
 
-[个人谱库说明](SheetMusic/README.md)介绍关联文件夹、单个分轨 MIDI 和 ZIP 的方式。仓库提供 POP909 的 909 条曲目信息，实际练习需要有对应乐谱。也可以直接在「在线谱」里查找如「坦诉」等公版练习曲，下载后可离线重开。
+[个人谱库说明](SheetMusic/README.md)介绍关联文件夹、单个分轨 MIDI 和 ZIP 的方式。仓库提供 POP909 的 909 条曲目信息，实际练习需要有对应乐谱。「古典」有 168 份内置历史版乐谱。搜索「坦诉」即可离线练习，其他在线谱需首次下载。份数包含单独乐章与同曲版本。
+
+## 练琴
+
+[课程与教学依据](Teaching.md)介绍六个阶段、28 节短课和 9 个曲目选项。可以听一遍再模仿，或先看示范、等我弹、跟拍，再撤掉提示。阶段末的独奏检验需要完整弹完一遍。速度和踏板会影响结果。
+
+在「声音」中切换「示范时突出旋律」可对比双手改编的乐句处理。右上角的更多菜单可调出输入、音轨、视角、全景、专注模式和练习记录。
 
 ## 本机数据与可选资源
 
 - 搜索框默认查询本地索引。点击「联网查找」会将查询词发送给 Mutopia，点选在线谱时才请求文件。已下载的谱保存在 `~/Library/Application Support/Ivory/OnlineScores-v1/`。
 - 练习支持 MIDI 键盘。主动开启「听琴」时，麦克风识别在本机处理。估谱与乐谱检索相互独立，音频分析需要[额外的本地模型与运行环境](Resources/Piano-Models.txt)。
-- 纯源码构建使用程序生成的手部网格。钢琴可以使用本机音色库或内置弦振合成。可选的 C5、Model B 采样库、手部网格文件、Core ML 模型和个人练习文件均未随仓库分发。Apple 音色只从本机读取。
+- 公开源码与本机共用 Blender Studio 的写实手部网格、Ivory 蒙皮与动作求解器。钢琴可以使用本机音色库或内置弦振合成。可选的 C5、Model B 采样库、Core ML 模型和个人练习文件均未随仓库分发。Apple 音色只从本机读取。
 
 ## 开发与验证
 
@@ -53,4 +59,4 @@ IVORY_COACH_DEBUG=1 ./script/build_and_run.sh --coach
 
 - [POP909 目录](Resources/POP909-Source.txt) · [Mutopia 历史版本](Resources/Mutopia-Source.md) · [ASAP 目录](Resources/ASAP-Source.md)
 - [演奏统计](Resources/Pianist-Source.txt) · [PianoVAM 手部运动统计](Resources/PianoVAM-Source.txt) · [FürElise 姿态统计](Resources/Poise-Source.txt)
-- [Basic Pitch 可选模型](Resources/BasicPitch-Source.txt) · [本地手部模型说明](Resources/HandSource.txt)
+- [Basic Pitch 可选模型](Resources/BasicPitch-Source.txt) · [手部模型与生成方法](Resources/HandSource.txt)

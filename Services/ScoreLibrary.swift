@@ -51,9 +51,30 @@ final class ScoreTransport:NSObject,URLSessionTaskDelegate {
     }
 }
 
+/// Only individually pinned, historical public-domain editions are bundled.
+/// One failed extraction must not hide the other playable scores.
+private enum Recital {
+    static let editions:[String:(bytes:Data,digest:String)] = {
+        let file=Bundle.main.url(forResource:"Recital",withExtension:"zip") ?? URL(fileURLWithPath:"Resources/Recital.zip")
+        guard let data=try? Data(contentsOf:file),let zip=try? ScoreContainer.directory(data,maxEntries:512) else {return [:]}
+        var result=[String:(Data,String)]()
+        for item in HostedScore.mutopia {
+            let name=String(item.id.dropFirst("mutopia/".count))+".mid"
+            if let digest=item.checksum,let bytes=try? zip.member(name,item.limit),item.matchesEdition(bytes) {result[item.id]=(bytes,digest)}
+        }
+        return result
+    }()
+}
+
 struct ScoreShelf:Sendable {
+    var includesRecital=false
+    var offlineIDs:Set<String> {includesRecital ? Set(Recital.editions.keys):[]}
+    func bundled(_ score:HostedScore)->Data? {
+        guard includesRecital,let edition=Recital.editions[score.id],score.checksum==edition.digest else {return nil}
+        return edition.bytes
+    }
     let directory:URL
-    static let shared=Self(directory:FileManager.default.homeDirectoryForCurrentUser
+    static let shared=Self(includesRecital:true,directory:FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Ivory/OnlineScores-v1",isDirectory:true))
 
     func file(_ item:HostedScore)->URL {
@@ -288,7 +309,7 @@ struct HostedScore:Identifiable,Sendable {
     }
     func fetch(in shelf:ScoreShelf = .shared,request:((URL)async throws->Data)?=nil)async throws->Score {
         try Task.checkCancellation()
-        if let data=shelf.stored(self),let score=try? decode(data) {
+        if let data=shelf.bundled(self) ?? shelf.stored(self),let score=try? decode(data) {
             try Task.checkCancellation()
             return score
         }

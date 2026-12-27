@@ -34,6 +34,52 @@ import Metal
             }
             app.pause(finishing:true);app.assess(finished:true,at:when);app.report=true
         }
+        guard Set(Study.path)==Set(Study.allCases),Study.path.count==28,Study.path.filter(\.isCheckpoint).count==6,
+              Study.middle.following == .pulse,Study.song.following == .staccato,Study.recital.following==nil
+        else {throw ImportError.bad("Missing study or broken stable ID")}
+        var blocked=[String]()
+        for study in Study.path {
+            let app=student(study,.memory)
+            app.oct=study.splitKeys || study.leftOnly ? 3:4
+            let source=Dictionary(uniqueKeysWithValues:app.song.notes.map{($0.id,$0)})
+            guard app.cues.allSatisfy({app.studyKeys($0) != nil}),
+                  app.notes.count==source.count,app.notes.allSatisfy({source[$0.id]?.finger==$0.finger && source[$0.id]?.left==$0.left && source[$0.id]?.pitch==$0.pitch}),
+                  app.stage.notes.isEmpty,app.stage.opacity==0 else {throw ImportError.bad("Study key mapping "+study.title)}
+            if let plan=app.motion,!plan.limitedNotes.isEmpty {blocked.append(study.title+" "+String(describing:plan.limitedNotes))}
+            perform(app);app.finishStudy()
+            if app.independentStudies.contains(study.id)==study.usesPedal {throw ImportError.bad("Independent performance or missing pedal "+study.title)}
+        }
+        if !blocked.isEmpty {throw ImportError.bad("Unavailable study fingers "+blocked.joined(separator:", "))}
+        for study in [Study.staccato,.heldBass,.broken,.voicing] {
+            let app=student(study,.memory)
+            perform(app)
+            var take=app.results
+            for n in app.notes {
+                if study == .staccato || n.end-n.start>1.8 {
+                    let onset=take.touches[n.id]!.onset
+                    take.touches[n.id]?.release=onset+0.1
+                }
+                if study == .voicing {take.touches[n.id]?.velocity=n.left ? 70+n.id%5:62}
+            }
+            let advice=Review(take,cues:app.cues,section:0..<app.upper,study:study,finished:true)
+            guard advice.steady,advice.expressionTip != nil else {throw ImportError.bad("Expression feedback "+study.title)}
+        }
+        let ear=student(.echo,.show)
+        ear.listenThenPlay()
+        guard ear.earPreview,ear.stage.notes.isEmpty,ear.mode == .show else {throw ImportError.bad("Ear preview")}
+        ear.mark=ear.upper;ear.tick()
+        guard ear.playing,ear.mode == .memory,!ear.earPreview,ear.stage.notes.isEmpty else {throw ImportError.bad("Ear return")}
+        ear.pause()
+        for k in 0...2 {
+            let trial=student(.leftFive,.memory)
+            if k==2 {trial.rate=0.75}
+            perform(trial)
+            if k==0 {trial.results.interrupted=true}
+            if k==1 {trial.results.acoustic=true}
+            trial.finishStudy()
+            guard trial.independentStudies.isEmpty else {throw ImportError.bad("Unverified graduation")}
+        }
+        print("PASS 28 studies, 6 checkpoints, assigned fingers, keyboard reach, ear preview and unaided performance")
         let app=student(.together)
         app.oct=3
         guard app.studyKeys(app.cues[0])=="A + Q",app.studyKeys(app.cues[7])=="K + I" else {throw ImportError.bad("Keyboard hand labels")}
@@ -374,7 +420,30 @@ import Metal
         print("PASS direct practice: open, first chord, wrong key, partial chord, advance, resume, stale bookmark and song change")
     }
     @MainActor static func checkSourceStage(_ root:URL)throws {
-        // No GLB or personal scores in this directory.
+        // Shared rig, semantic lesson data and a direct search-to-practice path.
+        let shelf=PerformanceLibrary()
+        let lessonName="听一句，回一句"
+        guard let hit=shelf.search("坦诉",in:.personal).returnItem,hit.bundled,!hit.needsDownload,
+              shelf.search(lessonName,in:.personal).returnItem?.title==lessonName,
+              CourseLevel.allCases.flatMap(\.repertoire).count==9 else {throw ImportError.bad("Course search and repertoire")}
+        let selection=CourseLevel.harmony.repertoire[0]
+        let score=try selection.decode(ScoreShelf.shared.bundled(selection)!)
+        let piece=Lesson(store:nil)
+        piece.song=score;piece.focus=score.initialTracks;piece.version = .playable;piece.ready=true
+        piece.rebuild(startPractice:true)
+        guard piece.segment != nil,!piece.cues.isEmpty,piece.mode == .wait else {throw ImportError.bad("Open first phrase from a lesson")}
+        piece.pause();piece.loop=false;piece.mode = .show;piece.rebuild()
+        let changed=piece.notes.filter{piece.voiced[$0.id]?.velocity != $0.velocity}
+        guard !changed.isEmpty,piece.voiced.count==piece.notes.count else {throw ImportError.bad("No phrase shape for offline piano")}
+        let clock=piece.demonstrationClock
+        for t in stride(from:0.0,to:score.duration,by:0.01) {
+            guard abs(clock.score(clock.play(t))-t)<1e-5,abs(clock.play(t)-t)<0.01001,clock.play(t+0.01)>clock.play(t)
+            else {throw ImportError.bad("Playback clock failed to invert")}
+        }
+        piece.shapePhrases=false;piece.rebuild()
+        guard piece.voiced.isEmpty else {throw ImportError.bad("Phrasing switch")}
+        print("PASS lesson to 9 repertoire choices, offline search, practice, phrasing and clock",changed.count)
+        // No personal scores in this directory.
         let shader=root.appendingPathComponent("Ivory.metal")
         try Data(contentsOf:URL(fileURLWithPath:"Resources/Ivory.metal")).write(to:shader)
         guard let device=MTLCreateSystemDefaultDevice() else {throw ImportError.bad("Metal unavailable")}
@@ -669,7 +738,7 @@ import Metal
             let (_,review)=exercise(study,[0.012],speed:0.5)
             precondition(review.steady)
         }
-        print("Timing MAE, 100 ms hand split, thumb transition, free play and nine timed studies passed")
+        print("Timing MAE, 100 ms hand split, thumb transition, free play and all timed studies passed")
         let middle=Study.middle.score
         let bad=Lesson(store:nil)
         bad.song=middle;bad.focus=[0];bad.ready=true;bad.studyRun(.tempo)

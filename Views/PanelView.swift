@@ -60,7 +60,7 @@ struct PanelView:View {
             if lesson.song.isCover {
                 action("导出钢琴改编 MIDI…","square.and.arrow.up"){lesson.exportCover()}
             }
-            action("从中央 C 开始 · 入门课","book"){lesson.pause();lesson.curriculum=true}
+            action("从中央 C 开始 · 课程","book"){lesson.pause();lesson.curriculum=true}
             if FileManager.default.fileExists(atPath:PianoStems.vocalSong.path) {
                 action("夜的第七章 · 从有人声原曲提取","waveform"){lesson.open(PianoStems.vocalSong,separate:true)}
             }
@@ -376,6 +376,11 @@ struct PanelView:View {
     var sound:some View {
         Group {
             heading("声音")
+            if lesson.version == .playable && lesson.technique.touch == .natural && lesson.focus==lesson.song.initialTracks && Voicing.supports(lesson.song) {
+                Toggle("示范时突出旋律",isOn:Binding(get:{lesson.shapePhrases},set:{value in
+                    lesson.shapePhrases=value;lesson.rebuild()
+                })).disabled(lesson.mode != .show && lesson.playing)
+            }
             HStack{Text("总音量");Slider(value:$lesson.volume,in:0...1).onChange(of:lesson.volume){lesson.soundLevels()}}
             HStack{Text("伴奏");Slider(value:$lesson.backing,in:0...1)}
             Picker("钢琴音源",selection:Binding(get:{lesson.pianoBank},set:lesson.selectBank)) {

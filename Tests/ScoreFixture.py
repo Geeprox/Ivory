@@ -90,3 +90,11 @@ with ZipFile(base/"catalog-test.zip","w",ZIP_DEFLATED) as z:
         name=b"Piano QA "+code.encode()
         track=b"\x00\xff\x03"+bytes([len(name)])+name+event
         z.writestr(f"test/POP909/{code}/{code}.mid",single[:18]+len(track).to_bytes(4,"big")+track)
+
+with ZipFile(base/"library.zip","w",ZIP_DEFLATED) as z:
+    z.writestr("钢琴/山路.mid",single)
+    z.writestr("钢琴/双手试奏.mxl",(base/"fixture.mxl").read_bytes())
+    z.writestr("钢琴/双手试奏.musicxml",(base/"fixture.musicxml").read_bytes())
+    z.writestr("钢琴/失败.mid",b"bad")
+    z.writestr("../越界.mid",single)
+    z.writestr("__MACOSX/影子.mid",single)

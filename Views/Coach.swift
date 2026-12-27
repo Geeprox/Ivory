@@ -2,39 +2,93 @@ import SwiftUI
 
 struct Curriculum:View {
     @Bindable var lesson:Lesson
+    @State private var selected:CourseLevel?
+    private var level:CourseLevel {selected ?? lesson.recommendedStudy.level}
+
     var body:some View {
-        let next=lesson.nextReview()
-        VStack(alignment:.leading,spacing:6) {
+        let next=lesson.recommendedStudy
+        VStack(alignment:.leading,spacing:19){
             HStack {
-                Text("入门课").font(.title2.weight(.medium))
+                Text("钢琴课程").font(.title2.weight(.medium))
                 Spacer()
-                Button("关闭"){lesson.curriculum=false}.keyboardShortcut(.cancelAction)
-            }.padding(.horizontal,12).padding(.bottom,10)
-            ForEach(Study.allCases){study in
-                let suggested=next?.lesson==study.id
-                let active=lesson.song.study==study
-                Button{lesson.load(study.score)}label:{
-                    HStack(spacing:15){
-                        Text(String(format:"%02d",study.id+1))
-                            .font(.system(.callout,design:.monospaced)).foregroundStyle(Color.champagne)
-                        Text(study.title).fontWeight(active ? .semibold:.regular)
-                        Spacer()
-                        if suggested {
-                            Text(next?.passed==nil ? "接着练":"隔天复测").foregroundStyle(Color.champagne)
-                        } else if let speed=lesson.steady[String(study.id)] {
-                            Label(String(format:"%g×",speed),systemImage:"metronome")
-                                .monospacedDigit().font(.caption).foregroundStyle(Color.frost)
-                                .help("整课跟稳的最快速度")
-                        } else if active {Text("当前").font(.caption).foregroundStyle(.secondary)}
-                        let done=lesson.completed.contains(study.id)
-                        Image(systemName:done ? "checkmark.circle.fill":"chevron.right")
-                            .foregroundStyle(done ? Color.champagne:Color.secondary)
-                            .help(done ? "整课键位与踏板已通过":study.title)
-                    }.frame(height:35).padding(.horizontal,12).contentShape(Rectangle())
-                        .background(Color.champagne.opacity(suggested ? 0.10:active ? 0.05:0),in:RoundedRectangle(cornerRadius:9))
-                }.buttonStyle(.plain)
+                Button("继续 · "+next.title){lesson.load(next.score)}
+                    .buttonStyle(.borderless).foregroundStyle(Color.champagne)
+                Button{lesson.curriculum=false}label:{Image(systemName:"xmark.circle.fill").font(.title2)}
+                    .buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(.cancelAction).accessibilityLabel("关闭")
             }
-        }.padding(20).frame(width:408)
+            HStack(alignment:.top,spacing:20){
+                VStack(spacing:5){
+                    ForEach(CourseLevel.allCases){stage in
+                        let done=stage.lessons.filter{lesson.completed.contains($0.id)}.count
+                        Button{selected=stage} label:{
+                            HStack{
+                                Text(stage.title).fontWeight(level==stage ? .semibold:.regular)
+                                Spacer()
+                                if let last=stage.lessons.last,lesson.independentStudies.contains(last.id),done==stage.lessons.count {
+                                    Image(systemName:"checkmark.seal.fill").foregroundStyle(Color.champagne)
+                                } else {Text("\(done)/\(stage.lessons.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)}
+                            }.padding(.horizontal,12).frame(height:43).contentShape(Rectangle())
+                                .background(Color.champagne.opacity(level==stage ? 0.13:0),in:RoundedRectangle(cornerRadius:10))
+                        }.buttonStyle(.plain)
+                    }
+                }.frame(width:157)
+                Divider()
+                VStack(alignment:.leading,spacing:5){
+                    Text(level.goal).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        .frame(height:41,alignment:.topLeading)
+                    ForEach(level.lessons){study in
+                        Button{lesson.load(study.score)}label:{
+                            HStack(spacing:10){
+                                Text(String(format:"%02d",study.number)).monospacedDigit().foregroundStyle(Color.champagne)
+                                Text(study.title).fontWeight(lesson.song.study==study ? .semibold:.regular)
+                                Spacer()
+                                if lesson.independentStudies.contains(study.id) {Text("已独奏").foregroundStyle(Color.champagne)}
+                                else if study.isCheckpoint {Text("独奏检验").foregroundStyle(.secondary)}
+                                else if let speed=lesson.steady[String(study.id)] {
+                                    Label(String(format:"%g×",speed),systemImage:"metronome").foregroundStyle(Color.frost)
+                                } else if let reminder=lesson.nextReview(for:study) {
+                                    Text(reminder.passed==nil ? "接着练":"隔天复测").foregroundStyle(Color.champagne)
+                                }
+                                Image(systemName:lesson.completed.contains(study.id) ? "checkmark.circle.fill":"chevron.right")
+                                    .foregroundStyle(lesson.completed.contains(study.id) ? Color.champagne:Color.secondary)
+                            }.frame(height:38).padding(.horizontal,10).contentShape(Rectangle())
+                                .background(Color.champagne.opacity(study==next ? 0.08:0),in:RoundedRectangle(cornerRadius:9))
+                        }.buttonStyle(.plain)
+                    }
+                    Spacer(minLength:3)
+                    if !level.repertoire.isEmpty {
+                        Divider()
+                        Menu {
+                            ForEach(level.repertoire){piece in
+                                Button(piece.title+"  ·  "+piece.composer){
+                                    do {
+                                        guard let bytes=ScoreShelf.shared.bundled(piece) else {throw ImportError.bad("缺少内置谱")}
+                                        lesson.load(try piece.decode(bytes),start:.practice)
+                                    }catch{lesson.message=error.localizedDescription}
+                                }
+                            }
+                        } label:{
+                            HStack {
+                                Image(systemName:"music.note.list")
+                                Text("曲目练习")
+                                Spacer()
+                                Text(level.transfer).font(.caption)
+                            }.foregroundStyle(Color.champagne).frame(height:26)
+                        }.menuStyle(.borderlessButton)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }.frame(height:310)
+        }.padding(25).frame(width:650)
+    }
+}
+
+extension CourseLevel {
+    var transfer:String {
+        ["","","先分手，再合回第一句","听低音，连好换踏","突出主声部，听见另一条线","分句练完，撤掉提示整曲演奏"][rawValue]
+    }
+    var repertoire:[HostedScore] {
+        let ids=[[],[],["2062"],["202","468"],["203","504","550"],["295","1778","569"]][rawValue]
+        return ids.compactMap{id in HostedScore.mutopia.first{$0.id=="mutopia/"+id}}
     }
 }
 
@@ -49,6 +103,7 @@ private extension Study {
         case .pedal:return "先弹再踩，松手听余音。"
         case .change:return "新音落下，抬脚再踩。"
         case .song:return "从 D4 起，保持手位，均匀折返。"
+        default:return String(guide.prefix(while:{$0 != "。"}))
         }
     }
 }
@@ -70,25 +125,33 @@ struct StudyCoach:View {
                             VStack(alignment:.leading,spacing:10) {
                                 Text(study.guide).lineSpacing(4)
                                 if study.usesPedal {Text("按住 ⇧ 踩踏板，松开抬脚。")}
-                                else if study == .together {Text("左手  A S D F G H J K\n右手  Q W E R T Y U I")}
+                                if study.splitKeys {Text("左手  A S D F G H J K\n右手  Q W E R T Y U I")}
                                 else {Text("A S D F G H J K   ·   C\(lesson.oct) – C\(lesson.oct+1)")}
                             }.fixedSize(horizontal:false,vertical:true).padding(16).frame(width:282)
                         }
                 }
                 HStack(spacing:16) {
                     Button("看示范"){lesson.studyRun(.show)}
-                    if let reminder,reminder.passed != nil {
+                    let passed=lesson.completed.contains(study.id)
+                    let independent=study.isCheckpoint && (lesson.steady[String(study.id)] ?? 0)>=1 && !lesson.independentStudies.contains(study.id)
+                    let revisit=reminder?.passed != nil
+                    Button(revisit ? "隔天复测":independent ? "独奏检验":passed ? "跟节拍":study == .echo ? "听后模仿":"等我弹"){
+                        if let reminder,revisit {lesson.rate=reminder.speed;lesson.studyRun(.tempo)}
+                        else if independent {lesson.rate=1;lesson.studyRun(.memory)}
+                        else if study == .echo && !passed {lesson.listenThenPlay()}
+                        else {lesson.studyRun(passed ? .tempo:.wait)}
+                    }.buttonStyle(.borderedProminent)
+                    Menu {
                         Button("等我弹"){lesson.studyRun(.wait)}
-                        Button(String(format:"复测  %g×",reminder.speed)){
-                            lesson.rate=reminder.speed;lesson.studyRun(.tempo)
-                        }.buttonStyle(.borderedProminent)
-                    } else {
-                        Button("等我弹"){lesson.studyRun(.wait)}.buttonStyle(.borderedProminent)
                         Button("跟节拍"){lesson.studyRun(.tempo)}
-                    }
+                        Button("听后模仿"){lesson.listenThenPlay()}
+                        Button("撤掉提示独奏"){lesson.studyRun(.memory)}
+                    }label:{Image(systemName:"ellipsis.circle")}
+                        .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("练习方式")
                 }.disabled(!lesson.ready)
             } else if lesson.mode == .show {
-                if let cue=lesson.next {
+                if lesson.earPreview {Text("先听，预备拍后再弹")}
+                else if let cue=lesson.next {
                     HStack(spacing:16){
                         ForEach(cue.notes) {n in
                             Text("\(n.left ? "左":"右")  \(n.label)  ·  \(n.finger) 指")

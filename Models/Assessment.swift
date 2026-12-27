@@ -67,6 +67,7 @@ struct Review {
         ms==0 ? "正拍":(ms<0 ? "早 ":"晚 ")+"\(abs(ms)) ms"
     }
     var points=[Point]()
+    var expressionTip:String?
     var maxSync:Int?
     var maxGap:Int?
     var longestTransfer=0
@@ -163,6 +164,35 @@ struct Review {
         steady=finished && !take.interrupted && take.total>0 && take.wrong==0 && take.missed==0 &&
             take.pedalErrors.isEmpty && points.count==ids.count &&
             points.allSatisfy{$0.priority==0 && $0.signed.count==$0.cue.notes.count}
+        guard steady,!take.acoustic,let study,ids.count==cues.count else {return}
+        // Durations are measured in score seconds. Free play, microphone
+        // guesses and extra/missed attacks cannot establish articulation.
+        func held(_ n:Note)->Double? {
+            guard let touch=take.touches[n.id],let off=touch.release else {return nil}
+            return (off-touch.onset)*touch.rate/max(0.001,n.end-n.start)
+        }
+        if study == .staccato && cues.count==8 {
+            let first=cues.prefix(4).flatMap(\.notes).compactMap(held)
+            let last=cues.suffix(4).flatMap(\.notes).compactMap(held)
+            if first.count==4,last.count==4 {
+                if first.filter({$0<0.74}).count>=2 {expressionTip="前四拍靠近下一音再松手"}
+                else if last.filter({$0>1.85}).count>=2 {expressionTip="后四拍提早松手，听见音与音之间的空隙"}
+            }
+        } else if study == .heldBass || study == .broken {
+            let long=cues.flatMap(\.notes).filter{$0.end-$0.start>1.8}.compactMap(held)
+            if long.contains(where:{$0<0.76}) {expressionTip=study == .heldBass ? "让左手低音留到第四拍":"右手长音保持到小节末"}
+        } else if study == .voicing || study == .recital {
+            // A fixed-velocity computer keyboard gives no evidence of
+            // balance. Compare only simultaneous attacks on dynamic inputs.
+            let pairs=cues.compactMap{cue -> Int? in
+                guard let low=cue.notes.first(where:{$0.left}),let high=cue.notes.first(where:{!$0.left}),
+                      let l=take.touches[low.id]?.velocity,let h=take.touches[high.id]?.velocity else {return nil}
+                return h-l
+            }
+            if pairs.count>=4,Set(pairs).count>1,pairs.sorted()[pairs.count/2]<7 {
+                expressionTip="先把左手弹轻，让右手的旋律唱出来"
+            }
+        }
     }
 }
 

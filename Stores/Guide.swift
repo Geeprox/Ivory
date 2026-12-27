@@ -101,8 +101,11 @@ extension Lesson {
         guard showsTurnHints else {return nil}
         return turnTip(cue) ?? song.study?.tip(cue)
     }
+    var voicesEnabled:Bool {
+        shapePhrases && version == .playable && technique.touch == .natural && focus==song.initialTracks && Voicing.supports(song)
+    }
     var demonstrationClock:PhraseClock {
-        version == .playable && technique.touch == .natural && focus==song.initialTracks
+        voicesEnabled
             ? PhraseClock(notes,score:song):PhraseClock()
     }
     var deskCues:[Cue] {
@@ -163,7 +166,8 @@ extension Lesson {
         let stop=phraseEnd(after:last.time,notes:line)
         guard stop>start else {return []}
         let plan=(withPedal ?? (pedalMode != .off)) ? phrasePedal(line,until:stop):PedalPlan()
-        return Grand.sequence(line,plan:plan,from:start,within:start..<stop,timing:demonstrationClock)
+        let excerpt=voicesEnabled ? line.map{voiced[$0.id] ?? $0}:line
+        return Grand.sequence(excerpt,plan:plan,from:start,within:start..<stop,timing:demonstrationClock)
     }
     func canComparePedal(_ pair:ArraySlice<Cue>)->Bool {
         guard pair.count==2,let first=pair.first,let next=pair.last,

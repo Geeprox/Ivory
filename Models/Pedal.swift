@@ -7,9 +7,13 @@ struct PhraseClock {
     private static let hz=50.0
     init() {}
     init(_ notes:[Note],score:Score) {
-        guard score.hasHarmony,let track=score.melodyTrack,
-              score.duration>0,score.duration<3600 else {return}
-        let line=Cue.group(notes.filter{$0.track==track}).compactMap{$0.notes.max{$0.pitch<$1.pitch}}
+        guard score.duration>=0.1,score.duration<3600,score.study==nil else {return}
+        let line:[Note]
+        if score.hasHarmony,let track=score.melodyTrack {
+            line=Cue.group(notes.filter{$0.track==track}).compactMap{$0.notes.max{$0.pitch<$1.pitch}}
+        } else if Voicing.supports(score),notes.count>=12 {
+            line=Voicing.leaders(notes,score)
+        } else {return}
         guard line.count>3 else {return}
         let end=Int(ceil(score.duration*Self.hz))
         offset=Array(repeating:0,count:end+1)
@@ -290,5 +294,100 @@ struct HarmonyGuide {
             if marks[i].start<=t {lo=i+1} else {hi=i}
         }
         return lo>0 && t<marks[lo-1].end ? marks[lo-1]:nil
+    }
+}
+
+/// A single overlay for the demonstration and the student's excerpt replay.
+/// Score time, key lifetimes, pedal, fingering, and the assessment stay intact.
+enum Voicing {
+    static func supports(_ score:Score)->Bool {
+        guard score.study==nil,!score.isNight,score.printed==nil,!score.tempos.isEmpty else {return false}
+        return score.isCover || (!score.isAudio && score.tracks.filter{score.initialTracks.contains($0.id)}.allSatisfy{$0.instrument == .piano})
+    }
+    static func leaders(_ notes:[Note],_ score:Score)->[Note] {
+        let treble=notes.filter{n in score.melodyTrack.map{n.track==$0} ?? !n.left}
+        return Cue.group(treble).compactMap{$0.notes.max{$0.pitch<$1.pitch}}
+    }
+    static func perform(_ notes:[Note],_ score:Score)->[Note] {
+        guard supports(score),notes.count>=12 else {return notes}
+        let line=leaders(notes,score)
+        guard line.count>=4 else {return notes}
+        let beat=60/max(30,min(220,score.tempos[0].bpm))
+        let variation=Set(line.map(\.velocity)).count
+        // Leave expressive recordings room. Harmony arrangements already
+        // have a touch profile, so only apply the longer musical arc here.
+        let mix=score.hasHarmony ? 0.46:variation>18 ? 0.34:variation>6 ? 0.68:1.0
+        var curve=[Double](repeating:0,count:line.count),start=0
+        for i in line.indices {
+            let split=i+1==line.count || line[i+1].start-line[i].end>beat*0.56 ||
+                line[i+1].start-line[start].start>beat*14 ||
+                (line[i].start-line[start].start>=beat*6 && line[i+1].start-line[i].start>beat*1.2)
+            guard split else {continue}
+            defer {start=i+1}
+            let a=line[start].start,b=line[i].start
+            guard i-start>=3,b>a else {continue}
+            func importance(_ j:Int)->Double {
+                let n=line[j]
+                let hold=min(1.4,(n.end-n.start)/beat)
+                let u=(n.start-a)/(b-a)
+                return Double(n.pitch)*0.52+Double(n.velocity)*0.26+hold*3-abs(u-0.62)*5
+            }
+            let summit=(start+1..<i).max{importance($0)<importance($1)}!
+            let peak=line[summit].start
+            for j in start...i {
+                let t=line[j].start
+                let u=j<=summit ? (t-a)/max(0.001,peak-a):(b-t)/max(0.001,b-peak)
+                let energy=u*u*(3-2*u)
+                curve[j]=mix*(energy*8-(j<=summit ? 1.2:2.6))
+            }
+        }
+        var result=notes
+        let positions=Dictionary(uniqueKeysWithValues:notes.indices.map{(notes[$0].id,$0)})
+        var cursor=0
+        for group in Cue.group(notes) {
+            let t=group.time
+            while cursor+1<line.count && line[cursor+1].start<=t+0.025 {cursor+=1}
+            let lead=line[cursor],next=min(line.count-1,cursor+1)
+            let u=max(0,min(1,(t-lead.start)/max(0.001,line[next].start-lead.start)))
+            let arc=curve[cursor]+(curve[next]-curve[cursor])*u
+            // Accompaniment notes under a sustained tone should not be
+            // mistaken for new melody attacks. Let the bass keep its shape.
+            let active=t>=lead.start-0.025 && t<lead.end+0.045
+            let bass=group.notes.min{$0.pitch<$1.pitch}?.id
+            let depth=min(3,Double(group.notes.count-1))
+            for n in group.notes {
+                guard let index=positions[n.id] else {continue}
+                var v=Double(n.velocity)
+                if n.id==lead.id {
+                    v+=arc+mix*min(3,depth*1.6)
+                    if cursor>0 {
+                        let prev=line[cursor-1]
+                        let gap=n.start-prev.end
+                        if gap<0.072 && prev.pitch != n.pitch && n.end-n.start>0.13 {
+                            let carry=Float(min(0.78,max(0,(0.072-gap)/0.1)))
+                            result[index].connection=max(n.connection,carry)
+                        }
+                    }
+                } else if active {
+                    let base=n.id==bass && n.pitch<55
+                    let fading=min(1,max(0,t-lead.start)/max(beat,0.35))
+                    let reduction=base ? 3+depth:6+1.8*depth+3*fading
+                    v+=arc*0.35-mix*reduction
+                }
+                // An early release for the next hand position must not
+                // turn a connected line into a row of short staccatos.
+                // Increase only the string's decay shoulder. Never hold
+                // the key longer, move a pedal or bridge a written rest.
+                if n.id==lead.id,n.earlyLift>0.025,next>cursor,n.pitch != line[next].pitch {
+                    let space=line[next].start-(n.end+n.earlyLift)
+                    if space<=0.07,n.end+n.earlyLift-n.start>=0.16 {
+                        let carry=Float(min(1,n.earlyLift/0.105)*min(1,(0.08-space)/0.06))
+                        result[index].connection=max(result[index].connection,carry)
+                    }
+                }
+                result[index].velocity=max(1,min(127,Int(v.rounded())))
+            }
+        }
+        return result
     }
 }

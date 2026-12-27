@@ -30,7 +30,7 @@ extension Lesson {
                 var reminder=item
                 reminder.passed=now
                 revisits.insert(reminder,at:0)
-                reviewNote="24 小时后可在「入门课」复测。"
+                reviewNote="24 小时后可在「课程」复测。"
             } else {
                 reviewNote="隔天复测通过"
             }

@@ -432,6 +432,16 @@ def main():
         for file,digest in hashes.items():
             if hashlib.sha256((bank/file).read_bytes()).hexdigest()!=digest:sys.exit("Invalid sample: "+file)
     if len((root/"Resources/POP909.tsv").read_text().splitlines())!=909:sys.exit("Incomplete POP909 metadata")
+    import zipfile
+    with zipfile.ZipFile(root/"Resources/Recital.zip") as recital:
+        entries=[line.split("\t") for line in (root/"Resources/Mutopia.tsv").read_text().splitlines()]
+        if len(entries)!=168 or sorted(recital.namelist())!=sorted(x[0]+".mid" for x in entries):
+            sys.exit("Unexpected offline catalog")
+        for row in entries:
+            if not row[0].isdigit() or int(row[4])>1918 or hashlib.sha256(recital.read(row[0]+".mid")).hexdigest()!=row[6]:
+                sys.exit("Historical edition verification failed")
+    if hashlib.sha256((root/"Resources/Pianist.ivh").read_bytes()).hexdigest()!="11ffae2a0856b2a5b6d70521a6f3f6f00e8158f924ca8d25e72a4d7839663387":
+        sys.exit("Unexpected hand mesh. Check Resources/HandSource.txt")
     if app.is_symlink():sys.exit("unexpected bundle path")
     if app.exists():
         old=plistlib.loads((app/"Contents/Info.plist").read_bytes())
@@ -439,6 +449,13 @@ def main():
         stop()
     res=app/"Contents/Resources"
     res.mkdir(exist_ok=True,parents=True)
+    # Retire only the known, previously packaged local evaluation copy.
+    # Leave its source and any other user-owned files alone.
+    legacy=res/"Hand.glb"
+    original=root/"Resources/Hand.glb"
+    if legacy.is_file() and not legacy.is_symlink() and original.is_file() and not original.is_symlink():
+        if hashlib.sha256(legacy.read_bytes()).hexdigest()=="c9caa895969c775fe64cfdc512bdc82aa8614ef3b6d3d11a91556ed8347a86ce" and original.read_bytes()==legacy.read_bytes():
+            legacy.unlink()
     bin.parent.mkdir(exist_ok=True)
     if package.is_dir():shutil.copytree(model,res/model.name,dirs_exist_ok=True)
     for bank in banks:
@@ -446,7 +463,7 @@ def main():
     os.replace(work/"Ivory",bin)
     if (work/"Ivory.icns").exists():shutil.copyfile(work/"Ivory.icns",res/"Ivory.icns")
     for file in Path("Resources").glob("*"):
-        if file.is_file() and not file.name.startswith("."):shutil.copyfile(file,res/file.name)
+        if file.is_file() and file.name!="Hand.glb" and not file.name.startswith("."):shutil.copyfile(file,res/file.name)
     (app/"Contents/Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="Ivory",
         CFBundleIdentifier="studio.dailybits.Ivory",CFBundleIconFile="Ivory.icns",CFBundleName="Ivory",
         CFBundlePackageType="APPL",CFBundleShortVersionString="1.0",CFBundleVersion="1",

@@ -25,6 +25,7 @@
 *.mp4
 *.mov
 *.zip
+!/Resources/Recital.zip
 *.exs
 *.caf
 __pycache__/

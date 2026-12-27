@@ -91,7 +91,7 @@ extension Motion.Sample {
             if lead>0 && lead<nearest[j] {
                 nearest[j]=lead
                 let weight=ease((Float(n.velocity)-72)/33)
-                let lift=0.17*weight-0.048
+                let lift=0.105*weight-0.037
                 ready[j]=lift*ease((0.43-lead)/0.26)*ease(lead/0.12)
             }
         }
@@ -411,7 +411,7 @@ struct Performance {
             }
             if input.hints || input.numbers {
                 for n in local where n.left==left && t>=n.start-0.088 && t<=n.end+0.064 && !unavailable.contains(n.id) {
-                    let weight:Float=t<n.start ? 0.27*ease(Float((t-n.start+0.088)/0.088)):t<n.end ? 1:0.42*ease(Float((n.end+0.064-t)/0.064))
+                    let weight:Float=t<n.start ? ease(Float((t-n.start+0.088)/0.088)):t<n.end ? 1:ease(Float((n.end+0.064-t)/0.064))
                     let j=index*17+HandRig.roots[n.finger-1]
                     for k in 0...2 {articulation[j+k]=max(articulation[j+k],weight*[0.63,0.94,1][k])}
                 }

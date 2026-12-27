@@ -212,7 +212,41 @@ private actor EditionAudio {
         print("PASS editions",items.count,"downloaded, verified, decoded, assigned to both hands and reopened offline")
     }
     static func verify()async throws {
+        let bundled=PerformanceLibrary(shelf:.shared).search("",in:.classic,downloadedOnly:true)
+        let offlineEditions=bundled.groups.flatMap{[$0.first]+$0.others}.filter(\.bundled)
+        try check(offlineEditions.count==168 && offlineEditions.allSatisfy{!$0.needsDownload && $0.practiceEntry},"offline edition count")
+        for item in HostedScore.mutopia {
+            let score=try await item.fetch(in:.shared){_ in throw ImportError.bad("unexpected network")}
+            try check(!score.notes.isEmpty && score.duration>0 && score.initialTracks.count>0,"cannot play "+item.id)
+        }
+        print("PASS 168 offline editions decoded, network forbidden")
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
+        let cloud=root.appendingPathComponent("CloudFixture",isDirectory:true)
+        try FileManager.default.createDirectory(at:cloud,withIntermediateDirectories:true)
+        let drive=cloud.appendingPathComponent("POP909.zip")
+        try Data(contentsOf:root.appendingPathComponent("POP909-fixture.zip")).write(to:drive)
+        let incoming=LinkedScores.personalCloud(in:cloud)
+        let pending=PerformanceLibrary(roots:incoming,isRemote:{_ in true})
+        try check(pending.cloudArchives.count==1 && pending.pop.isEmpty,"silent download on search")
+        var requests=0
+        try await pending.prepareCollection("063"){ url in
+            guard url.path==drive.path else {throw ImportError.bad("Wrong personal archive")}
+            requests+=1
+        }
+        let ready=PerformanceLibrary(roots:incoming)
+        try check(requests==1 && ready.search("#063",in:.pop).returnItem?.id.hasSuffix("pop/063")==true &&
+                  ready.search("#791",in:.pop).returnItem==nil,"wrong practice after cloud sync")
+        let exact=PerformanceLibrary(linked:[root.appendingPathComponent("fixture.mxl")])
+        try check(exact.local.count==1 && exact.search("fixture",in:.personal).returnItem != nil,"single sheet link")
+        print("PASS personal cloud mock, no download on search, exact match after sync, direct file link")
+        let archiveLibrary=PerformanceLibrary(linked:[root.appendingPathComponent("library.zip")])
+        let stream=archiveLibrary.search("双手试奏",in:.personal)
+        let path=archiveLibrary.search("山路",in:.personal)
+        try check(archiveLibrary.local.count==3 && stream.groups.count==1 && stream.groups[0].others.count==1 &&
+                  path.returnItem?.practiceEntry==true,"named score ZIP or unsafe path")
+        let streamNotes=try await stream.returnItem?.read()
+        let pathNotes=try await path.returnItem?.read()
+        try check(streamNotes?.notes.count==12 && pathNotes?.notes.count==1,"read MIDI/XML directly inside archive")
         let testShelf=ScoreShelf(directory:root.appendingPathComponent("edition-review"))
         try check(PerformanceLibrary.Scope.allCases.filter(\.needsRecordings)==[.all,.songs],"audio scan scope")
         let index=await PerformanceLibrary.onlineIndex()
@@ -388,7 +422,7 @@ private actor EditionAudio {
             let list=lookup.search(query,in:.all).groups
             try check(list.count==1 && list[0].first.subtitle.contains("校订版") && list[0].others.count==2,"deduplication and edition rank "+query)
         }
-        try check(lookup.search("肖邦",in:.classic).groups.count>0 && lookup.search("五指",in:.study).groups.count==2,"other playable sources")
+        try check(lookup.search("肖邦",in:.classic).groups.count>0 && lookup.search("五指",in:.study).groups.count==3,"other playable sources")
         let xml=PerformanceLibrary(files:[root.appendingPathComponent("fixture.mxl")])
         let sheet=try await xml.search("fixture",in:.personal).groups[0].first.read()
         try check(sheet.notes.count==12,"local MusicXML")

@@ -100,152 +100,39 @@ struct HandRig {
         var vertices:MTLBuffer
         var indices:MTLBuffer
         var count:Int
-        var indexType:MTLIndexType = .uint16
+        let indexType:MTLIndexType = .uint16
         init(device:MTLDevice,url:URL) throws {
-            if !FileManager.default.fileExists(atPath:url.path) {
-                let (skin,faces)=HandRig.surfaceMesh()
-                guard !skin.isEmpty,!faces.isEmpty,
-                      let v=device.makeBuffer(bytes:skin,length:skin.count*MemoryLayout<Vertex>.stride),
-                      let i=device.makeBuffer(bytes:faces,length:faces.count*MemoryLayout<UInt32>.stride)
-                else {throw ImportError.bad("无法生成手部网格。")}
-                vertices=v;indices=i;count=faces.count;indexType = .uint32
-                return
-            }
-            let data=try Data(contentsOf:url)
-            // Only the shipped GLB, never user-provided model files.
-            guard data.count==1000448, data.prefix(4)==Data("glTF".utf8) else {throw ImportError.bad("手部模型数据不完整。")}
-            let start=28+Int(data.withUnsafeBytes{$0.loadUnaligned(fromByteOffset:12,as:UInt32.self)})
-            guard start+994560<=data.count else {throw ImportError.bad("手部网格读取失败。")}
-            let mesh:[Vertex]=data.withUnsafeBytes { bytes in
-                func vector(_ i:Int)->V3 {
-                    let v=bytes.loadUnaligned(fromByteOffset:i,as:SIMD2<Float>.self)
-                    return V3(v.x,v.y,bytes.loadUnaligned(fromByteOffset:i+8,as:Float.self))
+            // The same registered surface, normals and four-bone skin for
+            // every installation. Never search the user's machine for rigs.
+            let data=try Data(contentsOf:url,options:.mappedIfSafe)
+            let error=ImportError.bad("钢琴手部模型数据不完整。")
+            guard data.count>=12,data.prefix(4)==Data("IVH1".utf8) else {throw error}
+            let (skin,faces):([Vertex],[UInt16])=try data.withUnsafeBytes { raw in
+                let n=Int(raw.loadUnaligned(fromByteOffset:4,as:UInt32.self))
+                let count=Int(raw.loadUnaligned(fromByteOffset:8,as:UInt32.self))
+                guard (1...65535).contains(n),count>0,count%3==0,data.count==12+n*44+count*2 else {throw error}
+                func number(_ i:Int)->Float {raw.loadUnaligned(fromByteOffset:i,as:Float.self)}
+                func vector(_ i:Int)->V3 {V3(number(i),number(i+4),number(i+8))}
+                var skin=[Vertex]()
+                skin.reserveCapacity(n)
+                for i in 0..<n {
+                    let start=12+i*40
+                    let ids=raw.loadUnaligned(fromByteOffset:12+40*n+4*i,as:SIMD4<UInt8>.self)
+                    let weights=raw.loadUnaligned(fromByteOffset:start+24,as:V4.self)
+                    let p=vector(start),normal=vector(start+12)
+                    guard ids.max()<17,weights.min()>=0,abs(weights.sum()-1)<0.0001,
+                          simd_length_squared(p)<144,abs(simd_length_squared(normal)-1)<0.001 else {throw error}
+                    skin.append(Vertex(p:V4(p*HandRig.scale,1),n:V4(normal,0),weights:weights,
+                                       ids:SIMD4<UInt32>(truncatingIfNeeded:ids)))
                 }
-                func rotate(_ v:V3)->V3 {V3(v.x*0.975+v.y*0.223,-v.z,v.x*0.223-v.y*0.975)}
-                return (0..<15655).map{i in
-                    let p=rotate(vector(start+i*12)-V3(0.073,0.800,0.015))*10
-                    let n=rotate(vector(start+187860+i*12))
-                    let ids=bytes.loadUnaligned(fromByteOffset:start+500960+4*i,as:SIMD4<UInt8>.self)
-                    let weights=bytes.loadUnaligned(fromByteOffset:start+563580+i*16,as:V4.self)
-                    return Vertex(p:V4(p*HandRig.scale,1),n:V4(n,0),weights:weights,ids:SIMD4<UInt32>(truncatingIfNeeded:ids))
-                }
+                let faces=(0..<count).map {raw.loadUnaligned(fromByteOffset:12+44*n+2*$0,as:UInt16.self)}
+                guard faces.allSatisfy({Int($0)<n}) else {throw error}
+                return (skin,faces)
             }
-            guard let v=device.makeBuffer(bytes:mesh,length:mesh.count*MemoryLayout<Vertex>.stride),
-                  let i=data.withUnsafeBytes({ptr in device.makeBuffer(bytes:ptr.baseAddress!+start+814060,length:179412)}) else {
-                throw ImportError.bad("手部网格载入失败。")
-            }
-            vertices=v;indices=i;count=89706
+            guard let v=device.makeBuffer(bytes:skin,length:skin.count*MemoryLayout<Vertex>.stride),
+                  let i=device.makeBuffer(bytes:faces,length:faces.count*MemoryLayout<UInt16>.stride) else {throw error}
+            vertices=v;indices=i;count=faces.count
         }
-    }
-}
-
-// Original skin for a source-only build. Extract one continuous isosurface
-// around the playing skeleton. The same skeletal motion and finger pressure
-// drive this mesh and the optional local mesh.
-extension HandRig {
-    private struct Bone {
-        let start:V3,axis:V3,length:Float,radius:Float,index:Int,section:Int
-        func projection(_ p:V3)->Float {simd_dot(p-start,axis)}
-        func distance(_ p:V3,_ t:Float)->Float {
-            simd_length(p-start-axis*min(length,max(0,t)))
-        }
-    }
-    static func surfaceMesh()->([Vertex],[UInt32]) {
-        var bones=[Bone]()
-        for (finger,root) in roots.enumerated() {
-            for j in 0...2 {
-                let a=bind[root+j]
-                let v=j==2 ? distal[finger]*pads[finger]:bind[root+j+1]-a
-                bones.append(Bone(start:a,axis:simd_normalize(v),length:simd_length(v),
-                                  radius:radius[finger],index:root+j,section:j))
-            }
-        }
-        func merge(_ a:Float,_ b:Float,_ r:Float)->Float {
-            let w=max(0,r-abs(a-b))
-            return min(a,b)-w*w/(4*r)
-        }
-        func field(_ p:V3)->Float {
-            let t=min(1,max(0,(p.z+0.64)/8.25))
-            let arm=p-V3(-1.26*t,0.4*t,8.25*t-0.64)
-            let r=0.91+0.54*t
-            var d=simd_length(arm*V3(1,1.31,1))-r
-            if p.z>1 {return d}
-            func oval(_ center:V3,_ size:V3)->Float {(simd_length((p-center)/size)-1)*size.y}
-            d=merge(d,oval(V3(0.24,-0.06,-1.94),V3(1.66,0.66,1.85)),0.41)
-            d=merge(d,oval(V3(0.31,-0.05,-2.99),V3(1.82,0.52,0.92)),0.32)
-            d=merge(d,oval(V3(-0.78,-0.42,-1.65),V3(0.79,0.52,1.26)),0.25)
-            if p.z > -0.18 || p.y>1.1 || p.y < -2.15 {return d}
-            var digits:Float=10
-            for b in bones {
-                let u=b.projection(p)
-                let f=min(1,max(0,u/b.length))
-                let taper:Float=b.section==0 ? 1.24-0.16*f:b.section==1 ? 1.08-0.09*f:0.99+0.01*f
-                digits=merge(digits,b.distance(p,u)-b.radius*taper,0.071)
-            }
-            return merge(d,digits,0.24)
-        }
-        func vertex(_ p:V3,_ n:V3)->Vertex {
-            var pair=(1,0),weight=smooth((p.z+0.66)/1.46)
-            if p.z < -0.48 {
-                var closest:Float=1.59
-                for b in bones {
-                    let u=b.projection(p),distance=b.distance(p,u)/b.radius
-                    guard distance<closest else {continue}
-                    closest=distance
-                    let blend=b.radius*1.05
-                    if u<b.length/2 {
-                        pair=(b.section==0 ? 1:b.index-1,b.index)
-                        weight=smooth(0.5+u/(2*blend))
-                    } else {
-                        pair=(b.index,b.section==2 ? b.index:b.index+1)
-                        weight=smooth(0.5+(u-b.length)/(2*blend))
-                    }
-                }
-            }
-            return Vertex(p:V4(p*scale,1),n:V4(n,0),weights:V4(1-weight,weight,0,0),
-                          ids:SIMD4(UInt32(pair.0),UInt32(pair.1),1,1))
-        }
-        // Surface nets. Each straddling cell contributes one vertex.
-        let step:Float=0.105,origin=V3(-4.2,-2.6,-8.4)
-        let nx=79,ny=51,nz=182,plane=nx*ny
-        let strides=[1,nx,plane]
-        var values=[Float](repeating:0,count:plane*nz)
-        var slots=[Int](repeating:-1,count:values.count)
-        var vertices=[Vertex](),indices=[UInt32]()
-        func point(_ x:Int,_ y:Int,_ z:Int)->V3 {origin+V3(Float(x),Float(y),Float(z))*step}
-        for z in 0..<nz {for y in 0..<ny {for x in 0..<nx {
-            values[z*plane+y*nx+x]=field(point(x,y,z))
-        }}}
-        let corners=[0,1,nx,1+nx,plane,plane+1,plane+nx,plane+nx+1]
-        for z in 0..<nz-1 {for y in 0..<ny-1 {for x in 0..<nx-1 {
-            let base=z*plane+y*nx+x
-            let negative=values[base]<0
-            guard corners.contains(where:{(values[base+$0]<0) != negative}) else {continue}
-            var sum=V3.zero,gradient=V3.zero,count:Float=0
-            for k in 0..<8 {
-                let a=values[base+corners[k]]
-                for j in 0..<3 where k & (1<<j)==0 {
-                    let b=values[base+corners[k]+strides[j]]
-                    gradient[j]+=b-a
-                    if (a<0) != (b<0) {
-                        var offset=V3(Float(k&1),Float((k>>1)&1),Float(k>>2))
-                        offset[j]=a/(a-b)
-                        sum+=offset;count+=1
-                    }
-                }
-            }
-            let normal=simd_length_squared(gradient)>1e-12 ? simd_normalize(gradient):V3(0,1,0)
-            let i=UInt32(vertices.count)
-            slots[base]=vertices.count
-            vertices.append(vertex(point(x,y,z)+sum*(step/count),normal))
-            for j in 0..<3 where (values[base+strides[j]]<0) != negative {
-                let u=strides[(j+1)%3],v=strides[(j+2)%3]
-                guard base>=u+v,slots[base-u]>=0,slots[base-v]>=0,slots[base-u-v]>=0 else {continue}
-                let a=UInt32(slots[base-u]),b=UInt32(slots[base-u-v]),c=UInt32(slots[base-v])
-                indices+=negative ? [i,a,b,i,b,c]:[i,c,b,i,b,a]
-            }
-        }}}
-        return (vertices,indices)
     }
 }
 

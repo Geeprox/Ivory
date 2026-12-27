@@ -491,7 +491,7 @@ struct Motion {
         // Penalise changes in velocity in a short physical-time window.
         // Evaluate from the score on both sides so scrubs and repeated
         // loops get identical poses, without a frame-dependent low pass.
-        let h=0.0185
+        let h=0.0195
         guard center.opacity>0,!center.warned,
               let a=resolve(isLeft,at:t-h,within:range),let b=resolve(isLeft,at:t+h,within:range),
               a.opacity>0,b.opacity>0,!a.warned,!b.warned else {return center}
@@ -556,9 +556,12 @@ struct Motion {
             let adjustment=home-old
             // Yield smoothly to a leap when the forearm is already moving.
             let extent=simd_length_squared(adjustment)
-            let lateral=0.72*w/(1+extent*1.86)
-            let pressure=0.84*w/(1+extent*1.14)
-            var goal=old+adjustment*V3(0.67*lateral,pressure,0.83*lateral)
+            // A different finger can land only a few milliseconds after
+            // release. Keep following the rebounding key, independent of
+            // the new attack. Yield horizontally on a long leap.
+            let lateral=0.79*w/sqrt(1+extent*7.6)
+            let pressure=0.91*w/sqrt(1+extent*4.7)
+            var goal=old+adjustment*V3(0.69*lateral,pressure,0.82*lateral)
             let edge:Float=4+pose.joints[j*4+3].w
             let front=min(edge,home.z)
             goal.z+=max(0,front-goal.z)*w
@@ -616,7 +619,7 @@ struct Motion {
                 }
                 let u=Float(min(1,max(0,d/(n.start>t ? 0.094:0.078))))
                 contact[n.finger-1]=max(contact[n.finger-1],1-u*u*(3-2*u))
-                let v=Float(min(1,max(0,d/0.033)))
+                let v=Float(min(1,max(0,d/0.029)))
                 live.pinned[n.finger-1]=max(live.pinned[n.finger-1],1-v*v*(3-2*v))
             }
         }
@@ -1048,7 +1051,10 @@ extension Pose {
                 // over a staggered chord with a thumb on a black key.
                 var orientation=old+0.54*tanh((yaw-old)*1.78)
                 let forwardYaw=atan2(f.x,f.y)+Float(j-2)*0.018
-                orientation+=(0.055+0.49*wide)*tanh(forwardYaw-orientation)
+                // A digit released between loaded neighbours drifts back
+                // toward the palm's axis, particularly the ring finger.
+                let tether:Float=(j==3 ? 0.20:0.11)*neighbor*(1-wide)
+                orientation+=(0.075+0.49*wide+tether)*tanh(forwardYaw-orientation)
                 if j<4 {
                     let bracket=min(pressure[j-1],pressure[j+1])
                     let middle=(tip(j-1).x+tip(j+1).x)*0.5
@@ -1069,7 +1075,7 @@ extension Pose {
                     // letting the base of the finger tilt upward.
                     let fraction=drop/length.sum()
                     let limit=max(0.29,(fraction+0.52*relaxed.x-0.23*tendon.x)*1.78)
-                    let target=relaxed.y-0.032+0.17*(fraction-0.45)-extensionBias
+                    let target=relaxed.y-0.058+0.17*(fraction-0.45)-extensionBias
                     let flex=max(0.24,min(limit,target+0.025+0.16*wide+0.58*tendon.y+0.20*tendon.z))
                     let dx=length.x+length.y*cos(flex)+length.z*cos(1.54*flex)
                     let dy=length.y*sin(flex)+length.z*sin(1.54*flex)
@@ -1176,7 +1182,9 @@ extension Pose {
             }
             if gap<=0 {continue}
             let available=free[j-1]+free[j]
-            let weight=max(available,sqrt(available*0.5))
+            // If a middle finger is landing as its neighbour releases,
+            // let the free finger do more of the clearance work.
+            let weight=max(available,sqrt(available*(j==1 ? 0.5:0.36)))
             for f in (j-1)...j where free[f]>0 {
                 let k=f*4,root=HandRig.roots[f],base=xyz(joints[k])
                 let arm=centers[f-j+1]-base

@@ -1,7 +1,12 @@
-Ivory • local study asset
-Human Base Meshes (Blender Studio), realistic male hand and forearm, CC0 base.
+Ivory hand and forearm
+Blender Studio, Human Base Meshes 1.4.1, Hand - Realistic. CC0.
 https://www.blender.org/download/demo-files/#assets
-Simplified, rigged mesh from Pablo Mesquida, The Hand, static/hand.glb
-https://github.com/PabloMesquida/the-hand
-SHA256 c9caa895969c775fe64cfdc512bdc82aa8614ef3b6d3d11a91556ed8347a86ce
-The author identifies the base mesh as CC0. The repository lists no separate license for its rig. Kept for local evaluation. Replace or clear the rig's redistribution terms before distribution. No project scripts or animation were imported.
+https://download.blender.org/demo/asset-bundles/human-base-meshes/human-base-meshes-bundle-v1.4.1.zip
+SHA-256 811f43accbb31a88266d932f8f5563b2d13586fca0ba2693aad1f5fe582b3515
+
+Ivory adds landmark registration, forearm extension, 17-joint weights
+and smoothing along the surface. Source and installed builds use the
+same Pianist.ivh. Regenerate from the original extracted blend using
+Blender 4.5 LTS and script/HandSkin.py in the repository root.
+
+blender -b --factory-startup --disable-autoexec -t 2 --python-exit-code 1 -P script/HandSkin.py -- human_base_meshes_bundle.blend Resources/Pianist.ivh

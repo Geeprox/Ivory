@@ -1,6 +1,6 @@
 # Mutopia 钢琴谱
 
-2026 年 12 月 26 日核对 [Mutopia Project](https://www.mutopiaproject.org/) 的钢琴独奏目录。Ivory 的[本机索引](./Mutopia.tsv)收录 168 份标注为 Public Domain 的历史版钢琴谱，按文件计数，独立乐章或同曲不同版本各计一份。中文检索名、拼音与别名由 Ivory 补充。应用包只附目录，选曲时才下载原始 MIDI。
+2026 年 12 月 26 日核对 [Mutopia Project](https://www.mutopiaproject.org/) 的钢琴独奏目录。Ivory 的[本机索引](./Mutopia.tsv)收录 168 份标注为 Public Domain 的历史版钢琴谱，按文件计数，独立乐章或同曲不同版本各计一份。中文检索名、拼音与别名由 Ivory 补充。[Recital.zip](./Recital.zip) 只收录上述历史版次的原始 MIDI，每个成员以 Mutopia 编号命名。逐份来源见索引第六列（相对 https://www.mutopiaproject.org/ftp/）和第九列，文件须通过第七列的 SHA-256 校验才能离线打开。
 
 | 可尝试的关键词 | 谱源记录 | 历史版本 |
 |---|---|---|

@@ -85,7 +85,14 @@ import AVFoundation
     static func checkTails(_ url:URL,_ g:Grand)throws {
         let score=try MIDIReader.read(url)
         let keys=Fingering.arrange(score,tracks:score.initialTracks,version:.playable)
-        let notes=Motion(keys,simplify:true,pedalEvents:score.pedalEvents).apply(keys)
+        let baseline=Motion(keys,simplify:true,pedalEvents:score.pedalEvents).apply(keys)
+        let notes=Voicing.perform(baseline,score)
+        let changed=zip(baseline,notes).filter{$0.velocity != $1.velocity}.count
+        precondition(baseline.count==notes.count)
+        for (a,b) in zip(baseline,notes) {
+            precondition(a.id==b.id && a.pitch==b.pitch && a.start==b.start && a.end==b.end && a.release==b.release)
+        }
+        print("Phrasing",url.lastPathComponent,changed,"of",notes.count,"attacks voiced")
         let written=Dictionary(uniqueKeysWithValues:score.notes.map{($0.id,$0)})
         let clock=PhraseClock(notes,score:score)
         let pedal=PedalPlan.performance(notes,score:score,focus:score.initialTracks)
@@ -112,6 +119,32 @@ import AVFoundation
             ivoryRender(g.piano,&l,&r,Int32(window))
             return (0..<window).reduce(0.0){$0+Double(l[$1]*l[$1]+r[$1]*r[$1])}/Double(window*2)
         }
+        // Compare time-matched audio with and without the demonstration
+        // layer, in memory. This is a regression check, not a listening test.
+        func passage(_ input:[Note])->[Float] {
+            let start=notes.first!.start
+            let steps=Grand.sequence(input,plan:pedal,from:start,within:start..<(start+20),timing:clock)
+            g.reset()
+            ivoryRender(g.piano,&l,&r,4096)
+            precondition(g.schedule(steps,rate:1,automatic:true))
+            var samples=[Float]()
+            for _ in 0..<215 {
+                ivoryRender(g.piano,&l,&r,4096)
+                samples.append(contentsOf:l)
+                samples.append(contentsOf:r)
+            }
+            return samples
+        }
+        let a=passage(baseline),b=passage(notes)
+        var delta=0.0,power=0.0
+        var peak:Float=0
+        for i in a.indices {
+            delta+=Double((a[i]-b[i])*(a[i]-b[i]))
+            power+=Double(b[i]*b[i]);peak=max(peak,abs(b[i]))
+        }
+        precondition(power.isFinite && power>0 && delta.isFinite)
+        if changed>0 {precondition(delta>0)}
+        print("PCM",url.lastPathComponent,"peak",peak,"relative difference",sqrt(delta/power))
         func compare(_ hand:Bool,_ rate:Double) {
             var early=0,carried=0,quiet=0,skipped=0
             var losses=[Double](),instant=[Double]()

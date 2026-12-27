@@ -41,18 +41,29 @@ enum LinkedScores {
 
     // Look up only the conventional package names. Never enumerate the
     // contents of Downloads or add it as a general music library.
-    static func packages(in directory:URL)->[URL] {
+    static func packages(in directory:URL,includeCloud:Bool=false)->[URL] {
         let names=["POP909","POP909-Dataset","POP909-Dataset-main","POP909-Dataset-master"]
         return names.flatMap{[$0+".zip",$0]}.compactMap { name -> URL? in
             let url=directory.appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath:url.path),
                   let flags=try? url.resourceValues(forKeys:[.isSymbolicLinkKey,.isDirectoryKey,.isRegularFileKey]),
                   flags.isSymbolicLink != true else {return nil}
-            if name.hasSuffix(".zip") {return flags.isRegularFile==true && !remote(url) ? url:nil}
+            if name.hasSuffix(".zip") {return flags.isRegularFile==true && (includeCloud || !remote(url)) ? url:nil}
             return flags.isDirectory==true ? url:nil
         }
     }
 
+    static func personalCloud(in documents:URL)->[URL] {
+        // Look up only dedicated score collections in the user's iCloud
+        // Drive. Never walk all of Documents, and never download on search.
+        let folders=["Ivory","SheetMusic"].compactMap{name -> URL? in
+            let folder=documents.appendingPathComponent(name,isDirectory:true)
+            guard let info=try? folder.resourceValues(forKeys:[.isSymbolicLinkKey,.isDirectoryKey]),
+                  info.isSymbolicLink != true,info.isDirectory==true else {return nil}
+            return folder
+        }
+        return folders+packages(in:documents,includeCloud:true)
+    }
     static func nested(in root:URL)->[URL] {
         guard let files=FileManager.default.enumerator(at:root,includingPropertiesForKeys:[
             .isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey],
@@ -81,7 +92,7 @@ enum LinkedScores {
 /// a PopScore (metadata) is never an item without a corresponding local MIDI.
 struct PerformanceItem:Identifiable {
     enum Source {
-        case file(URL),garage(URL),pop(URL,PopScore),member(ScoreContainer.Zip,String,PopScore)
+        case file(URL),packed(ScoreContainer.Zip,String),garage(URL),pop(URL,PopScore),member(ScoreContainer.Zip,String,PopScore)
         case classical(HostedScore,ScoreShelf),study(Study),recording(SongRecording)
     }
     let id:String,title:String,subtitle:String
@@ -93,14 +104,21 @@ struct PerformanceItem:Identifiable {
     var downloaded:URL?
     var quality:EditionQuality?
     var needsDownload:Bool {
-        if case .classical=source {return downloaded==nil}
+        if case .classical=source {return downloaded==nil && !bundled}
         return false
     }
     var groupKey:String {PopScore.key(title)}
     var isPop:Bool {
         switch source {case .pop,.member:return true;default:return false}
     }
-    var practiceEntry:Bool {isPop || quality?.referenceID != nil}
+    var bundled:Bool {
+        if case .classical(let score,let shelf)=source {return shelf.bundled(score) != nil}
+        return false
+    }
+    var practiceEntry:Bool {
+        if case .packed=source {return true}
+        return bundled || isPop || quality?.referenceID != nil
+    }
     private enum Preference:Int {
         case complete,prepared,matching,tracks,score,unconfirmed,excerpt,estimate,transcribe
     }
@@ -166,6 +184,7 @@ struct PerformanceItem:Identifiable {
         case .file(let url):
             let stem=url.deletingPathExtension().lastPathComponent
             return ["-校订版","-和声版","-演奏版","-曲谱版","-钢琴改编","-旋律版"].firstIndex(where:{stem.hasSuffix($0)}) ?? 6
+        case .packed:return 6
         case .garage:return 7
         case .pop,.member:return 8
         case .classical:return 9
@@ -179,7 +198,7 @@ struct PerformanceItem:Identifiable {
         case .study:return "book"
         case .pop,.member:return "pianokeys"
         case .garage:return "waveform"
-        case .file:return "music.note.list"
+        case .file,.packed:return "music.note.list"
         case .recording:return needsAnalysis ? "waveform":"pianokeys"
         }
     }
@@ -206,6 +225,8 @@ struct PerformanceItem:Identifiable {
         case .study(let lesson):score=lesson.score
         case .file(let url):
             score=MusicXML.formats.contains(url.pathExtension.lowercased()) ? try MusicXML.read(url):try MIDIReader.read(url)
+        case .packed(let archive,let path):
+            score=try Self.decode(archive,path,title)
         case .garage(let url):score=try MIDIReader.nightPiano(url)
         case .pop(let url,let item):
             guard let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize,size<=8*1024*1024 else {
@@ -226,6 +247,16 @@ struct PerformanceItem:Identifiable {
         }
         return score
     }
+    static func decode(_ archive:ScoreContainer.Zip,_ path:String,_ title:String)throws->Score {
+        let bytes=try archive.member(path,8*1024*1024)
+        let ext=(path as NSString).pathExtension.lowercased()
+        guard !MusicXML.formats.contains(ext) else {
+            var score=try MusicXML.decode(bytes,title:title)
+            score.title=title
+            return score
+        }
+        return try MIDIReader.decode(bytes,title:title)
+    }
     private static func named(_ input:Score,_ item:PopScore)->Score {
         var score=input
         score.title=item.title+" · POP909 "+item.id
@@ -239,7 +270,7 @@ struct PerformanceItem:Identifiable {
 
 struct PerformanceLibrary {
     enum Scope:String,CaseIterable {
-        case all="全部",songs="歌曲",personal="现成谱",pop="POP909",classic="在线谱",study="入门"
+        case all="全部",songs="歌曲",personal="现成谱",pop="POP909",classic="古典",study="课程"
         var needsRecordings:Bool {self == .all || self == .songs}
         func resolved(for query:String)->Self {
             (self == .all || self == .personal) && PopScore.isCatalogRequest(query) ? .pop:self
@@ -265,11 +296,28 @@ struct PerformanceLibrary {
     private let shelf:ScoreShelf
     private let discovered:[HostedScore]
     private(set) var downloads:[String:URL]
+    var offlineCount:Int {shelf.offlineIDs.union(downloads.keys).count}
     var onlineCount:Int {HostedScore.catalog.count+discovered.count}
     var songCount:Int {Set(recordings.map(\.groupKey)).count}
     private let supportsReduction:Bool
     private(set) var collectionIssue:String?
     private var unmatched=[URL]()
+    private(set) var cloudArchives=[URL]()
+    func prepareCollection(_ id:String,hydrate:(URL)async throws->Void=LinkedScores.prepare)async throws {
+        guard PopScore.all.contains(where:{$0.id==id}) else {throw ImportError.bad("无效的曲目编号。")}
+        var failure:Error?
+        for archive in cloudArchives {
+            do {
+                try Task.checkCancellation()
+                try await hydrate(archive)
+                try Task.checkCancellation()
+                if Self(roots:[archive]).pop.contains(where:{$0.id=="pop/"+id}) {return}
+            } catch is CancellationError {throw CancellationError()}
+            catch {failure=error}
+        }
+        if let failure {throw failure}
+        throw ImportError.bad("已同步的个人谱库中没有这份分轨谱。")
+    }
     private var titles=[String:PopScore]()
 
     // The project can also be run from /Applications. The user's music
@@ -284,7 +332,8 @@ struct PerformanceLibrary {
                    home.appendingPathComponent("Library/Application Support/Ivory/SheetMusic")]
         let music=home.appendingPathComponent("Music")
         let downloaded=LinkedScores.packages(in:home.appendingPathComponent("Downloads"))
-        let sources=downloaded+roots+LinkedScores.packages(in:music)
+        let cloud=LinkedScores.personalCloud(in:home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs"))
+        let sources=cloud+downloaded+roots+LinkedScores.packages(in:music)
         let archives=Self.archives(in:music)
         let found=HostedScore.nearby(source,recent:recent,lessons:base.appendingPathComponent("Lessons"))
         let night=MIDIReader.nightURL
@@ -326,7 +375,8 @@ struct PerformanceLibrary {
         return (try? handle.read(upToCount:4))==Data("MThd".utf8)
     }
     init(files:[URL]=[],roots:[URL]=[],linked:[URL]=[],garage:URL?=nil,recordings:[SongRecording]=[],canAnalyze:Bool=true,
-         shelf:ScoreShelf = .shared,supportsReduction:Bool=ScoreHands.available) {
+         shelf:ScoreShelf = .shared,supportsReduction:Bool=ScoreHands.available,
+         isRemote:(URL)->Bool=LinkedScores.remote) {
         self.shelf=shelf
         self.supportsReduction=supportsReduction
         discovered=shelf.discovered()
@@ -334,21 +384,48 @@ struct PerformanceLibrary {
         let catalog=Dictionary(uniqueKeysWithValues:PopScore.all.map{($0.id,$0)})
         for item in PopScore.all where titles[item.title]==nil {titles[item.title]=item}
         var byID=[String:PerformanceItem](),seen=Set<URL>(),named=files
+        // Only index named scores in a library explicitly linked by the user.
+        // No extraction to disk and no scanning arbitrary ZIPs in Downloads.
+        var packed=[(String,String,PerformanceItem.Source,Score)]()
+        let chosen=Set(linked.map{$0.standardizedFileURL.path})
+        var sleeping=[URL]()
         func addArchive(_ url:URL) -> Bool {
+            if isRemote(url) {
+                if url.lastPathComponent.lowercased().hasPrefix("pop909") || chosen.contains(url.standardizedFileURL.path) {
+                    sleeping.append(url);return true
+                }
+                return false
+            }
             guard let zip=try? Self.archive(url) else {return false}
             var added=false
+            let namedScores=chosen.contains(url.standardizedFileURL.path)
+            var remaining=128*1024*1024
             for path in zip.names.sorted() {
+                if Task.isCancelled {return false}
                 let parts=path.split(separator:"/")
-                guard !path.hasPrefix("/"),!path.contains("\\"),!parts.contains(".."),
-                      let leaf=parts.last?.lowercased(),leaf.hasSuffix(".mid") || leaf.hasSuffix(".midi"),
-                      let code=leaf.split(separator:".").first.map(String.init),let item=catalog[code],
-                      leaf==code+".mid" || leaf==code+".midi",
-                      parts.count==1 || parts.dropLast().last==Substring(code) || parts.dropLast().last?.lowercased()=="pop909" else {continue}
-                byID[code]=Self.popItem(item,.member(zip,path,item));added=true
+                guard !path.hasPrefix("/"),!path.contains("\\"),!path.contains(":"),
+                      !parts.contains(where:{$0.hasPrefix(".") || $0=="__MACOSX"}),
+                      let name=parts.last.map(String.init) else {continue}
+                let leaf=name.lowercased(),code=(leaf as NSString).deletingPathExtension
+                if let item=catalog[code],leaf==code+".mid" || leaf==code+".midi" {
+                    guard parts.count==1 || parts.dropLast().last==Substring(code) || parts.dropLast().last?.lowercased()=="pop909" else {continue}
+                    byID[code]=Self.popItem(item,.member(zip,path,item));added=true
+                    continue
+                }
+                guard namedScores,!parts.contains(where:{$0.lowercased()=="pop909"}),
+                      !code.allSatisfy(\.isNumber),remaining>0,
+                      (["mid","midi"]+MusicXML.formats).contains((leaf as NSString).pathExtension) else {continue}
+                let stem=(name as NSString).deletingPathExtension
+                let title=HostedScore.query(stem)
+                guard !title.isEmpty,let parsed=try? PerformanceItem.decode(zip,path,title),
+                      parsed.notes.contains(where:{parsed.initialTracks.contains($0.track) && (21...108).contains($0.pitch)})
+                else {continue}
+                remaining-=max(4096,parsed.notes.count*MemoryLayout<Note>.stride)
+                packed.append((url.standardizedFileURL.path+"#"+path,stem,.packed(zip,path),parsed))
+                added=true
             }
             return added
         }
-        let chosen=Set(linked.map{$0.standardizedFileURL.path})
         var scanned=Set<String>()
         for root in roots+linked {
             if Task.isCancelled {return}
@@ -361,6 +438,10 @@ struct PerformanceLibrary {
                     seen.insert(root.standardizedFileURL)
                     byID[code]=Self.popItem(item,.pop(root,item));collected=true
                 }
+            }
+            else if chosen.contains(path),(["mid","midi"]+MusicXML.formats).contains(root.pathExtension.lowercased()),
+                    Self.playableFile(root) {
+                named.append(root);collected=true
             }
             else {
                 let packages=LinkedScores.packages(in:root)
@@ -383,17 +464,13 @@ struct PerformanceLibrary {
             }
             if chosen.contains(path) && !collected {unmatched.append(root)}
         }
+        cloudArchives=sleeping
         pop=byID.keys.sorted().compactMap{byID[$0]}
         var references=[String:EditionQuality.Reference](),inspected=Set<String>()
-        for file in named where seen.insert(file.standardizedFileURL).inserted && Self.playableFile(file) {
-            let stem=file.deletingPathExtension().lastPathComponent
+        func describe(_ key:String,_ stem:String,_ source:PerformanceItem.Source,_ parsed:Score?,parent:String,xml:Bool,remote:Bool=false)->PerformanceItem {
             let title=HostedScore.query(stem)
             let variant=stem.hasPrefix(title) ? String(stem.dropFirst(title.count)).trimmingCharacters(in:CharacterSet(charactersIn:" -·")):""
             let artist=titles[title]?.artist ?? (stem.contains(" - ") ? stem.components(separatedBy:" - ")[0]:"")
-            let xml=MusicXML.formats.contains(file.pathExtension.lowercased())
-            let remote=LinkedScores.remote(file)
-            let parsed=remote ? nil:(xml ? try? MusicXML.read(file):try? MIDIReader.read(file))
-            if parsed==nil && !remote {continue}
             let inferred=parsed?.isCover==true && parsed?.referenceName==nil
             let kind=xml ? "MusicXML":inferred ? "音频估谱":parsed?.referenceName ?? "MIDI"
             var quality:EditionQuality?
@@ -405,9 +482,23 @@ struct PerformanceLibrary {
                 quality=EditionQuality(parsed,against:code.flatMap{references[$0]})
             }
             let origin=quality?.referenceID.map{"POP909 "+$0} ?? (remote ? "iCloud · "+kind:kind)
-            let detail=[artist,variant.isEmpty ? file.deletingLastPathComponent().lastPathComponent:variant,origin].filter{!$0.isEmpty}.joined(separator:" · ")
-            local.append(PerformanceItem(id:file.standardizedFileURL.path,title:title,subtitle:detail,source:.file(file),
-                                         terms:PopScore.songTerms(title,artist),estimated:inferred,quality:quality))
+            let detail=[artist,variant.isEmpty ? parent:variant,origin].filter{!$0.isEmpty}.joined(separator:" · ")
+            return PerformanceItem(id:key,title:title,subtitle:detail,source:source,
+                                   terms:PopScore.songTerms(title,artist),estimated:inferred,quality:quality)
+        }
+        for file in named where seen.insert(file.standardizedFileURL).inserted && Self.playableFile(file) {
+            let stem=file.deletingPathExtension().lastPathComponent
+            let xml=MusicXML.formats.contains(file.pathExtension.lowercased())
+            let remote=LinkedScores.remote(file)
+            let parsed=remote ? nil:(xml ? try? MusicXML.read(file):try? MIDIReader.read(file))
+            if parsed==nil && !remote {continue}
+            let result=describe(file.standardizedFileURL.path,stem,.file(file),parsed,
+                                parent:file.deletingLastPathComponent().lastPathComponent,xml:xml,remote:remote)
+            local.append(result)
+        }
+        for (id,stem,source,parsed) in packed {
+            let item=describe(id,stem,source,parsed,parent:"ZIP",xml:parsed.printed != nil)
+            local.append(item)
         }
         if let garage,Self.playableFile(garage) {
             local.append(PerformanceItem(id:"garage",title:"夜的第七章",subtitle:"周杰伦 · GarageBand 钢琴伴奏",source:.garage(garage)))
@@ -491,10 +582,10 @@ struct PerformanceLibrary {
             let saved=discovered.filter{text.isEmpty || HostedScore.matches($0.searchable,text)}
             let matches=saved+online+HostedScore.find(text)
             var seen=Set<String>()
-            for entry in matches where seen.insert(entry.id).inserted && (!downloadedOnly || downloads[entry.id] != nil) {
+            for entry in matches where seen.insert(entry.id).inserted && (!downloadedOnly || downloads[entry.id] != nil || shelf.bundled(entry) != nil) {
                 let file=downloads[entry.id]
                 let item=PerformanceItem(id:"hosted/"+entry.id,title:entry.title,
-                    subtitle:entry.composer+" · "+entry.sourceLabel,source:.classical(entry,shelf),downloaded:file)
+                    subtitle:entry.composer+" · "+(shelf.bundled(entry) != nil ? "内置":entry.sourceLabel),source:.classical(entry,shelf),downloaded:file)
                 append(item,group:"hosted/"+entry.workKey)
             }
         }
@@ -514,9 +605,9 @@ struct PerformanceLibrary {
             return item.needsAnalysis ? 3:2
         }
         results.groups.sort{tier($0.first)<tier($1.first)}
-        if scope == .all || scope == .study {
-            for study in Study.allCases where study != .song && HostedScore.matches(study.title+" 入门",text) {
-                append(PerformanceItem(id:"study/\(study.id)",title:study.title,subtitle:"入门练习",source:.study(study)))
+        if scope == .all || scope == .study || (scope == .personal && !text.isEmpty) {
+            for study in Study.path where HostedScore.matches(study.title+" "+study.level.title+" 课程",text) {
+                append(PerformanceItem(id:"study/\(study.id)",title:study.title,subtitle:study.level.title+" · 第"+String(study.number)+"课",source:.study(study)))
             }
         }
         if scope == .pop {

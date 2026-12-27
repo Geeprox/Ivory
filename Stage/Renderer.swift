@@ -43,7 +43,8 @@ final class Renderer {
         overlay=device.makeDepthStencilState(descriptor:state)!
         legend=try pipeline("legendVertex","legendInk",alpha:true)
         atlas=try LegendAtlas(device)
-        mesh=try HandRig.Mesh(device:device,url:source.deletingLastPathComponent().appendingPathComponent("Hand.glb"))
+        let model=Bundle.main.url(forResource:"Pianist",withExtension:"ivh") ?? URL(fileURLWithPath:"Resources/Pianist.ivh")
+        mesh=try HandRig.Mesh(device:device,url:model)
         roll=try pipeline("rollVertex","roll",alpha:true)
     }
     func encode(_ f:Performance, to texture:MTLTexture) -> MTLCommandBuffer? {

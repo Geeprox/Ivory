@@ -144,16 +144,26 @@ struct ContentView:View {
             Spacer(minLength:4)
             HStack(spacing:6) {
                 Tool("music.note.list","读谱","听辨、读谱与分步练习",lit:lesson.route != nil){lesson.openDesk()}.disabled(!lesson.ready)
-                Tool("book","入门课","打开钢琴入门课",lit:lesson.song.study != nil){lesson.pause();lesson.curriculum=true}
-                panelTool(.keyboard,lesson.micEnabled ? "mic.fill":"pianokeys",lesson.micLive ? (lesson.micNote.map(Keys.name) ?? "听琴"):lesson.devices.isEmpty ? "":"MIDI","麦克风、电钢琴与电脑键盘",lit:lesson.micLive || !lesson.devices.isEmpty)
-                panelTool(.tracks,"slider.horizontal.3","音轨","选择教学轨道与伴奏")
-                panelTool(.scene,"camera.viewfinder","视角","选择镜头、场景和教学提示")
-                Tool("rectangle.ratio.16.to.9","","88 键全景",lit:lesson.overview){lesson.overview.toggle()}
-                Tool("chart.bar.xaxis","练习记录"){lesson.openReport()}
-                Tool("arrow.up.left.and.arrow.down.right","专注模式  ⌘I"){lesson.immersive=true}
-                Divider().frame(height:17).padding(.horizontal,4)
+                Tool("book","课程","打开钢琴课程",lit:lesson.song.study != nil){lesson.pause();lesson.curriculum=true}
+                if lesson.micEnabled || !lesson.devices.isEmpty {
+                    panelTool(.keyboard,lesson.micEnabled ? "mic.fill":"pianokeys",lesson.micLive ? (lesson.micNote.map(Keys.name) ?? "听琴"):"MIDI","麦克风、电钢琴与电脑键盘",lit:true)
+                }
                 Tool("magnifyingglass","找谱","搜索歌曲与乐谱  ⌘F",lit:lesson.song.isAudio){lesson.findScore()}
                 Tool("folder.badge.plus","导入","导入乐谱、MIDI 或歌曲  ⌘O"){lesson.browse()}
+                Menu {
+                    Button("琴键与输入",systemImage:"pianokeys"){panel = .keyboard}
+                    Button("音轨与伴奏",systemImage:"slider.horizontal.3"){panel = .tracks}
+                    Button("视角与提示",systemImage:"camera.viewfinder"){panel = .scene}
+                    Divider()
+                    Toggle("88 键全景",isOn:$lesson.overview)
+                    Button("专注模式",systemImage:"arrow.up.left.and.arrow.down.right"){lesson.immersive=true}
+                    Button("练习记录",systemImage:"chart.bar.xaxis"){lesson.openReport()}
+                } label:{Image(systemName:"ellipsis.circle").font(.system(size:18)).frame(width:34,height:32)}
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("更多设置")
+                    .popover(isPresented:Binding(get:{panel == .tracks || panel == .scene ||
+                        (panel == .keyboard && !lesson.micEnabled && lesson.devices.isEmpty)},set:{if !$0 {panel=nil}})){
+                        if let panel {PanelView(lesson:lesson,panel:panel,close:{self.panel=nil}).preferredColorScheme(.dark)}
+                    }
             }.fixedSize()
         }.padding(.horizontal,32).padding(.top,35)
     }
@@ -244,7 +254,7 @@ struct ContentView:View {
                         panelTool(.compare,"waveform",lesson.original ? lesson.playerName:"对照","原曲、分离钢琴与教学钢琴",lit:lesson.original)
                     } else if lesson.song.isAudio {
                         Tool("waveform","原曲",lesson.original ? "切回钢琴改编":"对照原曲",lit:lesson.original){lesson.compare()}
-                    } else if lesson.song.study != nil {
+                    } else if lesson.song.study != nil && lesson.playing {
                         Tool("arrow.counterclockwise","重练","重新练这一课"){lesson.studyRun(.wait)}
                     } else if lesson.version != .line {
                         Tool("pianokeys.inverse","独奏","只听教学音轨",lit:lesson.pianoOnly){lesson.togglePiano()}

@@ -3,7 +3,11 @@ import Foundation
 /// Explicit note-to-finger mappings. Do not send studies through the
 /// arrangement or motion planner's alternative-finger search.
 enum Study:Int,CaseIterable,Identifiable {
+    // Values 0...8 are persisted in existing lesson histories. Navigation
+    // follows the curriculum below rather than assuming adjoining IDs.
     case middle,rightFive,leftFive,rightScale,leftScale,together,pedal,change,song
+    case pulse,echo,rest,steps,intervals,alternating,heldBass,staccato,triads,inversion
+    case waltz,broken,voicing,counterpoint,sixEight,offbeat,minor,threeTwo,recital
     var id:Int {rawValue}
     var title:String {
         switch self {
@@ -16,6 +20,7 @@ enum Study:Int,CaseIterable,Identifiable {
         case .pedal:return "听见延音"
         case .change:return "换踏板"
         case .song:return "右手五指 · 折返练习"
+        default:return drill.title
         }
     }
     var guide:String {
@@ -29,9 +34,14 @@ enum Study:Int,CaseIterable,Identifiable {
         case .pedal:return "右脚跟落地。弹下 C4 再踩住右踏板，松开拇指听余音。看到抬起提示后松脚，听声音收住。"
         case .change:return "保持旧踏板，弹出新音后马上抬脚，手指还按着时再次踩下。比较低音有没有混成一团。"
         case .song:return "右手拇指放在 D4，小指放在 A4。从拇指走到小指，再回到中指。让每次触键都一样轻。"
+        default:return drill.guide
         }
     }
-    var usesPedal:Bool {self == .pedal || self == .change}
+    var usesPedal:Bool {self == .pedal || self == .change || self == .recital}
+    var splitKeys:Bool {
+        [.together,.alternating,.heldBass,.waltz,.broken,.voicing,.counterpoint,.threeTwo,.recital].contains(self)
+    }
+    var leftOnly:Bool {self == .leftFive || self == .leftScale}
     var score:Score {
         let up=[60,62,64,65,67,69,71,72]
         let five=Array(up.prefix(5))
@@ -58,6 +68,7 @@ enum Study:Int,CaseIterable,Identifiable {
                 events.append(PedalEvent(time:t+(self == .change && i<pitches.count-1 ? step+0.045:step-0.54),down:false))
             }
         case .song:fingers=[1,2,4,5,3];pitches=fingers.map{up[$0]};step=0.55
+        default:return drill.make(self)
         }
         let left=[5,4,3,2,1,3,2,1,2,3,1,2,3,4,5]
         var notes=[Note]()
@@ -71,14 +82,185 @@ enum Study:Int,CaseIterable,Identifiable {
         }
         let track=Track(id:0,name:title,instrument:.piano,count:notes.count,sourceName:"Ivory")
         return Score(title:title,tracks:[track],notes:notes,tempos:[Tempo(beat:0,time:0.65,bpm:60/step)],
-                     duration:max(notes.last!.end,events.last?.time ?? 0)+0.75,meter:"入门 \(rawValue+1) / \(Self.allCases.count)",
+                     duration:max(notes.last!.end,events.last?.time ?? 0)+0.75,meter:"4/4",
                      isNight:false,initialTracks:[0],pedalEvents:events,study:self)
     }
     func tip(_ cue:Cue)->String {
         guard let n=cue.notes.first else {return ""}
         if self == .middle {return "两枚黑键左下方"}
         if usesPedal {return "先落键，留意右踏板"}
-        return cue.notes.count==1 ? n.fingerName:"双手同时落键"
+        return cue.notes.count==1 ? n.fingerName:Set(cue.notes.map(\.left)).count==1 ? "和弦同时落键":"双手同时落键"
+    }
+}
+
+enum CourseLevel:Int,CaseIterable,Identifiable {
+    case beginning,reading,coordination,harmony,voices,performance
+    var id:Int {rawValue}
+    var title:String {["从零开始","读谱与触键","双手协调","和声与踏板","声部与节拍","独立演奏"][id]}
+    var goal:String {
+        ["找准中央 C，听过一小句后能模仿。","能从谱上认出相邻音和跳进，保持拍子。","双手独立，旋律与低音各有时值。",
+         "把和弦连起来，听清换踏后和声的变化。","在不同节奏里听清主声部，也能听见另一条线。",
+         "自己设计力度与呼吸，撤掉画面后完整演奏。"][id]
+    }
+    var lessons:[Study] {
+        switch self {
+        case .beginning:return [.middle,.pulse,.echo,.rightFive,.leftFive]
+        case .reading:return [.steps,.rest,.intervals,.song,.staccato]
+        case .coordination:return [.alternating,.heldBass,.rightScale,.leftScale,.together]
+        case .harmony:return [.triads,.inversion,.broken,.pedal,.change]
+        case .voices:return [.waltz,.sixEight,.offbeat,.voicing,.counterpoint]
+        case .performance:return [.minor,.threeTwo,.recital]
+        }
+    }
+}
+
+extension Study {
+    static let path=CourseLevel.allCases.flatMap(\.lessons)
+    var level:CourseLevel {CourseLevel.allCases.first{$0.lessons.contains(self)}!}
+    var number:Int {Self.path.firstIndex(of:self)!+1}
+    var following:Study? {Self.path.dropFirst(number).first}
+    var isCheckpoint:Bool {level.lessons.last==self}
+
+    // Small, original motor and ear-training drills. Beats are quarter
+    // notes, including in compound meter. Hands have independent releases.
+    private struct Drill {
+        let title:String,guide:String,bpm:Double,meter:String
+        var notes=[Note](),pedal=[PedalEvent]()
+        init(_ title:String,_ guide:String,_ bpm:Double,_ meter:String="4/4") {
+            self.title=title;self.guide=guide;self.bpm=bpm;self.meter=meter
+        }
+        func time(_ beat:Double)->Double {0.65+beat*60/bpm}
+        mutating func strike(_ beat:Double,_ pitch:Int,_ finger:Int,_ length:Double=0.91,
+                             _ velocity:Int=72,left:Bool=false) {
+            let end=time(beat+length)
+            notes.append(Note(id:notes.count,track:0,pitch:pitch,velocity:velocity,start:time(beat),end:end,
+                              release:end,left:left,finger:finger))
+        }
+        func make(_ study:Study)->Score {
+            var ordered=notes.sorted{($0.start,$0.pitch)<($1.start,$1.pitch)}
+            for i in ordered.indices {ordered[i].id=i}
+            let track=Track(id:0,name:title,instrument:.piano,count:ordered.count,sourceName:"Ivory")
+            return Score(title:title,tracks:[track],notes:ordered,tempos:[Tempo(beat:0,time:time(0),bpm:bpm)],
+                         duration:max(ordered.map(\.end).max()!,pedal.last?.time ?? 0)+0.75,meter:meter,isNight:false,
+                         initialTracks:[0],pedalEvents:pedal,study:study)
+        }
+    }
+    private var drill:Drill {
+        let white=[60,62,64,65,67,69,71,72]
+        var d:Drill
+        switch self {
+        case .pulse,.rest:
+            let rest=self == .rest
+            d=rest ? Drill("听见休止","第三拍不弹，心里照常数拍，第四拍再进。",64):
+                     Drill("第一拍到第四拍","先用手拍四下，数一二三四。再用拇指弹，每拍一次。",56)
+            for i in 0..<8 where !rest || i%4 != 2 {d.strike(Double(i),60,1,0.61,i%4==0 ? 77:64)}
+        case .echo,.steps,.intervals,.staccato:
+            let pattern:[Int]
+            switch self {
+            case .echo:
+                d=Drill("听一句，回一句","先听高低和长短，再用右手前三指模仿。预备两拍后再弹。",60)
+                pattern=[0,1,2,1,0]
+            case .steps:
+                d=Drill("相邻的线与间","打开读谱。从中央 C 向上看，谱上的线和间交替出现，每次走一个白键。",66)
+                pattern=[0,1,2,3,2,1,2,1,0]
+            case .intervals:
+                d=Drill("跳过一个白键","打开读谱。线到下一条线，或间到下一个间，右手跳过一根手指。",62)
+                pattern=[0,2,4,2,1,3,1,0]
+            default:
+                d=Drill("同一手位，连与断","前四拍让声音相接，后四拍轻轻回弹。保持相同的起音间距。",68)
+                pattern=[0,1,2,3,0,1,2,3]
+            }
+            for (i,k) in pattern.enumerated() {
+                let beat=self == .echo ? [0,1,1.5,2,3][i]:Double(i)
+                let length:Double=self == .echo && (i==1 || i==2) ? 0.43:self == .staccato && i>=4 ? 0.34:0.97
+                d.strike(beat,white[k],k+1,length,74-abs(2-k)*4)
+            }
+        case .alternating,.heldBass:
+            d=self == .alternating ? Drill("左右手接力","左手给出第一拍，右手接第二拍。两只手之间别多停一拍。",62):
+                                    Drill("左手长音","左手小指按住四拍，右手走四步。先分手练，再合起来听。",64)
+            for i in 0..<8 {
+                let k=i%4
+                if self == .alternating {
+                    d.strike(Double(i),white[i/2]-(i%2==0 ? 12:0),i%2==0 ? 5-i/2:i/2+1,0.90,68,left:i%2==0)
+                } else {
+                    if k==0 {d.strike(Double(i),48,5,3.92,54,left:true)}
+                    d.strike(Double(i),white[k],k+1,0.96,71+2*k)
+                }
+            }
+        case .triads,.inversion:
+            d=self == .triads ? Drill("三和弦","右手 1、3、5 指先分别弹，再同时落下。听三个音是否一起响。",60):
+                                Drill("和弦转位","同一个和弦，最低音依次换成根音、三音、五音。先看下一组的拇指。",64)
+            if self == .triads {
+                for i in 0...2 {d.strike(Double(i),white[i*2],1+i*2,0.83)}
+                for k in [0,2,4] {d.strike(3,white[k],k+1,1.72)}
+            } else {
+                for (i,chord) in [[60,64,67],[64,67,72],[67,72,76],[64,67,72],[60,64,67]].enumerated() {
+                    for (j,p) in chord.enumerated() {d.strike(2*Double(i),p,[1,i%2==1 ? 2:3,5][j],1.69)}
+                }
+            }
+        case .broken,.waltz,.voicing,.recital:
+            let triple=self == .waltz
+            switch self {
+            case .broken:d=Drill("分解和弦","左手小指、中指、拇指依次交接，右手的长音不断。",68)
+            case .waltz:d=Drill("三拍子的重心","数一二三。低音轻轻落稳，第二、三拍收轻，右手唱出长线。",84,"3/4")
+            case .voicing:d=Drill("让旋律浮出来","右手唱，左手轻。录入力度需要 MIDI 琴，电脑按键只适合检查落点。",72)
+            default:d=Drill("八小节独立演奏","先划分两个四小节乐句。第二句向高点推进，末尾收轻。低音换了再换踏板。",78)
+            }
+            for bar in 0..<(self == .recital ? 8:4) {
+                let length=triple ? 3:4,base=Double(bar*length)
+                let bass=bar%4==1 || bar%4==2 ? [50,53,55]:[48,52,55]
+                let fingers=bass[0]==50 ? [4,2,1]:[5,3,1]
+                let swell=bar>=4 ? [4,9,2,-6][bar-4]:0
+                for i in 0..<length {
+                    let t=base+Double(i),j=[0,1,2,1][i]
+                    let k=[0,2,4,2,1,3,2,1,3,2,1,3,2,1,0,0][(bar%4)*4+i]
+                    if triple && i>0 {
+                        for m in 1...2 {d.strike(t,bass[m],fingers[m],0.68,47,left:true)}
+                    } else {d.strike(t,bass[j],fingers[j],0.91,(i==0 ? 57:48)+swell/2,left:true)}
+                    if self == .broken {
+                        if i==0 {d.strike(t,white[k],k+1,3.82,74)}
+                    } else if bar%4 != 3 || i<2 {
+                        d.strike(t,white[k],k+1,0.96,72+2*k+swell)
+                    } else if i==2 {d.strike(t,60,1,Double(length-2)-0.05,66+swell)}
+                }
+                if self == .recital {
+                    d.pedal.append(PedalEvent(time:d.time(base+0.24),down:true))
+                    d.pedal.append(PedalEvent(time:d.time(base+(bar==7 ? 3.86:4.06)),down:false))
+                }
+            }
+        case .sixEight,.offbeat:
+            d=self == .sixEight ? Drill("六八拍的两大拍","每组三个八分音符，第一和第四个音稍重。跟着两次大拍走。",96,"6/8"):
+                                  Drill("切分与延续","第二个音提前半拍进入，跨过下一拍。数拍时别再敲一次。",68)
+            for bar in 0..<3 {
+                let offsets=self == .sixEight ? [0,0.5,1,1.5,2,2.5]:[0,0.5,1.5,2,3]
+                for (i,t) in offsets.enumerated() {
+                    let k=[0,1,2,4,2,1][i]
+                    let gap=i+1<offsets.count ? offsets[i+1]-t:self == .sixEight ? 0.5:1
+                    d.strike(Double(bar)*(self == .sixEight ? 3:4)+t,white[k],k+1,gap*0.9,i%3==0 ? 78:62)
+                }
+            }
+        case .counterpoint,.threeTwo:
+            d=self == .threeTwo ? Drill("二对三","两拍为一组，左手均分两下，右手均分三下。只在每组开头对齐。",54):
+                                  Drill("两条旋律","右手先唱四音动机，隔两拍左手模仿。分别听清每只手的句尾。",72)
+            for i in 0..<12 {
+                let k=[0,1,3,2,1,3,4,2,3,1,2,0][i]
+                if self == .threeTwo {
+                    d.strike(Double(i)*2/3,white[k],k+1,0.58,72)
+                    if i<8 {d.strike(Double(i),i%2==0 ? 48:55,i%2==0 ? 5:1,0.85,59,left:true)}
+                } else {
+                    d.strike(Double(i),white[k],k+1,0.95,i<4 ? 76:68)
+                    d.strike(Double(i+2),white[k]-12,5-k,0.95,i<4 ? 72:63,left:true)
+                }
+            }
+        case .minor:
+            d=Drill("和声小调与黑键","右手弹 C 和声小调，听降 A 到 B 的距离。拇指在 F 接住，手腕随手位向右移动。",72)
+            for i in 0..<15 {
+                let k=min(i,14-i)
+                d.strike(Double(i)/2,[60,62,63,65,67,68,71,72][k],[1,2,3,1,2,3,4,5][k],0.48)
+            }
+        default:preconditionFailure("Basic studies use their original fixed fingerings")
+        }
+        return d
     }
 }
 

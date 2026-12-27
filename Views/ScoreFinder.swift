@@ -59,6 +59,24 @@ struct ScoreFinder:View {
             searching=false;task=nil
         }
     }
+    private func sync(_ wanted:PopScore) {
+        guard let library,!library.cloudArchives.isEmpty,!searching,pending==nil else {return}
+        cancel()
+        let selection=query,current=request
+        searching=true;error=nil
+        task=Task { @MainActor in
+            do {
+                try await library.prepareCollection(wanted.id)
+                guard !Task.isCancelled,current==request,lesson.findingScore,query==selection else {return}
+                task=nil;searching=false
+                refresh+=1
+                practiceAfterDrop=(selection,wanted.id,refresh)
+            } catch {
+                guard !Task.isCancelled,current==request else {return}
+                task=nil;searching=false;self.error=error.localizedDescription
+            }
+        }
+    }
     private func close() {
         cancel()
         lesson.findingScore=false
@@ -77,8 +95,9 @@ struct ScoreFinder:View {
             scoresReady=revision
             if let selection=practiceAfterDrop,selection.revision==revision {
                 practiceAfterDrop=nil
-                if lesson.findingScore,scope == .pop,selection.query==query,
-                   let item=scores.search("#"+selection.id,in:.pop).returnItem {
+                let resolved=scores.search("#"+selection.id,in:.pop)
+                if lesson.findingScore,selection.query==query,
+                   let item=resolved.returnItem ?? resolved.otherScore {
                     open(item)
                     return
                 }
@@ -128,13 +147,13 @@ struct ScoreFinder:View {
                 }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer()
-            if scope == .classic,let library,!library.downloads.isEmpty {
+            if scope == .classic,let library,library.offlineCount>0 {
                 Button {
                     resetResults();downloadedOnly.toggle()
                 } label:{
-                    Label("已下载 \(library.downloads.count)",systemImage:downloadedOnly ? "checkmark.circle.fill":"arrow.down.circle")
+                    Label("离线可用 \(library.offlineCount)",systemImage:downloadedOnly ? "checkmark.circle.fill":"arrow.down.circle")
                         .foregroundStyle(downloadedOnly ? Color.champagne:Color.secondary)
-                }.buttonStyle(.plain).help(downloadedOnly ? "显示全部在线谱":"只看已下载的乐谱")
+                }.buttonStyle(.plain).help(downloadedOnly ? "显示全部古典谱":"只看离线可用的乐谱")
                 .accessibilityValue(downloadedOnly ? "已选择":"未选择")
             }
             Menu {
@@ -166,7 +185,9 @@ struct ScoreFinder:View {
             TextField(scope == .pop ? "歌名、歌手、拼音或编号":"曲名、作者、拼音或作品号",text:$lesson.scoreQuery)
                 .textFieldStyle(.plain).font(.system(size:15)).focused($typing)
                 .onSubmit {
-                    if pending==nil,!searching,let item=results.returnItem {open(item)}
+                    guard pending==nil,!searching,scoresReady==refresh else {return}
+                    if let item=results.returnItem {open(item)}
+                    else if let missing=results.missing,results.otherScore==nil {sync(missing)}
                 }
             if !lesson.scoreQuery.isEmpty {
                 Button{lesson.scoreQuery="";typing=true}label:{
@@ -302,8 +323,8 @@ struct ScoreFinder:View {
         VStack(spacing:10) {
             Image(systemName:"music.note.list").font(.system(size:26)).foregroundStyle(Color.champagne)
             if scope == .classic && downloadedOnly {
-                Text("已下载的乐谱中没有匹配项").font(.headline)
-                Button("查看在线谱"){downloadedOnly=false}
+                Text("离线谱中没有匹配项").font(.headline)
+                Button("查看古典谱"){downloadedOnly=false}
             } else if let other=results.otherScore,let wanted=results.missing {
                 Text("POP909 #"+wanted.id+" 暂无分轨谱").font(.headline)
                 Text("本机有同名乐谱，可直接演奏").foregroundStyle(.secondary)
@@ -311,7 +332,16 @@ struct ScoreFinder:View {
             } else if let item=results.missing,scope == .pop || scope == .personal {
                 Text("《"+item.title+"》").font(.headline)
                 Text("POP909 #"+item.id+" · "+item.artist).foregroundStyle(.secondary)
-                Text("拖入 "+item.id+".mid 或整套谱库，即可练习").foregroundStyle(.secondary)
+                if library?.cloudArchives.isEmpty==false {
+                    if searching {
+                        ProgressView("正在同步个人谱库")
+                        Button("取消"){cancel()}
+                    } else {
+                        Button("从 iCloud 同步谱库并练习"){sync(item)}.buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    Text("个人谱库中缺少 "+item.id+".mid，可拖入同名钢琴谱或谱库").foregroundStyle(.secondary)
+                }
             } else if (scope == .pop || scope == .personal), !query.isEmpty,
                let match=library?.search(query,in:.songs).returnItem {
                 Text("《"+match.title+"》"+(scope == .pop ? "暂无 POP909 分轨谱":"暂无现成谱")).font(.headline)
@@ -400,7 +430,7 @@ struct ScoreFinder:View {
                         Label("下载并演奏",systemImage:"arrow.down.to.line")
                     }
                 case .pop:Label("拖入谱库或 ZIP",systemImage:"tray.and.arrow.down")
-                default:Label("可拖入音乐目录、谱库或 POP909 压缩包",systemImage:"tray.and.arrow.down")
+                default:Label("可拖入乐谱文件夹或 ZIP",systemImage:"tray.and.arrow.down")
                 }
             }.font(.system(size:12)).foregroundStyle(.secondary)
         }

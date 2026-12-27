@@ -46,8 +46,12 @@ import UniformTypeIdentifiers
                 guard info.isPackage != true,url.pathExtension.lowercased() != "band" else {return false}
                 if url.lastPathComponent.lowercased().hasPrefix("pop909") {pop=true}
             } else if info.isRegularFile==true {
-                if url.pathExtension.lowercased()=="zip" {pop=true}
-                else if findingScore,LinkedScores.numberedMIDI(url) != nil {pop=true}
+                if url.pathExtension.lowercased()=="zip" {
+                    pop=pop || url.lastPathComponent.lowercased().hasPrefix("pop909")
+                }
+                else if findingScore,(["mid","midi"]+MusicXML.formats).contains(url.pathExtension.lowercased()) {
+                    if LinkedScores.numberedMIDI(url) != nil {pop=true}
+                }
                 else {
                     guard urls.count==1,!findingScore else {return false}
                     open(url)
@@ -200,6 +204,12 @@ import UniformTypeIdentifiers
     var listeningStem=false
     var curriculum=false
     var completed=Set<Int>()
+    var independentStudies=Set<Int>()
+    var earPreview=false
+    var recommendedStudy:Study {
+        if let review=nextReview(),let lesson=Study(rawValue:review.lesson) {return lesson}
+        return Study.path.first{!completed.contains($0.id) || ($0.isCheckpoint && !independentStudies.contains($0.id))} ?? .recital
+    }
     var pedalMode=PedalMode.auto
     var pedalPlan=PedalPlan()
     var harmony=HarmonyGuide()
@@ -232,7 +242,7 @@ import UniformTypeIdentifiers
     func studyKeys(_ cue:Cue)->String? {
         guard let study=song.study else {return nil}
         let result=cue.notes.compactMap {n->String? in
-            if study == .together && !n.left,let index=Self.highPitches.firstIndex(of:n.pitch) {
+            if study.splitKeys && !n.left,let index=Self.highPitches.firstIndex(of:n.pitch) {
                 return Self.highKeys[index].uppercased()
             }
             let index=n.pitch-12*(oct+1)
@@ -243,6 +253,8 @@ import UniformTypeIdentifiers
     @ObservationIgnored var audio=PianoAudio()
     @ObservationIgnored var midi=MIDIInput()
     @ObservationIgnored private var timer:Timer?
+    var shapePhrases=true
+    @ObservationIgnored var voiced=[Int:Note]()
     @ObservationIgnored private var stream=[Note]()
     @ObservationIgnored private var cursor=0
     @ObservationIgnored private var cueCursor=0
@@ -266,10 +278,10 @@ import UniformTypeIdentifiers
 
     var lower:Double {loop ? a:0}
     var upper:Double {loop ? b:song.duration}
-    var memory:Bool {mode == .memory}
+    var memory:Bool {mode == .memory || earPreview}
     var handTitle:String {
         if part != .both {return part.rawValue}
-        if let s=song.study {return s == .together ? "双手":s == .leftFive || s == .leftScale ? "左手":"右手"}
+        if let s=song.study {return s.splitKeys ? "双手":s.leftOnly ? "左手":"右手"}
         if loop && song.canPhrase {
             let inside=targets[targets.lowerBound(a)..<targets.lowerBound(b)]
             if !inside.isEmpty && inside.allSatisfy({!$0.left}) {return "右手"}
@@ -297,6 +309,7 @@ import UniformTypeIdentifiers
         midi.onPedal={ [weak self] value in self?.pedalInput(midi:value,stamp:self?.midi.timestamp ?? CACurrentMediaTime()) }
         midi.start()
         mastered=Set(store?.stringArray(forKey:"masteredPhrases") ?? [])
+        independentStudies=Set(store?.array(forKey:"independentStudies") as? [Int] ?? [])
         completed=Set(store?.array(forKey:"completedStudies") as? [Int] ?? [])
         steady=store?.dictionary(forKey:"steadyStudies") as? [String:Double] ?? [:]
         let t=Timer(timeInterval:0.005,repeats:true){[weak self] _ in self?.tick()}
@@ -310,7 +323,7 @@ import UniformTypeIdentifiers
             return self.handle(e) ? nil:e
         }
         guard !loading && revision==0 else {return}
-        let next=Study.allCases.first{!completed.contains($0.id)} ?? .song
+        let next=recommendedStudy
         load(next.score)
     }
     func handle(_ event:NSEvent) -> Bool {
@@ -326,7 +339,7 @@ import UniformTypeIdentifiers
         if event.keyCode==123 || event.keyCode==124 {step(event.keyCode==123 ? -1:1);return true}
         if event.keyCode==53 && immersive {immersive=false;return true}
         guard let str=event.charactersIgnoringModifiers?.lowercased() else {return false}
-        if song.study == .together && (str=="z" || str=="x") {return true}
+        if song.study?.splitKeys==true && (str=="z" || str=="x") {return true}
         if str=="z" || str=="x" {
             oct=max(song.canPhrase ? 0:1,min(7,oct+(str=="z" ? -1:1)))
             usedComputer=true
@@ -334,7 +347,7 @@ import UniformTypeIdentifiers
             else {flash("电脑键盘从 C\(oct) 开始")}
             return true
         }
-        if song.study == .together, let idx=Self.highKeys.firstIndex(of:str) {
+        if song.study?.splitKeys==true, let idx=Self.highKeys.firstIndex(of:str) {
             let pitch=Self.highPitches[idx]
             if !event.isARepeat {heldKeys[event.keyCode]=pitch;key(pitch,80,stamp:event.timestamp)}
             return true
@@ -531,7 +544,7 @@ import UniformTypeIdentifiers
         pedalMode=score.study?.usesPedal == false ? .off:.auto
         rate=1;loop=false;a=0;b=score.duration;pan=0;zoom=1;choosingEnd=false
         if let study=score.study {
-            oct=study == .leftFive || study == .leftScale || study == .together ? 3:4
+            oct=study.leftOnly || study.splitKeys ? 3:4
             rollLabels=true;rolls=true;hints=true;names=true;numbers=true;opacity=0.90;fade=false
             follow=true;overview=false;camera = .player;lead=3.4
         }
@@ -668,10 +681,14 @@ import UniformTypeIdentifiers
             pedalPlan=phrasePedal(notes.filter{(a..<b).contains($0.start)},until:b)
         }
         var sound=version == .line ? []:song.notes.filter{!focus.contains($0.track) && !muted.contains($0.track)}
+        voiced=[:]
+        if voicesEnabled && sound.isEmpty {
+            for note in Voicing.perform(notes,song) {voiced[note.id]=note}
+        }
         if version == .original && mode == .show {
             sound+=song.notes.filter{focus.contains($0.track)}
         } else {
-            sound+=notes.filter{mode == .show || !part.accepts($0)}
+            sound+=notes.filter{mode == .show || !part.accepts($0)}.map{mode == .show ? voiced[$0.id] ?? $0:$0}
         }
         stream=sound.sorted{$0.start<$1.start}
         if targets.isEmpty && mode != .show {mode = .show;flash("请先选择琴键范围内的音轨")}
@@ -838,6 +855,7 @@ import UniformTypeIdentifiers
         if playing {pause();save()} else {play()}
     }
     func pause(finishing:Bool=false) {
+        earPreview=false
         auditionID+=1
         stopListening()
         stopReplay()
@@ -965,7 +983,9 @@ import UniformTypeIdentifiers
             }
         }
         if t>=upper {
+            let echo=earPreview
             pause(finishing:true);save()
+            if echo {studyRun(.memory);return}
             if let segment,mode == .show {begin(segment,mode:.wait,rate:rate,keepTail:true)}
             else if loop && segment==nil {time=a;resetPractice();play(keepTail:true)}
             else if results.total>0 {
@@ -1004,7 +1024,7 @@ import UniformTypeIdentifiers
             guard j>=i else {return}
             let n=targets[i..<j].filter{$0.pitch==pitch && $0.start>=lower && !results.answered.contains($0.id) && !results.omissions.contains($0.id)}
                 .min{abs($0.start-t)<abs($1.start-t)}
-            if let n {results.hit(n,at:t,stamp:stamp,rate:rate,free:false)} else {miss(pitch,at:t)}
+            if let n {results.hit(n,at:t,stamp:stamp,rate:rate,free:false,velocity:vel)} else {miss(pitch,at:t)}
         }
     }
     private func miss(_ pitch:Int,at t:Double) {
