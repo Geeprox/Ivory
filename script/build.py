@@ -300,8 +300,8 @@ def main():
         return
     work.mkdir(exist_ok=True)
     os.environ.update(TMPDIR=str(work)+"/",CLANG_MODULE_CACHE_PATH=str(work/"modules"))
-    digest=inputs() if mode in ("run","--build","--verify","--debug","--telemetry","--logs","--rehearse") else None
-    if mode=="run" and len(sys.argv)<=2 and open_unchanged(digest):return
+    build_inputs=inputs() if mode in ("run","--build","--verify","--debug","--telemetry","--logs","--rehearse") else None
+    if mode=="run" and len(sys.argv)<=2 and open_unchanged(build_inputs):return
     if mode=="--active-audio":
         run("codesign","--verify","--strict",app)
         run("/usr/bin/python3","-IB","Tests/ActiveAudio.py",bin)
@@ -523,8 +523,8 @@ def main():
         hashes=json.loads((bank/"SHA256.json").read_bytes())
         if set(hashes)!=expected or {f.name for f in bank.iterdir()}!=expected|{"Attribution.txt","SHA256.json"}:
             sys.exit("Incomplete sample bank: "+bank.name)
-        for file,digest in hashes.items():
-            if hashlib.sha256((bank/file).read_bytes()).hexdigest()!=digest:sys.exit("Invalid sample: "+file)
+        for file,sample_digest in hashes.items():
+            if hashlib.sha256((bank/file).read_bytes()).hexdigest()!=sample_digest:sys.exit("Invalid sample: "+file)
     if len((root/"Resources/POP909.tsv").read_text().splitlines())!=909:sys.exit("Incomplete POP909 metadata")
     import zipfile
     with zipfile.ZipFile(root/"Resources/Recital.zip") as recital:
@@ -550,6 +550,7 @@ def main():
         count=pack(sys.argv[3],work/NAME,*sys.argv[4:])
         entry.update(privateScores=count)
         print("Local-only POP909 scores:",count,flush=True)
+    if build_inputs!=inputs():sys.exit("Build inputs changed during compilation. Rerun to use the current sources.")
     if app.exists():
         old=plistlib.loads((app/"Contents/Info.plist").read_bytes())
         if old["CFBundleIdentifier"]!="studio.dailybits.Ivory":sys.exit("Unrelated app")
@@ -575,7 +576,7 @@ def main():
     if (work/"Ivory.icns").exists():shutil.copyfile(work/"Ivory.icns",res/"Ivory.icns")
     for file in Path("Resources").glob("*"):
         if file.is_file() and file.name!="Hand.glb" and not file.name.startswith("."):shutil.copyfile(file,res/file.name)
-    (app/"Contents/Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="Ivory",IvoryInputs=digest,
+    (app/"Contents/Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="Ivory",IvoryInputs=build_inputs,
         CFBundleIdentifier="studio.dailybits.Ivory",CFBundleIconFile="Ivory.icns",CFBundleName="Ivory",
         CFBundlePackageType="APPL",CFBundleShortVersionString="1.0",CFBundleVersion="1",
         NSMicrophoneUsageDescription="在你开启听琴练习时，识别琴音与和弦。仅在本机分析，不保存录音。",
@@ -590,6 +591,8 @@ def main():
     identity=os.environ.get("IVORY_SIGN_IDENTITY","-")
     run("codesign","--force","--sign",identity,"--timestamp=none",app)
     run("codesign","--verify","--strict",app)
+    if plistlib.loads((app/"Contents/Info.plist").read_bytes()).get("IvoryInputs")!=inputs():
+        sys.exit("Signed Ivory does not match the current build inputs")
     if mode=="--build":return
     if mode=="--debug":run("lldb","--",bin);return
     if mode=="--verify":
