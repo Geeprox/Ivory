@@ -78,6 +78,8 @@ GarageBand 的 `.band` 可以拖到琴台直接打开，或拖到「找谱」关
 
 ## 开发与验证
 
+双手示范会参考真实演奏的逐拍强弱和速度变化。已有力度的曲谱保留自己的乐句走向，跟弹时仍按原谱评估。详见[乐句模型、验证结果和复现步骤](Resources/Phrasing-Source.md)。派生参数采用 CC BY-NC-SA 4.0 许可。
+
 SwiftUI 界面在 `Views`，课程和练习状态在 `Stores`，指法、踏板与乐句在 `Models`，导入、选谱和音频引擎在 `Services`，Metal 场景与手部运动在 `Stage`。
 
 ```sh
@@ -92,6 +94,8 @@ IVORY_COACH_DEBUG=1 ./script/build_and_run.sh --coach
 前两项可使用合成测试数据离线运行，覆盖乐谱解码、版本选择、逐句跟练和 Metal 渲染。若存在本机参考谱，会额外检查这些文件。验证启动需要图形会话和可用音频设备。构建中间文件按项目路径与任务隔离在 `~/Library/Caches/CodexBuilds.noindex/`，清理命令保留应用与构建回执。部分扩展实验需要另行准备的录音、采样或模型。
 
 去掉 `IVORY_COACH_DEBUG=1` 可做优化构建下的完整教学验证。用 `--projection hands` 后接本机练习 MIDI 路径，可输出同一视角下原速和半速的宽和弦、移位、延音与休止画面。只在任务缓存里保存检查帧。
+
+对同一组本机 MIDI 使用不同的 `IVORY_TASK` 分别运行两次 [--piano-render](Resources/Phrasing-Source.md)，再用带 NumPy 和 SciPy 的 Python 执行 `python3 -IB Tests/ComparePhrasing.py 旧任务目录/work 新任务目录/work`。脚本检查音符、按键时长与踏板次序，并在相距 120 至 650 毫秒的旋律起音后取 10 至 105 毫秒的双声道能量，比较相邻两次的电平差。该指标包含同时发声的伴奏和余音，不能替代实际试听。
 
 `--reopen` 会退出并重新打开本目录的已签名应用。它与 `--verify` 都分别计时窗口可见、音源准备和首次成功渲染入队，并向 Core Audio 核对输出开启、输入关闭。MIDI 注册异步进行。计时不含编译，无法反映扬声器端的延迟。若使用[个人谱包](SheetMusic/README.md)，重新打包时请保留 `--personal-pop` 参数。
 

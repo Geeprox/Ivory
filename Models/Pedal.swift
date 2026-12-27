@@ -1,5 +1,98 @@
 import Foundation
 
+/// Cross-performance regression over beat loudness, trained offline in BeatLearning.py.
+/// The two outputs are relative log loudness and log time to the following beat.
+struct PianistPhrasing:Decodable {
+    let version:Int
+    let level:[Double],duration:[Double]
+
+    static let shared:Self? = {
+        let url=Bundle.main.url(forResource:"Phrasing",withExtension:"json") ?? URL(fileURLWithPath:"Resources/Phrasing.json")
+        guard let data=try? Data(contentsOf:url),
+              let model=try? JSONDecoder().decode(Self.self,from:data),
+              model.version==1,[model.level,model.duration].allSatisfy({ filter in
+                  filter.count==9 && filter.allSatisfy{$0.isFinite && abs($0)<1}
+              }) else {return nil}
+        return model
+    }()
+}
+
+/// One envelope for both hands. Estimate the player's intention from melody
+/// accents, not from the number of simultaneous notes or the current pedal.
+private struct PhraseShape {
+    struct Point {
+        var target=0.0, level=0.0, offset=0.0
+    }
+    private let values:[Point]
+    private let origin:Int
+
+    init?(_ line:[Note],score:Score) {
+        guard line.count>=8,!score.tempos.isEmpty,score.study==nil,Voicing.supports(score),
+              let model=PianistPhrasing.shared,let first=line.first,let last=line.last,
+              line.contains(where:{$0.velocity != first.velocity}) else {return nil}
+        let a=score.beat(at:first.start), b=score.beat(at:last.start)
+        guard a.isFinite,b.isFinite,abs(a)<1e6,b-a>=3,b-a<20000 else {return nil}
+        let start=Int(floor(a)), count=Int(ceil(b))-start+1
+        origin=start
+        var sum=[Double](repeating:0,count:count),weight=sum
+        // Project non-quantized notes onto adjacent beats. Preserve their
+        // actual timestamps. Short passing tones carry less weight.
+        for n in line {
+            let beat=score.beat(at:n.start)-Double(start)
+            guard beat>=0,beat<=Double(count-1) else {return nil}
+            let i=Int(beat)
+            let length=(n.end+n.earlyLift-n.start)*score.tempo(at:n.start).bpm/60
+            let loud=1.28*log(Double(max(1,n.velocity))/70)
+            for j in i...min(i+1,count-1) {
+                let w=(1-abs(beat-Double(j)))*max(0.3,min(1,length))
+                sum[j]+=loud*w;weight[j]+=w
+            }
+        }
+        var mean=sum
+        for i in mean.indices {
+            if weight[i]>0.001 {mean[i]/=weight[i]}
+            else {mean[i]=i==0 ? 0:mean[i-1]}
+        }
+        func average(_ array:[Double],_ i:Int,_ radius:Int)->Double {
+            var value=0.0
+            for k in (i-radius)...(i+radius) {value+=array[max(0,min(count-1,k))]}
+            return value/Double(2*radius+1)
+        }
+        let center=mean.indices.map{average(mean,$0,8)}
+        let signal=mean.indices.map{max(-0.65,min(0.65,mean[$0]-center[$0]))}
+        // Regression toward the other players' median reduces contrast.
+        // Give a sustained rise unity gain, while still filtering isolated
+        // spikes. Keep the timing response at its trained scale.
+        let gain=max(0.55,model.level.reduce(0,+))
+        var points=[Point](repeating:Point(),count:count),time=0.0,integral=mean
+        for i in points.indices {
+            var level=0.0,span=0.0
+            for k in 0..<9 {
+                let x=signal[max(0,min(count-1,i+k-4))]
+                level+=model.level[k]*x
+                span+=model.duration[k]*x
+            }
+            points[i].target=70*exp((center[i]+level/gain)/1.28)
+            points[i].level=level
+            integral[i]=time
+            let pulse=score.time(beat:Double(start+i+1))-score.time(beat:Double(start+i))
+            time+=max(-0.012,min(0.012,span*pulse*0.14))
+        }
+        // A local change of pace cannot accumulate across a long piece.
+        for i in points.indices {
+            points[i].offset=max(-0.009,min(0.009,integral[i]-average(integral,i,4)))
+        }
+        values=points
+    }
+    func at(_ beat:Double)->Point {
+        let f=min(Double(values.count-1),max(0,beat-Double(origin)))
+        let i=Int(f),a=values[i],b=values[min(i+1,values.count-1)]
+        let u=f-Double(i),blend=u*u*(3-2*u)
+        return Point(target:a.target+blend*(b.target-a.target),
+                     level:a.level+blend*(b.level-a.level),offset:a.offset+blend*(b.offset-a.offset))
+    }
+}
+
 /// Shared by the sample scheduler and the stage. Keep the lesson in score
 /// seconds. A bounded, invertible tempo curve only affects solo demonstration.
 struct PhraseClock {
@@ -50,12 +143,20 @@ struct PhraseClock {
         // successive sixteenths alternate between dragging and rushing.
         let raw=offset
         let radius=14
+        let shape=PhraseShape(line,score:score)
+        var tempoIndex=0
         for i in 1..<end {
             var sum=0.0
             for j in max(0,i-radius)...min(end,i+radius) {
                 sum+=raw[j]*Double(radius+1-abs(i-j))
             }
             offset[i]=sum*0.32/Double((radius+1)*(radius+1))
+            if let shape {
+                let t=Double(i)/Self.hz
+                while tempoIndex+1<score.tempos.count && score.tempos[tempoIndex+1].time<=t {tempoIndex+=1}
+                let p=score.tempos[tempoIndex]
+                offset[i]=0.70*offset[i]+shape.at(p.beat+(t-p.time)*p.bpm/60).offset
+            }
         }
         let step=0.018/Self.hz
         for i in 1..<end {
@@ -314,11 +415,13 @@ enum Voicing {
         guard line.count>=4 else {return notes}
         let beat=60/max(30,min(220,score.tempos[0].bpm))
         let variation=Set(line.map(\.velocity)).count
-        // Leave expressive recordings room. Harmony arrangements already
-        // have a touch profile, so only apply the longer musical arc here.
-        let mix=score.hasHarmony ? 0.46:variation>18 ? 0.34:variation>6 ? 0.68:1.0
+        // A second accent for every dense chord and abrupt ducking at
+        // each melody release exaggerated accents already in the score.
+        let expressive=score.hasHarmony || variation>18
+        let shape=PhraseShape(line,score:score)
+        let mix=expressive ? 0.0:variation>6 ? 0.68:1.0
         var curve=[Double](repeating:0,count:line.count),start=0
-        for i in line.indices {
+        for i in line.indices where !expressive {
             let split=i+1==line.count || line[i+1].start-line[i].end>beat*0.56 ||
                 line[i+1].start-line[start].start>beat*14 ||
                 (line[i].start-line[start].start>=beat*6 && line[i+1].start-line[i].start>beat*1.2)
@@ -344,6 +447,7 @@ enum Voicing {
         var result=notes
         let positions=Dictionary(uniqueKeysWithValues:notes.indices.map{(notes[$0].id,$0)})
         let profile=PianistProfile.shared
+        let leaders=Dictionary(uniqueKeysWithValues:line.indices.map{(line[$0].id,$0)})
         var cursor=0
         for group in Cue.group(notes) {
             let t=group.time
@@ -356,10 +460,22 @@ enum Voicing {
             let active=t>=lead.start-0.025 && t<lead.end+0.045
             let bass=group.notes.min{$0.pitch<$1.pitch}?.id
             let depth=min(3,Double(group.notes.count-1))
+            let point=shape?.at(score.beat(at:t))
             for n in group.notes {
                 guard let index=positions[n.id] else {continue}
                 var v=Double(n.velocity)
-                if n.id==lead.id {
+                // A rolled chord may put the top note a little later
+                // than this group's bass. Identify its role by ID.
+                if let cursor=leaders[n.id] {
+                    let next=min(line.count-1,cursor+1)
+                    if let point {
+                        let weight=score.hasHarmony ? 0.46:expressive ? 0.28:0.14
+                        let previous=cursor>0 ? line[cursor-1]:nil
+                        let opening=previous.map{n.start-$0.end-$0.earlyLift>0.20} ?? true
+                        let marked=abs(point.target-v)>14 && n.end+n.earlyLift-t>beat*0.70
+                        let delta=(point.target-v)*weight*(opening || marked ? 0.45:1.0)
+                        v+=max(-8,min(8,delta))
+                    }
                     v+=arc+mix*min(3,depth*1.6)
                     if cursor>0 {
                         let prev=line[cursor-1]
@@ -367,7 +483,7 @@ enum Voicing {
                         // Keep short passing tones inside their phrase. Only
                         // ease isolated loud spikes between quieter neighbours.
                         // Spare beat accents, rests, leaps and deliberate peaks.
-                        if let profile,next>cursor,gap-prev.earlyLift<0.065,
+                        if !expressive,let profile,next>cursor,gap-prev.earlyLift<0.065,
                            line[next].start-n.end-n.earlyLift<0.065,
                            line[next].start-n.start<beat*0.8,n.start-prev.start<beat*0.8,
                            abs(n.pitch-prev.pitch)<5,abs(line[next].pitch-n.pitch)<5,
@@ -383,6 +499,10 @@ enum Voicing {
                             result[index].connection=max(n.connection,carry)
                         }
                     }
+                } else if expressive {
+                    // Carry the melodic breath through held keys and rests.
+                    // Don't gate the accompaniment when a finger lifts.
+                    if let point {v+=max(-3,min(3,point.level*12))}
                 } else if active {
                     let base=n.id==bass && n.pitch<55
                     let fading=min(1,max(0,t-lead.start)/max(beat,0.35))
@@ -393,7 +513,8 @@ enum Voicing {
                 // turn a connected line into a row of short staccatos.
                 // Increase only the string's decay shoulder. Never hold
                 // the key longer, move a pedal or bridge a written rest.
-                if n.id==lead.id,n.earlyLift>0.025,next>cursor,n.pitch != line[next].pitch {
+                if let j=leaders[n.id],n.earlyLift>0.025,j+1<line.count,n.pitch != line[j+1].pitch {
+                    let next=j+1
                     let space=line[next].start-(n.end+n.earlyLift)
                     if space<=0.07,n.end+n.earlyLift-n.start>=0.16 {
                         let carry=Float(min(1,n.earlyLift/0.105)*min(1,(0.08-space)/0.06))

@@ -20,7 +20,8 @@ if baseline:mode="--benchmark"
 popmode=mode in ("--prepare-pop","--cover","--cover-test","--cover-preview","--prepare-singing","--melody-test","--melody-audit","--melody-render","--compare-covers","--reference","--reference-audit","--compare-reference","--legato-audit")
 popmode=popmode or mode in ("--harmony-audit","--expression","--expression-preview","--expression-audit","--landmarks","--trajectory","--synergy","--flow-preview","--flow-audio","--cadence","--poise","--projection","--get-c5","--concert")
 popmode=popmode or mode in ("--model-b","--gesture-review","--pop-index","--active-audio","--prepare-songs")
-assert popmode or mode in ["--tone","--songs","--test","--scores","--hosted","--editions","--edition-preview","--build","--verify","--clean","run","--debug","--telemetry","--logs","--audio","--stage","--song","--prepare","--prepare-keys","--pianists","--profile","--hands","--motion","--pitch","--isolate","--benchmark","--check-song","--release-test","--coach","--rehearse","--reopen","--prepare-separator","--second","--mixtures","--agreement"]
+phrasing=mode in ("--beat-data","--train-phrasing","--piano-render")
+assert phrasing or popmode or mode in ["--tone","--songs","--test","--scores","--hosted","--editions","--edition-preview","--build","--verify","--clean","run","--debug","--telemetry","--logs","--audio","--stage","--song","--prepare","--prepare-keys","--pianists","--profile","--hands","--motion","--pitch","--isolate","--benchmark","--check-song","--release-test","--coach","--rehearse","--reopen","--prepare-separator","--second","--mixtures","--agreement"]
 work=cache/"work"
 app=root/"Ivory.app"
 bin=app/"Contents/MacOS/Ivory"
@@ -194,6 +195,11 @@ for flag in ("IVORY_COACH_DEBUG","IVORY_VERIFY_EPHEMERAL","IVORY_TUTOR_ONLY","IV
 if mode=="--prepare-songs" or prior.get("personalLibrary"):
     entry["personalLibrary"]=str(runtime.parent/"Arrangements-v1")
     entry["keep"]+=" Retain personal, source-bound MIDI for repeat practice. Review when removing the associated recordings or resetting the app."
+if phrasing:
+    entry.update(purpose="Phrasing model and controlled playback comparison",
+                 outputs=[str(work)],command=subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:]))
+    entry.update(steps=prior.get("steps",[])[-8:]+[entry["command"]],reproduction="Resources/Phrasing-Source.md")
+    entry["disposable"].append("beat and loudness annotations, model evaluation, isolated render sources and offline PCM")
 def save(): manifest.write_text(json.dumps(entry,ensure_ascii=False,indent=2))
 save()
 print(cache,flush=True)
@@ -294,12 +300,45 @@ def cleanup():
         if name in prior:entry[name]=prior[name]
     shutil.rmtree(work)
     assert not work.exists()
+def render(compiler):
+    # Use the same probe against the two historical engines without
+    # checking out another app, its resources, or any personal files.
+    if len(sys.argv)<5 or (len(sys.argv)==5 and sys.argv[4]=="--unshaped"):
+        sys.exit("Usage: --piano-render REVISION BANK [--unshaped] MIDI...")
+    tag=sys.argv[2]
+    revisions={"77fa9b6":"77fa9b626df34611e84d7bc41b322f694c5c72c5",
+               "973c229":"973c2293ee05dacd07040aef80b45b3ca84b032f"}
+    if tag!="live" and tag not in revisions:sys.exit("Expected live, 77fa9b6 or 973c229")
+    def source(name):
+        if tag=="live":return root/name
+        target=work/tag/name
+        target.parent.mkdir(exist_ok=True,parents=True)
+        target.write_bytes(subprocess.check_output(["git","show",revisions[tag]+":"+name]))
+        return target
+    names=["Services/Sequence.swift","Services/MIDIReader.swift","Services/Grand.swift","Services/Instrument.swift",
+           "Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift",
+           "Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift"]
+    if tag!="77fa9b6":names.append("Services/GarageProject.swift")
+    obj=work/"Grand.o"
+    flags=["-DLEGACY"] if tag=="77fa9b6" else []
+    header=source("Services/Grand.h")
+    run("xcrun","clang","-arch","arm64","-mmacosx-version-min=14.0","-std=c11","-O3","-c",source("Services/Grand.c"),"-o",obj)
+    run(*compiler,"-O","-whole-module-optimization",*flags,"-import-objc-header",header,obj,
+        *[source(n) for n in names],"Tests/PianoRender.swift","-o",work/"PianoRender")
+    run(work/"PianoRender",work,*sys.argv[3:])
+
 def main():
     if mode=="--clean":
         cleanup()
         return
     work.mkdir(exist_ok=True)
     os.environ.update(TMPDIR=str(work)+"/",CLANG_MODULE_CACHE_PATH=str(work/"modules"))
+    if mode in ("--beat-data","--train-phrasing"):
+        executable=os.environ.get("IVORY_NUMPY",str(pop/"python/bin/python"))
+        if mode=="--beat-data":executable="/usr/bin/python3"
+        elif not Path(executable).is_file():sys.exit("Set IVORY_NUMPY to an absolute Python path with NumPy installed")
+        run(executable,"-IB","Tests/BeatLearning.py",mode,work)
+        return
     build_inputs=inputs() if mode in ("run","--build","--verify","--debug","--telemetry","--logs","--rehearse") else None
     if mode=="run" and len(sys.argv)<=2 and open_unchanged(build_inputs):return
     if mode=="--active-audio":
@@ -391,6 +430,9 @@ def main():
         obj=work/"Grand.o"
         run("xcrun","clang","-arch","arm64","-mmacosx-version-min=14.0","-std=c11","-O3","-c","Services/Grand.c","-o",obj)
         return ["-import-objc-header","Services/Grand.h",obj]
+    if mode=="--piano-render":
+        render(compiler)
+        return
     if mode in ["--scores","--hosted","--editions"]:
         run("/usr/bin/python3","-B","Tests/ScoreFixture.py",work)
         if mode=="--scores":

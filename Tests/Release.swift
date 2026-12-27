@@ -1,6 +1,40 @@
 import AVFoundation
 
 @main enum ReleaseTest {
+    static func checkPhrasing() {
+        guard let model=PianistPhrasing.shared else { fatalError("Missing or invalid phrasing weights") }
+        precondition(model.level[4]>0 && model.duration.contains{$0<0})
+        // Equal-pitch pulses with a deliberate crescendo and a superimposed
+        // accent on alternate attacks. Include a mid-phrase tempo change.
+        let track=Track(id:0,name:"Pulse",instrument:.piano,count:32,sourceName:"Ivory Score Harmony RH")
+        var score=Score(title:"Pulse",tracks:[track],notes:[],
+                        tempos:[Tempo(beat:0,time:0,bpm:120),Tempo(beat:8,time:4,bpm:90)],
+                        duration:10,meter:"4/4",isNight:false,initialTracks:[0],coverMIDI:Data())
+        for i in 0..<32 {
+            let t=score.time(beat:Double(i)/2)
+            score.notes.append(Note(id:i,track:0,pitch:60,velocity:55+i+(i%2)*11,
+                                    start:t,end:t+0.22,release:t+0.22))
+        }
+        let notes=Voicing.perform(score.notes,score)
+        func movement(_ line:[Note])->Int {
+            zip(line,line.dropFirst()).reduce(0){$0+abs($1.0.velocity-$1.1.velocity)}
+        }
+        precondition(movement(notes)<movement(score.notes))
+        precondition(notes.suffix(8).map(\.velocity).reduce(0,+)-notes.prefix(8).map(\.velocity).reduce(0,+)>8*16)
+        let clock=PhraseClock(score.notes,score:score)
+        var last=0.0
+        for j in 1...1000 {
+            let time=Double(j)/100,stamp=clock.play(time)
+            precondition(abs(stamp-time)<=0.010001 && abs(clock.score(stamp)-time)<0.000001)
+            precondition(abs(stamp-last-0.01)<=0.000181)
+            last=stamp
+        }
+        precondition(last==score.duration)
+        score.printed=PrintedScore()
+        precondition(Voicing.perform(score.notes,score).map(\.velocity)==score.notes.map(\.velocity))
+        print("Phrase continuity, crescendo, clock bounds and printed score passed")
+    }
+
     static func checkFingerChange(_ g:Grand) {
         let keys=[Note(id:1,track:0,pitch:60,velocity:82,start:0.40,end:0.70,release:0.70,finger:1),
                   Note(id:2,track:0,pitch:62,velocity:88,start:0.70,end:1.03,release:1.03,finger:2)]
@@ -95,7 +129,7 @@ import AVFoundation
         }
         print("Phrasing",url.lastPathComponent,changed,"of",notes.count,"attacks voiced")
         let written=Dictionary(uniqueKeysWithValues:score.notes.map{($0.id,$0)})
-        var clock=PhraseClock(notes,score:score)
+        var clock=PhraseClock(baseline,score:score)
         var pedal=PedalPlan.performance(notes,score:score,focus:score.initialTracks)
         var nextStrike=[Int:Double](),nextPitch=[Int:Double]()
         for n in notes.reversed() {
@@ -207,7 +241,7 @@ import AVFoundation
             _=motion.pace(rate)
             let take=Voicing.perform(motion.apply(keys),score)
             precondition(zip(take,notes).allSatisfy{$0.id==$1.id && $0.start==$1.start && $0.end>=$1.end})
-            clock=PhraseClock(take,score:score)
+            clock=PhraseClock(motion.apply(keys),score:score)
             pedal=PedalPlan.performance(take,score:score,focus:score.initialTracks)
             compare(false,rate,take)
             compare(true,rate,take)
@@ -219,6 +253,7 @@ import AVFoundation
     }
     static func main() throws {
         setbuf(stdout,nil)
+        checkPhrasing()
         let c5=ProcessInfo.processInfo.environment["IVORY_C5"]=="1"
         let modelB=ProcessInfo.processInfo.environment["IVORY_MODEL_B"]=="1"
         let loadStart=ProcessInfo.processInfo.systemUptime
