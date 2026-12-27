@@ -79,6 +79,7 @@ enum MusicXML {
             throw ImportError.bad("请选择 MusicXML 乐谱（.musicxml、.xml 或 .mxl）。PDF 和图片没有可直接演奏的音符。")
         }
         var parts=[PartData](),source=[XMLElement](),warnings=Set<String>(),meter="",total=0
+        var openingKey:ScoreKey?
         let timewise=root.localName=="score-timewise"
         let measures=root.childrenNamed("measure")
         let definitions=catalog.childrenNamed("score-part")
@@ -112,6 +113,13 @@ enum MusicXML {
                 for item in measure.elements {
                     switch item.localName {
                     case "attributes":
+                        if openingKey==nil,part.bars.isEmpty,let key=item.child("key"),
+                           let fifths=Int(key.field("fifths")),(-7...7).contains(fifths) {
+                            let mode=key.field("mode")
+                            if ["","major","minor"].contains(mode) {
+                                openingKey=ScoreKey(fifths:fifths,minor:mode.isEmpty ? nil:mode=="minor")
+                            }
+                        }
                         if let d=Double(item.field("divisions")) {
                             guard d>0,d.isFinite else {throw invalid}
                             div=d
@@ -190,8 +198,10 @@ enum MusicXML {
             parts.append(part)
         }
         guard total>0 else {throw ImportError.bad("这份谱子中没有可在 88 键钢琴上弹奏的音符。")}
-        return try assemble(parts,order:order(source),title:[root.field("movement-title"),root.child("work")?.field("work-title") ?? "",title].first{!$0.isEmpty} ?? "未命名乐谱",
-                            meter:meter.isEmpty ? "自由拍":meter,warnings:warnings.sorted())
+        var result=try assemble(parts,order:order(source),title:[root.field("movement-title"),root.child("work")?.field("work-title") ?? "",title].first{!$0.isEmpty} ?? "未命名乐谱",
+                                meter:meter.isEmpty ? "自由拍":meter,warnings:warnings.sorted())
+        result.openingKey=openingKey
+        return result
     }
 
     private static func assemble(_ parts:[PartData],order:[Int],title:String,meter:String,warnings:[String])throws->Score {

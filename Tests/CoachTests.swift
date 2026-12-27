@@ -128,14 +128,18 @@ import Metal
         }
         for key in 0..<12 {
             for p in 60...71 {
-                let options=MajorHarmony.choices(tonic:key,pitch:p)
-                guard options.allSatisfy({$0.pitches.last!<p && $0.pitches.contains(where:{$0%12==p%12})}) else {
-                    throw ImportError.bad("Chord spelling or register")
+                let options=MelodyHarmony.Key(tonic:key,minor:false,flats:false).chords.filter{$0.contains(p)}
+                for option in options {
+                    let keys=option.voicing(below:p)
+                    guard keys.count==3,keys.last!<p,keys.contains(where:{$0%12==p%12}) else {
+                        throw ImportError.bad("Chord spelling or register")
+                    }
                 }
             }
         }
-        guard MajorHarmony.choices(tonic:0,pitch:64).map(\.name)==["C","Am","Em"],
-              MajorHarmony.choices(tonic:0,pitch:66).isEmpty else {throw ImportError.bad("Chord choices")}
+        let major=MelodyHarmony.Key(tonic:0,minor:false,flats:false).chords
+        guard Set(major.filter{$0.contains(64)}.map(\.symbol))==Set(["C","Am","Em"]),
+              !major.contains(where:{$0.contains(66)}) else {throw ImportError.bad("Chord choices")}
         print("PASS left-hand workshop: four patterns, unchanged right hand, alternative harmony, cadence and independent test")
         let app=student(.together)
         app.oct=3
@@ -939,15 +943,15 @@ import Metal
         var single=score
         single.notes.removeAll{$0.track==1};single.initialTracks=[0]
         let solo=try session(PracticeBook(),at:now,source:single)
-        let chord=MajorHarmony.choices(tonic:0,pitch:64)[0]
-        solo.learnBacking(chord:chord)
-        try check(solo.accompaniment?.available == [.bass,.block,.broken] && solo.targets.first?.pitch==chord.pitches.first,"chosen single voicing")
+        solo.accompanyMelody()
+        try check(solo.accompaniment?.available == [.bass,.block,.broken] && solo.accompaniment?.guide != nil,"automatic voicing")
         solo.finishBacking()
         try check(solo.notes.allSatisfy{!$0.left} && solo.accompaniment==nil,"restore solo")
         single.notes[1].pitch=53
         let descending=try session(PracticeBook(),at:now,source:single)
-        descending.learnBacking(chord:chord)
-        try check(descending.accompaniment?.shapes.first?.pitches==chord.pitches.map{$0-12},"preserve intervals below descending melody")
+        descending.accompanyMelody()
+        let pitches=descending.accompaniment?.shapes.first?.pitches ?? []
+        try check(pitches.count==3 && pitches.allSatisfy{$0<53},"preserve intervals below descending melody")
         descending.finishBacking()
         var entryOnly=score
         entryOnly.notes.removeAll{$0.track==1 && $0.start<score.time(beat:4)}
@@ -955,6 +959,117 @@ import Metal
         intro.changePart(.right);intro.startActivity(.memory);play(intro,at:now)
         try check(intro.songStep == .join(1),"do not ask for an absent hand")
         print("PASS live accompaniment: bass, block, broken, written, single melody, same right hand and exact return")
+    }
+    @MainActor static func checkMelodyHarmony(_ root:URL) throws {
+        func check(_ ok:Bool,_ message:String)throws {
+            if !ok {throw ImportError.bad("Melody harmony: "+message)}
+        }
+        // Short teaching exercise with a passing note, sustained notes,
+        // a tempo change and a cadence. No repertoire files required.
+        var xml="<score-partwise><part-list><score-part id=\"P\"><part-name>Piano</part-name></score-part></part-list><part id=\"P\">"
+        let bars:[[(String,Int,Int)]]=[
+            [("C",4,6),("D",4,1),("E",4,1),("E",4,8)],
+            [("F",4,8),("A",4,8)],[("G",4,4),("B",4,4),("D",5,8)],[("C",5,16)]]
+        for (i,measure) in bars.enumerated() {
+            xml+="<measure number=\"\(i+1)\">"
+            if i==0 {
+                xml+="<attributes><divisions>4</divisions><key><fifths>0</fifths><mode>major</mode></key><time><beats>4</beats><beat-type>4</beat-type></time></attributes><sound tempo=\"80\"/>"
+            }
+            if i==2 {xml+="<sound tempo=\"104\"/>"}
+            for (step,octave,duration) in measure {
+                xml+="<note><pitch><step>\(step)</step><octave>\(octave)</octave></pitch><duration>\(duration)</duration></note>"
+            }
+            xml+="</measure>"
+        }
+        xml+="</part></score-partwise>"
+        let file=root.appendingPathComponent("HarmonyStudy.musicxml")
+        try Data(xml.utf8).write(to:file)
+        let song=try MusicXML.read(file)
+        let app=Lesson(store:nil)
+        app.volume=0;app.song=song;app.version = .original;app.focus=song.initialTracks
+        app.rebuild(startPractice:true);app.ready=true
+        try check(app.offersHarmony && app.segment?.phrase==0,"no direct action on an imported phrase")
+        let source=app.notes,old=app.segment
+        app.accompanyMelody()
+        guard let practice=app.accompaniment,let guide=practice.guide else {throw ImportError.bad("Missing automatic accompaniment")}
+        let path=guide.decisions.map{$0.chord.symbol}
+        print("Harmony exercise",path)
+        try check(app.playing && app.part == .both && app.mode == .show && app.upper==song.duration,"full demonstration")
+        try check(path==["C","C","F","F","G","G","C","C"] && !guide.inferred,"avoid reharmonizing the passing note")
+        try check(guide.why(0).contains("D") && guide.timing(1).contains("继续") && guide.upcoming(1).contains("换 F"),"evidence and upcoming beat")
+        try check(guide.decisions[4].window.start==song.time(beat:8) && guide.index(at:song.time(beat:12))==6,"map tempo change")
+        try check(practice.shapes.count==4 && practice.available == [.bass,.block,.broken],"hold within each measure")
+        for pattern in practice.available {
+            app.setBacking(pattern,hand:.both,activity:.show,fromStart:true)
+            let right=app.stream.filter{!$0.left}
+            try check(right.map(\.pitch)==source.map(\.pitch) && right.map(\.start)==source.map(\.start),"changed melody")
+            let left=app.stream.filter(\.left)
+            try check(!left.isEmpty && left.allSatisfy{$0.end>$0.start && $0.pitch>=21 && (1...5).contains($0.finger)},"left-hand assignment")
+            try check(Set(app.notes.map(\.id)).count==app.notes.count && left.last!.start>=song.time(beat:12),"whole score coverage")
+        }
+        app.pause()
+        let example=guide.preview(7,melody:practice.melody,chord:guide.decisions[7].alternative)
+        var excerpt=practice
+        excerpt.studyRange=song.time(beat:14)..<song.time(beat:16)
+        try check(excerpt.scoreNotes.last(where:{!$0.left})?.start==song.time(beat:14) &&
+            abs((excerpt.melody.last?.start ?? -1)-song.time(beat:12))<0.00001,"carry a sustained note into a standalone excerpt")
+        try check(example.contains{!$0.left && abs($0.start-song.time(beat:14))<0.00001 && $0.pitch==72} &&
+            example.contains(where:\.left),"tied note comparison \(example.map(\.start)) vs \(song.time(beat:14))")
+        app.guessingChord=true
+        try check(app.stage.notes.isEmpty && app.stage.opacity==0,"blind quiz leaks answer")
+        app.guessingChord=false
+        let c=guide.decisions[2].chord
+        guard let dm=guide.choices.first(where:{$0.symbol=="Dm"}) else {throw ImportError.bad("Missing diatonic chord")}
+        let why=guide.why(2,comparing:dm)
+        try check(why.contains("Dm") && why.contains("F、A") && why.contains("低音 F 和 D") &&
+            guide.timing(2).contains("第 1 拍换到 F") && guide.plausible(dm,at:2),"explain the two chords actually heard")
+        let prior=guide.decisions[1].chord
+        try check(!guide.replacing(2,with:prior).plausible(prior,at:2),"a manual override is not evidence of mastery")
+        app.rememberHarmony(2,changed:false,pick:c)
+        try check(app.harmonyRecall.isEmpty,"inconsistent change")
+        for _ in 0..<2 {app.rememberHarmony(2,changed:true,pick:c)}
+        try check(app.harmonyRecall.count==1 && guide.options(2,mastery:0).count==2 &&
+            guide.options(2,mastery:7).count==5 && !guide.options(2,mastery:7).contains(guide.decisions[1].chord),
+            "unique recall, fading and no duplicate hold option")
+        let other=guide.decisions[2].alternative
+        app.harmonyBar(2,using:other)
+        try check(app.part == .left && app.mode == .wait && app.accompaniment?.guide?.decisions[2].chord==other &&
+            app.accompaniment?.guide?.suggested[2]==c && app.accompaniment?.studyRange != nil,"try my chord")
+        try check(app.lower>0 && app.upper<song.duration && app.stream.allSatisfy{!$0.left},"bar with melody accompaniment")
+        app.startActivity(.tempo)
+        try check(app.countIn==2 && app.segment?.span.count==2,"bar practice count-in")
+        app.playWholeHarmony()
+        try check(app.lower==0 && app.upper==song.duration && app.mode == .show && app.part == .both,"rejoin full song")
+        app.finishBacking()
+        try check(app.segment?.span==old?.span && app.notes.map(\.start)==source.map(\.start) && !app.playing,"restore unmodified source")
+        var bare=song
+        bare.openingKey=nil
+        let detected=MelodyHarmony(score:bare,line:bare.notes)
+        try check(detected?.key.tonic==0 && detected?.key.minor==false && detected?.inferred==true,"infer missing key")
+        for offset in 0..<12 {
+            var transposed=bare.notes
+            for j in transposed.indices {transposed[j].pitch+=offset}
+            let moved=MelodyHarmony(score:bare,line:transposed)
+            try check(moved?.key.tonic==offset && moved?.decisions.map{$0.chord.degree}==guide.decisions.map{$0.chord.degree},
+                      "key-independent decisions \(offset)")
+        }
+        var late=bare.notes[0]
+        late.start=bare.time(beat:1);late.end=bare.time(beat:1.75)
+        let pickup=MelodyHarmony(score:bare,line:[late])
+        try check(pickup?.decisions.first?.window.beatLabel=="第 2 拍","do not invent an attack on beat one")
+        var minor=bare
+        minor.openingKey=ScoreKey(fifths:0,minor:true)
+        try check(MelodyHarmony(score:minor,line:minor.notes)?.key.title=="A 小调","explicit minor")
+        let track:[UInt8]=[0,255,89,2,254,1,0,144,62,72,96,128,62,0,0,255,47,0]
+        let midi=try MIDIReader.decode(Data([77,84,104,100,0,0,0,6,0,0,0,1,0,96,77,84,114,107,0,0,0,UInt8(track.count)]+track),title:"Key")
+        try check(midi.openingKey?.fifths == -2 && midi.openingKey?.minor==true,"signed MIDI key")
+        var sparse=bare;sparse.printed=nil;sparse.meter="6/8"
+        var last=bare.notes[0];last.id=55;last.start=sparse.time(beat:6);last.end=sparse.time(beat:9)
+        let compound=MelodyHarmony(score:sparse,line:[bare.notes[0],last])
+        try check(compound?.decisions.map{$0.window.bar} == [0,2,2] &&
+            compound?.decisions.last?.window.start==sparse.time(beat:7.5),"6/8 pulse and silent bar")
+        try check(MelodyHarmony(score:song,line:[source[0],source[0]])==nil,"polyphony must not be overwritten")
+        print("PASS full melody, MusicXML and MIDI signatures, inference, pulse, rests, why, blind quiz, personal choice and bar practice")
     }
     @MainActor static func checkPracticeFlow() throws {
         let app=Lesson(store:nil)
@@ -1080,7 +1195,7 @@ import Metal
         lesson.changePart(.both)
         lesson.selectVersion(.line)
         check(!lesson.canMixBacking && !lesson.canSolo && !lesson.canUnmuteAll,"melody-only mixer")
-        check(lesson.notes.map(\.pitch)==[65,64,62,65,64,62] && lesson.canExploreChords,"upper staff melody")
+        check(lesson.notes.map(\.pitch)==[65,64,62,65,64,62] && lesson.canHarmonize,"upper staff melody")
         lesson.toggleFocus(2,solo:true)
         check(lesson.notes.map(\.pitch)==[67,67],"solo lower staff")
         lesson.defaultTracks()
@@ -1096,7 +1211,7 @@ import Metal
         lesson.changePart(.both)
         check(lesson.segmentName==number && lesson.lower==start && lesson.upper==end && lesson.playing,"switch hands inside one bar")
         lesson.changePart(.right)
-        check(lesson.segment != nil && lesson.targets.allSatisfy{!$0.left} && !lesson.canExploreChords,"right staff chord is not a single melody")
+        check(lesson.segment != nil && lesson.targets.allSatisfy{!$0.left} && !lesson.canHarmonize,"right staff chord is not a single melody")
         lesson.startActivity(.tempo)
         check(lesson.playing && lesson.mode == .tempo && lesson.part == .right && lesson.segmentName==number,"one click follow")
         lesson.changePart(.left)
@@ -1151,6 +1266,7 @@ import Metal
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
         do {
             try checkStageControls()
+            try checkMelodyHarmony(root)
             try checkRepertoire()
             try checkPracticeFlow()
             try checkCoach(root)

@@ -155,6 +155,7 @@ extension Lesson {
     }
     func stopExample() {
         exampleID+=1
+        if harmonyAudition {audio.silence();harmonyAudition=false}
         if phrasePreview != nil {audio.silence();phrasePreview=nil}
         for key in examples {audio.play(key,velocity:0)}
         examples=[]

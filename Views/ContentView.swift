@@ -59,8 +59,10 @@ struct ContentView:View {
                 }.disabled(lesson.loading)
                 VStack {
                     if let notice=lesson.notice {Text(notice).font(.system(size:13,weight:.medium)).padding(.horizontal,16).padding(.vertical,9).background(.black.opacity(0.72),in:Capsule())}
+                    else if lesson.guessingChord {EmptyView()}
                     else if let backing=lesson.accompaniment,!lesson.memory,lesson.mode == .show || !lesson.playing {
-                        Text(backing.pattern.tip).font(.system(size:14,weight:.medium))
+                        let hint=backing.guide.map{$0.summary($0.index(at:lesson.time))} ?? backing.pattern.tip
+                        Text(hint).font(.system(size:14,weight:.medium))
                             .padding(.horizontal,18).frame(height:37).background(.black.opacity(0.82),in:Capsule())
                             .allowsHitTesting(false)
                     } else if let study=lesson.song.study, lesson.mode == .show || !lesson.playing {
@@ -187,6 +189,7 @@ struct ContentView:View {
         }.padding(.horizontal,32).padding(.top,35)
     }
     private var fingeringLabel:String {
+        if lesson.accompaniment?.guide != nil {return "自动配伴奏 · 建议指法"}
         if lesson.song.study != nil {return "固定指法"}
         if lesson.song.isCover && lesson.version == .playable {return "建议指法"}
         let printed=lesson.song.printed?.fingers.isEmpty==false && lesson.version != .line
@@ -205,7 +208,9 @@ struct ContentView:View {
         VStack(spacing:9) {
             HStack(spacing:6) {
                 if let backing=lesson.accompaniment {
-                    if !lesson.memory {
+                    if let guide=backing.guide,!lesson.memory {
+                        HarmonyStrip(lesson:lesson,guide:guide)
+                    } else if !lesson.memory {
                         let label=backing.label(at:lesson.time)
                         if !label.isEmpty {
                             Text(label).foregroundStyle(Color.frost)
@@ -236,10 +241,10 @@ struct ContentView:View {
                     .accessibilityLabel("伴奏和弦 "+chord.symbol+"  "+chord.tones)
                 }
                 Spacer(minLength:0)
-                if lesson.canLearnBacking {
+                if lesson.offersHarmony {
+                    Tool("music.quarternote.3","自动配伴奏","自动配伴奏，听整曲双手示范"){lesson.accompanyMelody()}
+                } else if lesson.canLearnBacking {
                     Tool("music.quarternote.3","练伴奏","从这句的左手低音开始练习"){lesson.learnBacking()}
-                } else if lesson.canExploreChords && lesson.route==nil && !lesson.memory && !lesson.original {
-                    ChordExplorer(lesson:lesson)
                 }
                 if lesson.hasTwoHands && lesson.route==nil {
                     HandSwitch(lesson:lesson)

@@ -55,6 +55,13 @@ struct PedalEvent {
 struct Tempo {
     let beat:Double, time:Double, bpm:Double
 }
+/// The opening signature narrows the candidates. A key signature alone
+/// doesn't distinguish a major key from its relative minor.
+struct ScoreKey {
+    let fifths:Int
+    let minor:Bool?
+    var major:Int {((fifths*7)%12+12)%12}
+}
 struct PrintedScore {
     // Each track is a single (part, staff, voice). The written hand is a
     // preference for the full score. A melody reduction can use both hands.
@@ -138,6 +145,7 @@ struct Score {
     var pedalEvents=[PedalEvent]()
     var study:Study?
     var printed:PrintedScore?
+    var openingKey:ScoreKey?
     var canPhrase:Bool {study==nil && (!isAudio || isPianoLine || isCover)}
     var pianoExcerpt=false
     func tempo(at t:Double) -> Tempo {tempos.last(where:{$0.time<=t}) ?? tempos[0]}

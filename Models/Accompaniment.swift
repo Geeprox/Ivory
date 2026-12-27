@@ -42,13 +42,84 @@ struct Accompaniment {
     let shapes:[Shape]
     let patterns:[Pattern:[Note]]
     var pattern=Pattern.bass
+    var guide:MelodyHarmony?
+    var studyRange:Range<Double>?
     var available:[Pattern] {Pattern.allCases.filter{patterns[$0] != nil}}
     var scoreNotes:[Note] {
-        (melody+(patterns[pattern] ?? [])).sorted{($0.start,$0.id)<($1.start,$1.id)}
+        var line=melody
+        // A single measure needs its own attack for a note tied from the
+        // preceding bar. Keep the continuous performance untouched.
+        if let range=studyRange {
+            for i in line.indices where line[i].start<range.lowerBound && line[i].end>range.lowerBound+0.01 {
+                line[i].start=range.lowerBound
+            }
+        }
+        return (line+(patterns[pattern] ?? [])).sorted{($0.start,$0.id)<($1.start,$1.id)}
     }
     func label(at time:Double)->String {
         guard pattern != .written,let shape=shapes.last(where:{$0.start<=time+0.04}) ?? shapes.first else {return ""}
         return pattern == .bass ? Keys.name(shape.pitches[0]):shape.label
+    }
+
+    init?(song:Score,melody line:[Note],guide:MelodyHarmony,origin:Origin,technique:Technique) {
+        guard let first=line.first else {return nil}
+        self.origin=origin
+        interval=0..<song.duration
+        self.guide=guide
+        var lead=line
+        if lead.contains(where:\.left) {
+            for i in lead.indices {lead[i].left=false}
+            Fingering.assign(&lead,edits:[:],solo:true,technique:technique)
+        }
+        melody=lead
+        var groups=[Shape]()
+        for step in guide.decisions where !step.pitches.isEmpty {
+            if !step.newAttack,let prior=groups.last {
+                groups[groups.count-1]=Shape(start:prior.start,end:step.window.end,pitches:prior.pitches)
+            } else {
+                groups.append(Shape(start:step.window.start,end:step.window.end,pitches:step.pitches))
+            }
+        }
+        shapes=groups
+        let id=(line.map(\.id).max() ?? 0)+1
+        var parts=[Pattern:[Note]]()
+        for pattern in [Pattern.bass,.block,.broken] {
+            var part=[Note]()
+            for shape in groups {
+                func add(_ pitch:Int,_ t:Double,_ end:Double,_ accent:Bool) {
+                    guard end-t>0.042 else {return}
+                    let stop=end-min(0.045,(end-t)*0.10)
+                    let level=pattern == .block ? (accent ? 46:38):(accent ? 51:42)
+                    part.append(Note(id:id+part.count,track:first.track,pitch:pitch,velocity:level,
+                                     start:t,end:stop,release:stop,left:true))
+                }
+                let keys=shape.pitches
+                switch pattern {
+                case .bass:add(keys[0],shape.start,shape.end,true)
+                case .block:
+                    for (i,pitch) in keys.enumerated() {add(pitch,shape.start,shape.end,i==0)}
+                case .broken:
+                    // Use notated pulse boundaries, including tempo changes.
+                    let start=song.beat(at:shape.start),end=song.beat(at:shape.end)
+                    let unit=guide.pulse==1.5 ? 0.5:guide.pulse
+                    let count=max(1,min(12,Int(ceil((end-start)/unit-0.12))))
+                    let sequence=keys.count==3 && count.isMultiple(of:4) ? [0,2,1,2]:Array(keys.indices)
+                    for j in 0..<count {
+                        let t=song.time(beat:start+Double(j)*unit)
+                        let stop=j+1==count ? shape.end:song.time(beat:start+Double(j+1)*unit)
+                        add(keys[sequence[j%sequence.count]],t,stop,j==0)
+                    }
+                case .written:break
+                }
+            }
+            guard !part.isEmpty else {continue}
+            if pattern != .bass,part.count<=(parts[.bass]?.count ?? 0) {continue}
+            Fingering.assign(&part,edits:[:],solo:false,technique:technique)
+            parts[pattern]=part
+        }
+        guard parts[.bass] != nil else {return nil}
+        patterns=parts
+        pattern=parts[.block] != nil ? .block:.bass
     }
 
     // Use only the actual left-hand pitches. A sparse or ambiguous figure
@@ -96,36 +167,19 @@ struct Accompaniment {
         }
     }
 
-    init?(song:Score,notes:[Note],interval:Range<Double>,chord:MajorHarmony?,origin:Origin,technique:Technique) {
+    init?(song:Score,notes:[Note],interval:Range<Double>,origin:Origin,technique:Technique) {
         guard let first=notes.first,interval.upperBound-first.start>0.09 else {return nil}
         self.origin=origin
         self.interval=interval
-        var lead=notes.filter{!$0.left}
+        let lead=notes.filter{!$0.left}
         let left=notes.filter(\.left)
-        var shapes=[Shape]()
-        if let chord {
-            // One isolated voicing explicitly selected in the chord explorer.
-            guard let low=notes.map(\.pitch).min(),!chord.pitches.isEmpty,
-                  Cue.group(notes).allSatisfy({$0.notes.count==1}) else {return nil}
-            // The selected melody note can be higher than its neighbours.
-            // Move the complete voicing down, keeping its intervals intact.
-            var pitches=chord.pitches
-            while let high=pitches.max(),high>=low {pitches=pitches.map{$0-12}}
-            guard pitches.allSatisfy({$0>=21}) else {return nil}
-            lead=notes
-            for i in lead.indices {lead[i].left=false}
-            Fingering.assign(&lead,edits:[:],solo:true,technique:technique)
-            let end=min(interval.upperBound,song.time(beat:song.beat(at:first.start)+4))
-            shapes=[Shape(start:first.start,end:end,pitches:pitches)]
-        } else {
-            guard !lead.isEmpty,!left.isEmpty else {return nil}
-            shapes=Self.figures(left,song:song,until:interval.upperBound,reach:technique.reach.width)
-        }
+        guard !lead.isEmpty,!left.isEmpty else {return nil}
+        let shapes=Self.figures(left,song:song,until:interval.upperBound,reach:technique.reach.width)
         guard !shapes.isEmpty else {return nil}
         self.shapes=shapes
         melody=lead
         var parts=[Pattern:[Note]]()
-        if chord==nil {parts[.written]=left}
+        parts[.written]=left
         let track=left.first?.track ?? first.track
         let firstID=(notes.map(\.id).max() ?? 0)+1
         for pattern in [Pattern.bass,.block,.broken] {

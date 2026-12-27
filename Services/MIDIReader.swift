@@ -65,6 +65,7 @@ enum MIDIReader {
         }
         r.index=8+header
         var marks=[0:500000], names=[String](), sounds=[Instrument](), parts=[[Event]](), meter="4/4", allCount=0
+        var openingKey:ScoreKey?
         var pedals=[[(Int,Bool)]]()
         for _ in 0..<count {
             guard try r.number(4)==0x4d54726b else {throw ImportError.bad("未找到 MIDI 音轨。")}
@@ -84,6 +85,10 @@ enum MIDIReader {
                     if kind==3 {name=String(decoding:bytes.prefix(300),as:UTF8.self).trimmingCharacters(in:.controlCharacters)}
                     if kind==81 && bytes.count==3 {let us=bytes.reduce(0){$0*256+Int($1)};if us>0 {marks[tick]=us}}
                     if kind==88 && bytes.count>=2 && tick==0 {meter="\(bytes.first!)/\(1<<min(7,Int(bytes.dropFirst().first!)))"}
+                    if kind==89,tick==0,bytes.count==2,let value=bytes.first,let mode=bytes.last,mode<=1 {
+                        let fifths=Int(Int8(bitPattern:value))
+                        if (-7...7).contains(fifths) {openingKey=ScoreKey(fifths:fifths,minor:mode==1)}
+                    }
                     if kind==47 {r.index=r.limit;break}
                     continue
                 }
@@ -185,6 +190,6 @@ enum MIDIReader {
         for (id,track) in pedals.enumerated() {
             for (t,down) in track {schedule.append(PedalEvent(time:seconds(t),down:down,track:id))}
         }
-        return Score(title:title,tracks:tracks,notes:notes,tempos:tempos,duration:duration,meter:meter,isNight:night,initialTracks:selection,coverMIDI:cover ? data:nil,pedalEvents:schedule)
+        return Score(title:title,tracks:tracks,notes:notes,tempos:tempos,duration:duration,meter:meter,isNight:night,initialTracks:selection,coverMIDI:cover ? data:nil,pedalEvents:schedule,openingKey:openingKey)
     }
 }

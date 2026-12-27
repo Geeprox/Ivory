@@ -48,45 +48,7 @@ extension Lesson {
     }
 }
 
-/// Major-scale triads, spelled by diatonic letter, including E# and Cb.
-struct MajorHarmony {
-    static let keys=["C","D♭","D","E♭","E","F","F♯","G","A♭","A","B♭","B"]
-    let name:String,degree:String,tones:String
-    let pitches:[Int]
-    static func choices(tonic:Int,pitch:Int)->[Self] {
-        guard keys.indices.contains(tonic) else {return []}
-        let scale=[0,2,4,5,7,9,11],letters=["C","D","E","F","G","A","B"]
-        let first=[0,1,1,2,2,3,3,4,5,5,6,6][tonic]
-        func label(_ step:Int)->String {
-            let letter=(first+step)%7
-            let offset=(tonic+scale[step%7]-scale[letter]+12)%12
-            return letters[letter]+(offset==11 ? "♭":offset==1 ? "♯":"")
-        }
-        return [0,3,4,5,1,2].compactMap {i in
-            let degrees=[i,i+2,i+4]
-            guard degrees.contains(where:{(tonic+scale[$0%7])%12==pitch%12}) else {return nil}
-            let minor=[1,2,5].contains(i)
-            var root=48+(tonic+scale[i])%12
-            while root>54 || root+7>=pitch {root-=12}
-            guard root>=21 else {return nil}
-            return Self(name:label(i)+(minor ? "m":""),degree:["I","ii","iii","IV","V","vi"][i],
-                        tones:degrees.map(label).joined(separator:"  "),pitches:[root,root+(minor ? 3:4),root+7])
-        }
-    }
-}
-
 extension Lesson {
-    func hearChord(_ option:MajorHarmony,pitch:Int) {
-        guard !playing,ready,!loading else {return}
-        stopExample()
-        let token=exampleID
-        examples=Set(option.pitches+[pitch])
-        for n in examples {audio.play(n,velocity:n==pitch ? 76:49)}
-        DispatchQueue.main.asyncAfter(deadline:.now()+1.45){[weak self] in
-            guard self?.exampleID==token else {return}
-            self?.stopExample()
-        }
-    }
     // Preserve the musical time range. Indexes from the two-hand cue list
     // cannot be reused after one of the hands has been filtered out.
     func changePart(_ new:Part) {

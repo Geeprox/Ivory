@@ -139,6 +139,10 @@ enum ComparisonSource:String,CaseIterable {
     var practiceSource:UInt64?
     var songStep:SongStep?
     var accompaniment:Accompaniment?
+    private(set) var canHarmonize=false
+    var harmonyRecall=[String]()
+    var guessingChord=false
+    @ObservationIgnored var harmonyAudition=false
     var reviewNote:String?
     @ObservationIgnored var learner:Learner
     var listening:Listen?
@@ -150,6 +154,7 @@ enum ComparisonSource:String,CaseIterable {
     @ObservationIgnored let store:UserDefaults?
     init(store:UserDefaults?=ProcessInfo.processInfo.arguments.contains("--no-save") ? nil:.standard) {
         self.store=store
+        harmonyRecall=Array((store?.stringArray(forKey:"practice.harmony.v1") ?? []).prefix(32))
         book=PracticeBook(store?.data(forKey:PracticeBook.key))
         learner=Learner(store?.data(forKey:Learner.key))
         revisits=StudyReview.decode(store?.data(forKey:StudyReview.key))
@@ -259,7 +264,6 @@ enum ComparisonSource:String,CaseIterable {
     var barPreview:Range<Double>?
     var melodyPreview=false
     private(set) var hasTwoHands=false
-    private(set) var canExploreChords=false
     var completed=Set<Int>()
     var independentStudies=Set<Int>()
     var earPreview=false
@@ -320,7 +324,7 @@ enum ComparisonSource:String,CaseIterable {
     @ObservationIgnored var midi=MIDIInput()
     @ObservationIgnored private var timer:Timer?
     @ObservationIgnored var voiced=[Int:Note]()
-    private var stream=[Note]()
+    private(set) var stream=[Note]()
     @ObservationIgnored private var cursor=0
     @ObservationIgnored private var cueCursor=0
     @ObservationIgnored private var missCursor=0
@@ -359,9 +363,9 @@ enum ComparisonSource:String,CaseIterable {
         let crop=camera == .overview ? nil:framing
         let running=playing && !original && mode != .wait && countIn==0 && listening==nil
         let clock=running ? StageClock(origin:mark,host:beatClock,speed:rate,limit:upper,timing:phraseClock):nil
-        return StageInput(time:time,notes:memory ? []:melodyPreview ? targets.filter{!$0.left}:targets,motion:motion,pressed:pressed,
+        return StageInput(time:time,notes:memory || guessingChord ? []:melodyPreview ? targets.filter{!$0.left}:targets,motion:motion,pressed:pressed,
                           targets:waiting?.pitches ?? [],camera:camera,room:room,
-                          opacity:aids && hands != .hidden ? 0.91:0,zoom:crop?.zoom ?? 1,lead:song.study == nil ? 3.6:3.4,
+                          opacity:aids && !guessingChord && hands != .hidden ? 0.91:0,zoom:crop?.zoom ?? 1,lead:song.study == nil ? 3.6:3.4,
                           rolls:aids && falling != .hidden,numbers:showsFingerNumbers,
                           hints:hints && !memory && !reducingHints,names:aids && !reducingHints && names,pan:crop?.center ?? 0,solfege:falling == .syllable,
                           labelsOn:aids && !reducingHints && (falling == .pitch || falling == .syllable),follow:crop==nil,
@@ -531,6 +535,7 @@ enum ComparisonSource:String,CaseIterable {
     }
     enum Opening {case paused,demonstration,practice}
     func load(_ score:Score,start:Opening = .paused,from itemID:String?=nil) {
+        guessingChord=false
         pendingAudio=nil;failedAudio=nil
         stopExample();desk=false;route=nil;findingScore=false
         pause();save()
@@ -692,7 +697,7 @@ enum ComparisonSource:String,CaseIterable {
         let line=practice.scoreNotes
         let plan=Motion(line,fixed:Set(practice.melody.map(\.id)),simplify:false,maxSpan:technique.reach.width)
         motion=plan;notes=plan.apply(line)
-        hasTwoHands=true;canExploreChords=false
+        hasTwoHands=true;canHarmonize=false
         targets=notes.filter(part.accepts)
         cues=Cue.group(targets)
         phrases=[];harmony=HarmonyGuide()
@@ -701,12 +706,14 @@ enum ComparisonSource:String,CaseIterable {
         // exercise. In single-hand practice the other hand plays along.
         stream=mode == .show ? targets:notes.filter{!part.accepts($0)}
         if segment==nil {
-            let range=practice.interval
+            let range=practice.studyRange ?? practice.interval
             a=range.lowerBound;b=range.upperBound
-            segment=Segment(span:cues.indices,phrase:nil,preservedRange:range)
+            let first=cues.firstIndex{$0.time>=a-0.0001} ?? cues.count
+            let last=cues.firstIndex{$0.time>=b-0.0001} ?? cues.count
+            segment=Segment(span:first..<last,phrase:nil,preservedRange:range)
             loop=true;time=a
         }
-        if let pitch=targets.first?.pitch {oct=max(0,min(7,pitch/12-1))}
+        if let pitch=targets.first(where:{$0.start>=a-0.0001})?.pitch {oct=max(0,min(7,pitch/12-1))}
         resetPractice()
     }
     func rebuild(keepTail:Bool=false,startPractice:Bool=false,resumeAt:Date?=nil) {
@@ -737,6 +744,8 @@ enum ComparisonSource:String,CaseIterable {
         hasTwoHands=notes.contains{$0.left} && notes.contains{!$0.left}
         targets=notes.filter(part.accepts)
         cues=Cue.group(song.canPhrase ? notes:targets)
+        canHarmonize=song.canPhrase && !cues.isEmpty && cues.allSatisfy{$0.notes.count==1} &&
+            (version == .line || version == .easy || !hasTwoHands || Set(notes.map(\.track)).count==1)
         if let printed=song.printed {phrases=Phrase.notated(cues,bars:printed.bars)}
         else if !song.isAudio && !song.isCover && version == .line,let position=Score.fivePosition(notes) {
             phrases=Phrase.make(cues,start:notes[position.lowerBound].start)
@@ -750,8 +759,6 @@ enum ComparisonSource:String,CaseIterable {
             (cues,phrases)=Phrase.select(part,from:cues,phrases:phrases,duration:song.duration)
             targets=notes.filter(part.accepts)
         }
-        canExploreChords=song.study==nil && !cues.isEmpty && cues.allSatisfy{$0.notes.count==1} &&
-            (part != .left || version == .line)
         if startPractice || resume != nil {positionForPractice(resume)}
         if let segment,segment.span.upperBound>cues.count || segment.span.isEmpty ||
             segment.span.lowerBound<0 || !((a..<b).contains(cues[segment.span.lowerBound].time)) ||
@@ -959,6 +966,7 @@ enum ComparisonSource:String,CaseIterable {
         if playing {pause();save()} else {play()}
     }
     func pause(finishing:Bool=false) {
+        if harmonyAudition {stopExample()}
         barPreview=nil;melodyPreview=false
         earPreview=false
         auditionID+=1
@@ -994,7 +1002,7 @@ enum ComparisonSource:String,CaseIterable {
         if (song.study != nil || segment != nil) && (mode == .tempo || mode == .memory) {
             preparePulse()
         }
-        let pianoTracks=version == .original ? Set(song.tracks.filter{$0.instrument == .piano}.map(\.id)):focus
+        let pianoTracks=version == .original && accompaniment==nil ? Set(song.tracks.filter{$0.instrument == .piano}.map(\.id)):focus
         let solo = !original && mode == .show && !micLive && stream.allSatisfy{focus.contains($0.track) && pianoTracks.contains($0.track)}
         phraseClock=solo ? demonstrationClock:PhraseClock()
         let audible=melodyPreview ? stream.filter{!$0.left}:stream
@@ -1077,11 +1085,11 @@ enum ComparisonSource:String,CaseIterable {
         while cursor<stream.count && stream[cursor].start<=t && stream[cursor].start<upper {
             let n=stream[cursor];cursor+=1
             if melodyPreview && n.left {continue}
-            let isPiano=focus.contains(n.track) && (version != .original || song.tracks[n.track].instrument == .piano)
+            let isPiano=focus.contains(n.track) && (accompaniment != nil || version != .original || song.tracks[n.track].instrument == .piano)
             let lift=isPiano ? n.end:n.release
             if lift>t {attacks.append(n);sounding[n.id]=lift}
         }
-        if ready && !micLive && !sequenced {audio.advance(attacks,stop:stopped,focus:focus,backing:backing,pianoFocus:version != .original)}
+        if ready && !micLive && !sequenced {audio.advance(attacks,stop:stopped,focus:focus,backing:backing,pianoFocus:accompaniment != nil || version != .original)}
         if mode == .tempo || mode == .memory {
             while missCursor<targets.count && targets[missCursor].start<upper && (targets[missCursor].start<t-0.18*rate || t>=upper) {
                 let n=targets[missCursor];missCursor+=1
@@ -1094,6 +1102,7 @@ enum ComparisonSource:String,CaseIterable {
             pause(finishing:true);save()
             if let excerpt {time=excerpt.lowerBound;return}
             if echo {studyRun(.memory);return}
+            if mode == .show,accompaniment?.guide != nil,accompaniment?.studyRange==nil {return}
             if let segment,mode == .show {begin(segment,mode:.wait,rate:rate,keepTail:true)}
             else if loop && segment==nil {time=a;resetPractice();play(keepTail:true)}
             else if results.total>0 {

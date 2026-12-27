@@ -35,7 +35,8 @@ struct TimelineBar:View {
     }
     var body:some View {
         let duration=lesson.song.duration, time=lesson.time, fraction=time/duration
-        let looping=lesson.loop
+        let guide=lesson.accompaniment?.guide
+        let looping=lesson.loop && (guide==nil || lesson.accompaniment?.studyRange != nil)
         let bounds=start.map{drag.bounds(from:$0,to:end,lesson:lesson)}
         let rangeA=bounds?.lowerBound ?? lesson.a
         let rangeB=bounds?.upperBound ?? lesson.b
@@ -55,6 +56,17 @@ struct TimelineBar:View {
                             let h=2+value*22, x=Double(i)*step
                             context.fill(Path(roundedRect:CGRect(x:x,y:mid-h/2,width:max(1,step-1),height:h),cornerRadius:0.9),
                                          with:.color(x<=size.width*fraction ? .champagne:.white.opacity(0.43)))
+                        }
+                        if let guide,!lesson.memory,!lesson.guessingChord {
+                            var last = -6.0
+                            for i in guide.decisions.indices.dropFirst() {
+                                let step=guide.decisions[i]
+                                guard !step.pitches.isEmpty,let prior=guide.preceding(i),prior != step.chord else {continue}
+                                let x=size.width*step.window.start/duration
+                                if x-last<5 {continue}
+                                last=x
+                                context.fill(Path(ellipseIn:CGRect(x:x-1.5,y:0,width:3,height:3)),with:.color(.frost))
+                            }
                         }
                         if lesson.pedalMode != .off && !lesson.original && !lesson.memory {
                             var down:Double?
