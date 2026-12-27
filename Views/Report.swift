@@ -25,7 +25,7 @@ struct Report:View {
     @State private var selected:Int?
     private var review:Review {lesson.review}
     private var take:Practice {lesson.results}
-    private var point:Review.Point? {review.points.first{$0.id==(selected ?? lesson.coaching?.target)} ?? review.focus}
+    private var point:Review.Point? {review.points.first{$0.id==(selected ?? lesson.comparison?.target ?? lesson.coaching?.target)} ?? review.focus}
     private var timed:Bool {lesson.mode == .tempo || lesson.memory}
     private var heading:String {
         if !review.finished {return "这次练习"}
@@ -50,11 +50,15 @@ struct Report:View {
     }
     private var summary:some View {
         let plan=lesson.coaching
-        let target=review.points.first{$0.id==plan?.target} ?? review.focus
+        let pair=lesson.comparison
+        let finding=pair?.finding
+        let target=review.points.first{$0.id==(finding?.target ?? plan?.target)} ?? review.focus
+        let advice=plan?.step == .drill ? plan?.diagnosis ?? target?.problems.first ?? heading:heading
+        let title=finding?.feedback ?? advice
         return VStack(alignment:.leading,spacing:17) {
             HStack(spacing:9) {
                 Text(lesson.song.displayTitle).truncationMode(.middle).lineLimit(1)
-                if let target,plan != nil {
+                if let target,plan != nil || finding != nil {
                     Text("·   第 \(target.number) 组").fixedSize()
                 }
                 Spacer()
@@ -62,9 +66,15 @@ struct Report:View {
                 CloseSheet{lesson.report=false}
             }.font(.callout).foregroundStyle(Color.champagne)
             VStack(alignment:.leading,spacing:6) {
-                Text(plan?.step == .drill ? plan?.diagnosis ?? target?.problems.first ?? heading:heading)
+                Text(title)
                     .font(.system(size:20,weight:.semibold)).lineLimit(2)
-                if let plan {
+                if let finding {
+                    if let change=finding.change {
+                        Text(change).foregroundStyle(Color.champagne).monospacedDigit().font(.callout)
+                    }
+                    Text(finding.action)
+                        .foregroundStyle(Color.milk).fixedSize(horizontal:false,vertical:true)
+                } else if let plan {
                     Text(plan.prompt).foregroundStyle(Color.milk).fixedSize(horizontal:false,vertical:true)
                 } else if let note=lesson.reviewNote {
                     Text(note).foregroundStyle(.secondary)
@@ -72,12 +82,17 @@ struct Report:View {
                     Text("麦克风识别仅供回听").foregroundStyle(.secondary)
                 }
             }
+            if let pair,plan==nil || finding != nil {
+                ListeningStrip(lesson:lesson,pair:pair)
+            }
             if let plan {
-                let passage=review.points.filter{plan.span.contains($0.id)}
-                let playTime=lesson.listening == .focus ? lesson.replayProgress*lesson.playbackTrack.duration*plan.rate:nil
-                FocusLine(points:passage,plan:plan,playTime:playTime)
+                if finding==nil {
+                    let passage=review.points.filter{(pair?.span ?? plan.span).contains($0.id)}
+                    FocusLine(points:passage,plan:plan,playTime:playTime(plan),
+                              preview:lesson.hearingExample || lesson.listening == .focus)
+                }
                 HStack {
-                    play(.focus)
+                    if pair != nil {compare} else {play(.focus)}
                     Spacer()
                     let speed=plan.step == .restore ? plan.context.rate:plan.rate
                     Button(plan.action+String(format:"  ·  %g×",speed)){lesson.followCoach()}
@@ -85,9 +100,14 @@ struct Report:View {
                 }.disabled(!lesson.ready).controlSize(.large)
             } else {
                 HStack {
-                    play(.player).disabled(take.hits+take.wrong==0)
+                    if pair != nil {compare}
+                    else {play(.player).disabled(take.hits+take.wrong==0)}
                     Spacer()
-                    if lesson.testItem != nil && review.steady {
+                    if let finding {
+                        Button(finding.reached ? (lesson.expressionRetry?.context.wholeStudy==true ? "回到整课":"回到原句"):"重弹这段"){
+                            lesson.polishPhrase()
+                        }.disabled(!lesson.ready).buttonStyle(.borderedProminent)
+                    } else if lesson.testItem != nil && review.steady {
                         Button("换一句 · "+lesson.firstTake.next.name){lesson.startFirstTake()}.buttonStyle(.borderedProminent)
                     } else if let title=lesson.backingStep {
                         Button(title){lesson.followBackingStep()}.buttonStyle(.borderedProminent).disabled(!lesson.ready)
@@ -109,6 +129,22 @@ struct Report:View {
                 }.controlSize(.large)
             }
         }.padding(24).frame(width:488,alignment:.leading).tint(Color.champagne)
+    }
+    private func playTime(_ plan:Coaching)->Double? {
+        let elapsed=lesson.replayProgress*lesson.playbackTrack.duration
+        if lesson.listening == .focus {return elapsed*plan.rate}
+        if lesson.listening?.paired==true,let pair=lesson.comparison,
+           lesson.hearingExample || timed {return (elapsed-pair.lead)*pair.speed}
+        return nil
+    }
+    private var compare:some View {
+        let active=lesson.listening == .compare
+        let title=active ? (lesson.hearingExample ? "示范":"我弹的"):"对比听"
+        return Button{lesson.listen(.compare)} label:{
+            Label(title,systemImage:active ? "stop.fill":"play.fill")
+                .foregroundStyle(active ? Color.champagne:Color.milk)
+        }.help("先听自己的按键，再听 Ivory 用同一音色演奏的示范。示范参考钢琴家的演奏统计。")
+            .disabled(!lesson.ready)
     }
     private var nextRate:Double {
         guard review.steady,lesson.rate<1,lesson.coaching==nil else {return lesson.rate}
@@ -189,21 +225,23 @@ struct Report:View {
     }
     private var listening:some View {
         HStack(spacing:12){
-            play(.player).disabled(!take.take.contains{$0.pitch != nil && $0.value>0})
-            play(.example)
+            if lesson.comparison != nil {compare}
+            play(.player,label:lesson.comparison == nil ? nil:"整遍回放").disabled(!take.take.contains{$0.pitch != nil && $0.value>0})
+            play(.example,label:lesson.comparison == nil ? nil:"整遍示范")
+            if let plan=lesson.coaching {play(.focus,label:String(format:"短练 %g×",plan.rate))}
             if lesson.isolatedPlayer != nil {play(.piano)}
             if lesson.listening != nil {
                 ProgressView(value:lesson.replayProgress).progressViewStyle(.linear).tint(Color.champagne)
-            } else {
+            } else if lesson.comparison==nil {
                 Spacer()
                 Text("按键回放仅保留到下次练习").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
-    private func play(_ kind:Listen)->some View {
+    private func play(_ kind:Listen,label:String?=nil)->some View {
         let active=lesson.listening==kind
         return Button{lesson.listen(kind)} label:{
-            Label(active ? "停止试听":kind.rawValue,systemImage:active ? "stop.fill":"play.fill")
+            Label(active ? "停止试听":label ?? kind.rawValue,systemImage:active ? "stop.fill":"play.fill")
                 .foregroundStyle(active ? Color.champagne:Color.milk)
         }
     }
@@ -273,10 +311,90 @@ struct Report:View {
     }
 }
 
+private struct ListeningStrip:View {
+    let lesson:Lesson,pair:PerformancePair
+    var body:some View {
+        VStack(spacing:5) {
+            strip(false)
+            strip(true)
+        }.padding(10).background(.black.opacity(0.22),in:RoundedRectangle(cornerRadius:12))
+    }
+    private func strip(_ model:Bool)->some View {
+        let kind:Listen=model ? .modelClip:.takeClip
+        let active=lesson.listening?.paired==true && lesson.hearingExample==model
+        let label=model ? "示范":"我弹的"
+        let tint:Color=model ? .champagne:.milk
+        let clip=model ? pair.model:pair.player
+        let duration=max(0.1,pair.player.length,pair.model.length)
+        let time=active ? lesson.replayProgress*lesson.playbackTrack.duration:nil
+        return Button{lesson.listen(active ? lesson.listening ?? kind:kind)} label:{
+            HStack(spacing:12) {
+                HStack(spacing:6) {
+                    Image(systemName:active ? "stop.fill":"play.fill").font(.system(size:9))
+                    Text(label).font(.callout.weight(.medium))
+                }.frame(width:62,alignment:.leading).foregroundStyle(tint)
+                Canvas {context,size in
+                    if !pair.contour.isEmpty {
+                        drawContour(&context,size:size,model:model,time:time,tint:tint)
+                        return
+                    }
+                    let scale=size.width/duration
+                    for bar in clip.strokes {
+                        let x=bar.start*scale
+                        let lit=time.map{bar.start<=$0 && $0<bar.end} ?? false
+                        let foot=bar.pitch==nil
+                        let height=foot ? 2:max(2,min(24,(CGFloat(bar.level)-30)/2.6))
+                        let box=CGRect(x:x,y:foot ? 29:26-height,width:max(1.5,(bar.end-bar.start)*scale-(foot ? 0:1.4)),height:height)
+                        context.fill(Path(roundedRect:box,cornerRadius:2),with:.color(tint.opacity(lit ? 1:foot ? 0.5:0.66)))
+                    }
+                    if let time,time<clip.length {
+                        context.fill(Path(CGRect(x:time*scale,y:0,width:1.5,height:32)),with:.color(.white))
+                    }
+                }.frame(height:32)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!lesson.ready)
+            .accessibilityLabel((active ? "停止":"播放")+label)
+            .help(pair.contour.isEmpty ? "横条越长，按键越久。横条越高，触键越重。下方细线表示右踏板。":"只看旋律。圆点越高，触键越重。")
+    }
+    private func drawContour(_ context:inout GraphicsContext,size:CGSize,model:Bool,time:Double?,tint:Color) {
+        let marks=pair.contour
+        let levels=marks.flatMap{[$0.level,$0.reference]}
+        let low=levels.min() ?? 0,high=levels.max() ?? 127
+        let range=CGFloat(max(20,high-low))
+        let middle=CGFloat(high+low)/2
+        let end=max(marks.last?.time ?? 0,marks.last?.referenceTime ?? 0,0.1)
+        let width=size.width-22
+        var line=Path(),points=[CGPoint]()
+        for mark in marks {
+            let value=CGFloat(model ? mark.reference:mark.level)
+            let x=10+width*(model ? mark.referenceTime:mark.time)/end
+            let point=CGPoint(x:x,y:size.height/2-(value-middle)*(size.height-11)/range)
+            if let prior=points.last {
+                let half=(prior.x+x)/2
+                line.addCurve(to:point,control1:CGPoint(x:half,y:prior.y),control2:CGPoint(x:half,y:point.y))
+            } else {line.move(to:point)}
+            points.append(point)
+        }
+        context.stroke(line,with:.color(tint.opacity(0.68)),style:StrokeStyle(lineWidth:1.6,lineCap:.round))
+        let played=time.flatMap{now in marks.lastIndex{(model ? $0.referenceTime:$0.time)<=now}}
+        for (i,p) in points.enumerated() {
+            let focus=marks[i].focus
+            if focus || i==played {
+                let radius:CGFloat=i==played ? 8:6
+                let ring=Path(ellipseIn:CGRect(x:p.x-radius,y:p.y-radius,width:2*radius,height:2*radius))
+                context.fill(ring,with:.color(tint.opacity(i==played ? 0.36:0.18)))
+                context.stroke(ring,with:.color(tint.opacity(0.7)),lineWidth:1)
+            }
+            let radius:CGFloat=focus ? 3.2:2.6
+            context.fill(Path(ellipseIn:CGRect(x:p.x-radius,y:p.y-radius,width:radius*2,height:radius*2)),with:.color(tint))
+        }
+    }
+}
+
 private struct FocusLine:View {
     let points:[Review.Point],plan:Coaching,playTime:Double?
     @Environment(\.accessibilityReduceMotion) private var reduced
-    private var preview:Bool {playTime != nil}
+    let preview:Bool
     private var sounding:Int? {
         guard let elapsed=playTime,let start=points.first?.cue.time else {return nil}
         return points.last{$0.cue.time<=start+elapsed}?.id
@@ -295,7 +413,7 @@ private struct FocusLine:View {
             ForEach(points){point in
                 let id=point.id
                 let lit=active==id
-                let focus=plan.target==id && !preview
+                let focus=plan.target==id && playTime==nil
                 VStack(spacing:8) {
                     ForEach(hands,id:\.self){left in
                         let keys=point.cue.notes.filter{$0.left==left}

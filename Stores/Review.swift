@@ -60,6 +60,7 @@ extension Lesson {
             planPractice(at:date)
             finishFirstTake(at:date)
             reviewSong(at:date)
+            prepareComparison()
         }
         markRoute(finished)
     }
@@ -76,6 +77,7 @@ extension Lesson {
         guard let listening else {return}
         if listening == .piano {isolatedPlayer?.pause()}
         self.listening=nil
+        hearingExample=false
         audio.silence()
         replayProgress=0;replayCursor=0
         playbackTrack=ReviewTrack([])
@@ -84,7 +86,11 @@ extension Lesson {
         let old=listening
         stopReplay()
         guard ready,old != kind,report,!playing,!review.points.isEmpty else {return}
-        if kind == .piano {
+        if kind.paired {
+            guard let comparison else {return}
+            hearingExample=kind == .modelClip
+            startClip(hearingExample ? comparison.model:comparison.player)
+        } else if kind == .piano {
             guard let isolatedPlayer else {return}
             isolatedPlayer.currentTime=max(0,review.firstTime-0.12)
             isolatedPlayer.rate=Float(max(0.5,rate))
@@ -106,7 +112,8 @@ extension Lesson {
             }
         } else {
             playbackTrack=kind == .player ? ReviewTrack(results.take):
-                ReviewTrack(review,pedal:pedalMode == .off ? nil:pedalPlan,rate:rate)
+                ReviewTrack(review,pedal:pedalMode == .off ? nil:pedalPlan,rate:rate,
+                            voiced:voiced,timing:demonstrationClock)
             guard !playbackTrack.events.isEmpty else {return}
         }
         listening=kind;replayStart=CACurrentMediaTime()
@@ -128,8 +135,24 @@ extension Lesson {
             else {audio.pedal(event.value)}
             replayCursor+=1
         }
-        if elapsed>=playbackTrack.duration {stopReplay()}
+        if elapsed>=playbackTrack.duration {
+            if listening == .compare,!hearingExample,let comparison {
+                hearingExample=true
+                startClip(comparison.model)
+                replayStart=now
+                advanceReview(now)
+            } else {stopReplay()}
+        }
         else {replayProgress=elapsed/playbackTrack.duration}
+    }
+
+    private func startClip(_ clip:PerformancePair.Clip) {
+        // Finish the first release before resetting the voices. A stale CC64
+        // or a very long sample tail must not colour the second interpretation.
+        audio.silence()
+        replayCursor=0;replayProgress=0
+        let scheduled=audio.schedule(clip.steps,rate:1,automatic:true)
+        playbackTrack=ReviewTrack(clip:clip.steps,scheduled:scheduled)
     }
 
     func exitSegment() {

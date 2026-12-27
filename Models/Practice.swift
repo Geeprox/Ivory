@@ -33,6 +33,9 @@ struct Practice {
     var mistimed=Set<Int>()
     var pedalErrors=[(time:Double,detail:String)]()
     var take=[PerformanceEvent]()
+    // Offset from score zero to host time. Keep it even when every key
+    // missed, so the comparison doesn't move a late attack onto the beat.
+    var scoreOrigin:Double?
     var interrupted=false
     var acoustic=false
     var last=""
@@ -49,7 +52,10 @@ struct Practice {
     mutating func hit(_ n:Note,at t:Double,stamp:Double,rate:Double,free:Bool,velocity:Int?=nil) {
         hits+=1;answered.insert(n.id)
         let delta=(t-n.start)/rate
-        if !free {offsets.append(delta)}
+        if !free {
+            if scoreOrigin==nil {scoreOrigin=stamp-t/rate}
+            offsets.append(delta)
+        }
         touches[n.id]=Touch(onset:stamp,delta:free ? nil:delta,rate:rate,velocity:velocity)
         down[n.pitch]=(n.id,(n.end-n.start)/rate)
         last=n.label+(free ? "  正确":abs(delta)<0.055 ? "  正拍":delta>0 ? "  晚了 \(Int((delta*1000).rounded())) ms":"  早了 \(Int((-delta*1000).rounded())) ms")

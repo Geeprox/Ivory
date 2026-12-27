@@ -52,7 +52,7 @@ extension Lesson {
         return scope.utf8.reduce(UInt64(14695981039346656037)){($0 ^ UInt64($1)) &* 1099511628211}
     }
 
-    private func contextForPractice(at id:Int,within range:Range<Int>)->Coaching.Context {
+    func contextForPractice(at id:Int,within range:Range<Int>)->Coaching.Context {
         if let exercise {return exercise.context}
         if let segment {return Coaching.Context(section:segment,wholeStudy:false,mode:mode,rate:rate)}
         let phrase=phrases.first{$0.span.contains(id)}

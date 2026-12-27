@@ -170,6 +170,9 @@ enum ComparisonSource:String,CaseIterable {
     var reviewNote:String?
     @ObservationIgnored var learner:Learner
     var listening:Listen?
+    var comparison:PerformancePair?
+    var hearingExample=false
+    @ObservationIgnored var expressionRetry:ExpressionRetry?
     var replayProgress=0.0
     @ObservationIgnored var playbackTrack=ReviewTrack([])
     @ObservationIgnored var replayStart=0.0
@@ -974,6 +977,7 @@ enum ComparisonSource:String,CaseIterable {
         store?.set(try? JSONEncoder().encode(sessions),forKey:"history")
     }
     func resetPractice() {
+        stopReplay();comparison=nil;expressionRetry=nil
         freshTest=false;testResult=nil
         transferAttempt=nil;halfBeat=nil
         coaching=nil;exercise=nil;reviewNote=nil;review=Review()
@@ -1227,7 +1231,10 @@ enum ComparisonSource:String,CaseIterable {
         let t=mode == .wait ? time:mark+(stamp-beatClock)*rate
         let measuring=playing && mode != .show && (countIn==0 || t>=countTarget-0.18*rate)
         if measuring && (acoustic || micLive) {results.acoustic=true}
-        if measuring && (vel>0 || pressed.contains(pitch)) {results.record(pitch,vel,at:stamp)}
+        if measuring && (vel>0 || pressed.contains(pitch)) {
+            if mode != .wait,results.scoreOrigin==nil {results.scoreOrigin=stamp-t/rate}
+            results.record(pitch,vel,at:stamp)
+        }
         if ready && !acoustic && !micLive {audio.play(pitch,velocity:vel)}
         if vel==0 {pressed.remove(pitch);results.release(pitch,at:stamp);return}
         pressed.insert(pitch);mistake=nil

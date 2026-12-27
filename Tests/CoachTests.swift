@@ -2,6 +2,7 @@ import Foundation
 import QuartzCore
 import SwiftUI
 import Metal
+import AVFoundation
 
 @main enum CoachTests {
     @MainActor static func checkCoach(_ root:URL) throws {
@@ -128,6 +129,7 @@ import Metal
             guard test.coaching==nil,test.review.steady,test.review.comparedDynamics==(item==2) else {throw ImportError.bad("False dynamic diagnosis")}
         }
         print("PASS velocity: MIDI dominance, original-context retest, one accent, fixed velocity and computer keys")
+        try checkExpression(root,student)
         var pool=FirstTake(),seen=Set<UInt64>()
         for _ in 0..<40 {
             let fresh=pool.reserve()
@@ -382,6 +384,174 @@ import Metal
         }
         print("Adaptive coach: sync 100 ms, repeated miss, 5 to 3 groups, two checks, original lesson and phrase restored. 24h simulated return, speed guard, timing, pitch, legato, pedal, replay and evidence gates passed.")
     }
+    @MainActor static func checkExpression(_ root:URL,_ student:(Study,Mode)->Lesson) throws {
+        func play(_ app:Lesson,midi:Bool=true,shaped:Bool=false,short:Int?=nil,late:Int?=nil,
+                  hold:Int?=nil,pedal:Bool=false,extra:Bool=false,fixed:Bool=false) {
+            var events=[PerformanceEvent]()
+            func stamp(_ t:Double)->Double {app.beatClock+(t-app.mark)/app.rate}
+            for i in app.segment?.span ?? app.cues.indices {
+                for key in app.cues[i].notes {
+                    let v=shaped ? key.velocity:(key.left ? 50:72)+(fixed ? 0:i%3)
+                    let end=hold==i ? app.cues[i+1].time-0.01:key.end-(i==short ? 0.29:0)
+                    events.append(PerformanceEvent(time:stamp(key.start)+(i==late ? 0.125:0),pitch:key.pitch,value:v))
+                    events.append(PerformanceEvent(time:stamp(end),pitch:key.pitch,value:0))
+                }
+            }
+            if extra {
+                let t=stamp(app.cues[2].time)-0.064
+                events.append(PerformanceEvent(time:t,pitch:55,value:84))
+                events.append(PerformanceEvent(time:t+0.08,pitch:55,value:0))
+            }
+            if pedal {
+                events.append(PerformanceEvent(time:stamp(app.cues[0].time+0.1),pitch:nil,value:108))
+                events.append(PerformanceEvent(time:stamp(app.cues[2].time+0.03),pitch:nil,value:0))
+            }
+            for e in events.sorted(by:{$0.time<$1.time}) {
+                if let key=e.pitch {app.key(key,e.value,stamp:e.time,midi:midi)}
+                else {app.results.record(nil,e.value,at:e.time)}
+            }
+            app.pause(finishing:true);app.assess(finished:true);app.report=true
+        }
+        func picture(_ app:Lesson,_ name:String)throws {
+            let view=ImageRenderer(content:Report(lesson:app).background(Color(white:0.10)).environment(\.colorScheme,.dark))
+            view.scale=2
+            guard let image=view.cgImage,image.width==976,
+                  let data=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]) else {throw ImportError.bad("Listening preview")}
+            try data.write(to:root.appendingPathComponent(name+".png"))
+        }
+        let arc=student(.voicing,.tempo)
+        play(arc)
+        guard let pair=arc.comparison,let finding=pair.finding,finding.kind == .line,
+              !finding.reached,arc.review.steady,arc.coaching==nil,
+              pair.player.strokes.count==pair.model.strokes.count else {throw ImportError.bad("No melodic contrast")}
+        try picture(arc,"expression")
+        arc.listen(.compare)
+        let split=arc.replayStart+arc.playbackTrack.duration
+        arc.advanceReview(split-0.02)
+        guard !arc.hearingExample,arc.replayProgress>0.9 else {throw ImportError.bad("Early A/B cut")}
+        arc.advanceReview(split+0.01)
+        guard arc.hearingExample,arc.listening == .compare,arc.replayCursor==0 else {throw ImportError.bad("No B pass")}
+        arc.advanceReview(arc.replayStart+arc.playbackTrack.duration+0.01)
+        guard arc.listening==nil,!arc.hearingExample,arc.replayProgress==0 else {throw ImportError.bad("Comparison did not stop")}
+        arc.listen(.modelClip)
+        guard arc.hearingExample else {throw ImportError.bad("Missing direct B")}
+        arc.listen(.takeClip)
+        guard !arc.hearingExample,arc.listening == .takeClip else {throw ImportError.bad("Missing direct A")}
+        arc.report=false;arc.advanceReview(arc.replayStart+100)
+        guard arc.listening==nil else {throw ImportError.bad("Sheet closed but B started")}
+        arc.report=true;arc.listen(.compare);arc.polishPhrase()
+        guard arc.playing,arc.listening==nil,arc.comparison==nil,arc.segment?.span==pair.span,
+              arc.expressionRetry?.finding.target==finding.target,arc.results.take.isEmpty else {throw ImportError.bad("Lost expression exercise")}
+        play(arc,shaped:true)
+        guard let report=arc.comparison?.finding,report.previous==finding.measured,report.reached,
+              report.target==finding.target else {throw ImportError.bad("Did not recognize same-phrase improvement")}
+        try picture(arc,"expression-result")
+        arc.polishPhrase()
+        guard arc.segment==nil,arc.playing,arc.expressionRetry==nil else {throw ImportError.bad("Lost whole study after polishing")}
+        arc.pause()
+        for midi in [true,false] {
+            let gated=student(.voicing,.tempo)
+            play(gated,midi:midi,fixed:midi)
+            guard gated.comparison != nil,gated.comparison?.finding==nil else {throw ImportError.bad("Fixed velocity called flat phrasing")}
+        }
+        let dry=student(.steps,.tempo)
+        play(dry,short:1)
+        guard let linked=dry.comparison,linked.finding?.kind == .link else {throw ImportError.bad("Gap not heard")}
+        let wet=student(.steps,.tempo)
+        play(wet,short:1,pedal:true)
+        guard wet.comparison?.finding==nil else {throw ImportError.bad("Finger lift through sustain described as silence")}
+        let breath=student(.rest,.tempo)
+        play(breath,hold:1)
+        guard breath.comparison?.finding?.kind == .breath else {throw ImportError.bad("Lost the written rest")}
+        let change=student(.change,.tempo)
+        change.pedalHits=change.pedalPlan.events.count
+        play(change,pedal:true)
+        guard change.comparison?.finding?.kind == .pedal else {throw ImportError.bad("Old pedal went through a harmony change")}
+        change.pedalMode = .auto;change.prepareComparison()
+        guard change.comparison?.finding==nil else {throw ImportError.bad("Blamed player for automatic pedal")}
+        let offset=student(.steps,.tempo)
+        offset.begin(Segment(span:1..<6,phrase:nil),mode:.tempo,rate:0.5)
+        play(offset,late:3,extra:true)
+        guard let shifted=offset.comparison,shifted.speed==0.5,
+              shifted.player.strokes.contains(where:{$0.pitch==55 && $0.level==84}),
+              !shifted.model.strokes.contains(where:{$0.pitch==55}),
+              let actual=shifted.player.strokes.first(where:{$0.pitch==65}),
+              let reference=shifted.model.strokes.first(where:{$0.pitch==65}),
+              abs(actual.start-reference.start-0.125)<0.00005 else {throw ImportError.bad("Changed an onset or erased an extra key")}
+        offset.results.acoustic=true;offset.prepareComparison()
+        guard offset.comparison==nil else {throw ImportError.bad("Microphone data presented as a performance")}
+        offset.results.acoustic=false;offset.results.interrupted=true;offset.prepareComparison()
+        guard offset.comparison==nil else {throw ImportError.bad("Timed a paused take")}
+        let guided=student(.middle,.wait)
+        for (i,cue) in guided.cues.enumerated() {
+            let t=guided.beatClock+Double(i)*2+0.1
+            guided.time=cue.time;guided.waiting=cue
+            guided.key(60,80,stamp:t);guided.key(60,0,stamp:t+0.52)
+        }
+        guided.pause(finishing:true);guided.assess(finished:true);guided.report=true
+        guard let guidedPair=guided.comparison,guidedPair.finding==nil,
+              guidedPair.player.length>guidedPair.model.length else {throw ImportError.bad("Free time quantized or judged")}
+        let slower=student(.voicing,.tempo)
+        play(slower);slower.polishPhrase();slower.changeRate(0.5);play(slower,shaped:true)
+        guard slower.comparison?.finding?.previous==nil else {throw ImportError.bad("Retest compared unequal speeds")}
+        slower.selectStudy(.middle)
+        guard slower.comparison==nil,slower.expressionRetry==nil else {throw ImportError.bad("Expression leaked across songs")}
+        var sustain=Practice()
+        sustain.record(nil,93,at:3);sustain.record(52,69,at:4.1);sustain.record(nil,34,at:4.5)
+        sustain.record(52,0,at:6)
+        guard let cut=PerformancePair.performance(sustain,window:4..<5),cut.steps.map(\.velocity)==[93,69,34,0,0],
+              cut.steps.last?.frame==44100 else {throw ImportError.bad("Damper carry or clip end")}
+        try renderPair(pair,root,"contour")
+        try renderPair(linked,root,"legato")
+        print("PASS paired review: contour, repeat and return, pedal carry and bleed, release, rest, half-speed extra key, interruption, microphone, stop and direct A/B")
+    }
+
+    static func renderPair(_ pair:PerformancePair,_ root:URL,_ name:String)throws {
+        guard let grand=Grand.select(.modelB),grand.bank == .modelB else {throw ImportError.bad("Missing Model B")}
+        var format=Grand.format.settings
+        format[AVLinearPCMIsNonInterleaved]=false
+        let file=try AVAudioFile(forWriting:root.appendingPathComponent(name+".wav"),settings:format)
+        var levels=[Double](),contrasts=[Double]()
+        for clip in [pair.player,pair.model] {
+            ivoryReset(grand.piano)
+            let count=Int((clip.length+0.78)*44100)
+            guard grand.schedule(clip.steps,rate:1,automatic:true),
+                  let pcm=AVAudioPCMBuffer(pcmFormat:Grand.format,frameCapacity:AVAudioFrameCount(count)),
+                  let samples=pcm.floatChannelData else {throw ImportError.bad("Offline comparison")}
+            pcm.frameLength=pcm.frameCapacity
+            ivoryRender(grand.piano,samples[0],samples[1],Int32(count))
+            var energy=0.0,peak:Float=0
+            for i in 0..<count {
+                for c in 0..<2 {
+                    let x=samples[c][i]
+                    energy+=Double(x*x);peak=max(peak,abs(x))
+                }
+            }
+            guard energy.isFinite,energy>0.01,peak<=1 else {throw ImportError.bad("Silent or clipped A/B")}
+            levels.append(sqrt(energy/Double(count*2)))
+            func power(_ start:Double,_ length:Double)->Double {
+                let lo=Int((start*44100).rounded()),hi=lo+Int(length*44100)
+                var sum=0.0
+                for i in lo..<hi {
+                    let x=Double(samples[0][i])+Double(samples[1][i])
+                    sum+=x*x
+                }
+                return max(1e-16,sum/Double(hi-lo))
+            }
+            if name=="contour" {
+                guard let peak=pair.contour.first(where:\.focus) else {throw ImportError.bad("Missing peak")}
+                contrasts.append(10*log10(power(peak.time,0.22)/power(pair.lead,0.22)))
+            } else {
+                guard let next=clip.strokes.first(where:{$0.pitch==64}) else {throw ImportError.bad("Missing legato transition")}
+                contrasts.append(10*log10(power(next.start-0.15,0.12)))
+            }
+            try file.write(from:pcm)
+        }
+        print("Model B A/B",name,levels,"local contrast dB",contrasts)
+        guard abs(20*log10(levels[0]/levels[1]))<1.0,
+              contrasts[1]-contrasts[0]>(name=="contour" ? 1.5:6) else {throw ImportError.bad("Contrast lost or dominated by volume")}
+    }
+
     static func checkThumbTurns() throws {
         let app=Lesson(store:nil)
         app.song=Study.together.score;app.focus=[0];app.ready=true;app.rebuild()
@@ -898,6 +1068,15 @@ import Metal
         }
         lesson.mark=lesson.upper;lesson.tick()
         guard lesson.coaching?.skill == .timing else {throw ImportError.bad("Live timing advice")}
+        lesson.listen(.compare)
+        guard lesson.listening == .compare,!lesson.hearingExample,lesson.playbackTrack.events.isEmpty else {
+            throw ImportError.bad("Actual performance missed audio scheduler")
+        }
+        RunLoop.main.run(until:Date().addingTimeInterval(lesson.playbackTrack.duration+0.13))
+        lesson.tick()
+        guard lesson.hearingExample,lesson.playbackTrack.events.isEmpty else {throw ImportError.bad("Missing paired demonstration on render clock")}
+        lesson.listen(.compare)
+        guard lesson.listening==nil,!lesson.hearingExample else {throw ImportError.bad("Live pair did not cancel")}
         lesson.listen(.focus)
         guard lesson.listening == .focus,lesson.playbackTrack.events.isEmpty else {throw ImportError.bad("Focus example not scheduled on audio engine")}
         RunLoop.main.run(until:Date().addingTimeInterval(0.18));lesson.tick()

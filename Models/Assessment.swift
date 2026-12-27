@@ -207,7 +207,11 @@ struct Review {
     }
 }
 
-enum Listen:String {case player="我的演奏",example="示范",piano="分离钢琴",focus="听这一段"}
+enum Listen:String {
+    case player="我的演奏",example="示范",piano="分离钢琴",focus="听这一段"
+    case compare="对比听",takeClip="我弹的",modelClip="片段示范"
+    var paired:Bool {self == .compare || self == .takeClip || self == .modelClip}
+}
 
 struct ReviewTrack {
     let events:[PerformanceEvent]
@@ -216,27 +220,34 @@ struct ReviewTrack {
         events=[]
         duration=scheduled+0.85
     }
+    init(clip:[IvoryStep],scheduled:Bool) {
+        duration=Double(clip.last?.frame ?? 0)/44100+0.78
+        events=scheduled ? []:clip.map {
+            PerformanceEvent(time:Double($0.frame)/44100,pitch:$0.id<0 ? nil:Int($0.pitch),value:Int($0.velocity))
+        }
+    }
     init(_ source:[PerformanceEvent]) {
         let ordered=source.sorted{$0.time<$1.time}
         let offset=ordered.first?.time ?? 0
         events=ordered.map{PerformanceEvent(time:$0.time-offset,pitch:$0.pitch,value:$0.value)}
         duration=(events.last?.time ?? 0)+0.85
     }
-    init(_ review:Review,pedal:PedalPlan?,rate:Double) {
+    init(_ review:Review,pedal:PedalPlan?,rate:Double,voiced:[Int:Note]=[:],timing:PhraseClock=PhraseClock()) {
         var events=[PerformanceEvent]()
         for point in review.points {
-            for n in point.cue.notes {
-                events.append(PerformanceEvent(time:n.start/rate,pitch:n.pitch,value:n.velocity))
-                events.append(PerformanceEvent(time:n.end/rate,pitch:n.pitch,value:0))
+            for key in point.cue.notes {
+                let n=voiced[key.id] ?? key
+                events.append(PerformanceEvent(time:timing.play(n.start)/rate,pitch:n.pitch,value:n.velocity))
+                events.append(PerformanceEvent(time:timing.play(n.end)/rate,pitch:n.pitch,value:0))
             }
         }
         if let pedal {
             let start=review.firstTime,end=pedal.events.last(where:{$0.time>=review.lastTime && $0.time<review.lastTime+1.8 && !$0.down})?.time ?? (review.lastTime+0.36)
-            if pedal.down(start) {events.append(PerformanceEvent(time:start/rate,pitch:nil,value:127))}
+            if pedal.down(start) {events.append(PerformanceEvent(time:timing.play(start)/rate,pitch:nil,value:127))}
             for e in pedal.events where e.time>start && e.time<=end {
-                events.append(PerformanceEvent(time:e.time/rate,pitch:nil,value:e.down ? 127:0))
+                events.append(PerformanceEvent(time:timing.play(e.time)/rate,pitch:nil,value:e.down ? 127:0))
             }
-            if pedal.down(end) {events.append(PerformanceEvent(time:end/rate,pitch:nil,value:0))}
+            if pedal.down(end) {events.append(PerformanceEvent(time:timing.play(end)/rate,pitch:nil,value:0))}
         }
         self.init(events)
     }
