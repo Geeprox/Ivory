@@ -430,6 +430,54 @@ import Metal
         else {throw ImportError.bad("Single numbered drop failed to link the requested score")}
         print("Stage and finder drops: 2 to 909 synthetic scores, query retained, unlink, mixed drop and import checks passed")
     }
+    @MainActor static func checkEmbeddedPractice() async throws {
+        let url=URL(fileURLWithPath:"Ivory.app/Contents/Resources/Ivory-Personal-POP909.zip")
+        guard FileManager.default.fileExists(atPath:url.path) else {return}
+        let library=PerformanceLibrary(personalPack:url)
+        guard library.embeddedCount>0 else {throw ImportError.bad("No private scores indexed")}
+        // The score suite checks every file. Exercise a bounded sample here
+        // through the recommended edition, real reduction and input handler.
+        let examples=["pop/210","pop/063","pop/194","pop/791"]
+        let sample=library.pop.sorted {
+            (examples.firstIndex(of:$0.id) ?? examples.count,$0.id) <
+            (examples.firstIndex(of:$1.id) ?? examples.count,$1.id)
+        }.prefix(4)
+        for piece in sample {
+            let app=Lesson(store:nil)
+            app.volume=0
+            app.findScore(in:.pop)
+            app.scoreQuery="#"+String(piece.id.suffix(3))
+            guard let choice=library.search(app.scoreQuery,in:app.scoreScope).returnItem,
+                  choice.title==piece.title,choice.practiceEntry,!choice.needsAnalysis else {
+                throw ImportError.bad("Cannot practice embedded "+piece.id)
+            }
+            let score=try await choice.read()
+            app.load(score,start:.practice)
+            guard app.mode == .wait,app.playing,app.segment?.phrase != nil,!app.findingScore,
+                  let first=app.waiting,!first.pitches.isEmpty,app.stage.targets==first.pitches else {
+                throw ImportError.bad("No playable first cue in "+piece.id)
+            }
+            for key in first.pitches.sorted() {app.key(key,72);app.key(key,0)}
+            guard app.results.answered.isSuperset(of:first.notes.map(\.id)),app.waiting==nil else {
+                throw ImportError.bad("First input did not advance "+piece.id)
+            }
+            app.pause()
+            print("PASS embedded practice",piece.id,score.initialTracks.count,"tracks",app.phrases.count,"phrases")
+            if piece.id=="pop/210" {
+                app.exitSegment()
+                guard app.mode == .show,!app.loop,app.rate==1 else {throw ImportError.bad("Finder exit left a practice mode active")}
+                app.seek(14)
+                guard let id=app.phraseAtPlayhead,id>0,app.phrases[id].time<=14,
+                      !app.phrases.contains(where:{$0.time>app.phrases[id].time && $0.time<=14}) else {
+                    throw ImportError.bad("Wrong phrase at the playhead")
+                }
+                app.choosePhrase(id)
+                guard app.segment?.phrase==id,app.mode == .wait else {throw ImportError.bad("Did not enter current phrase")}
+                app.exitSegment()
+                print("PASS pop/210 at 14s enters phrase",id+1,"and exits")
+            }
+        }
+    }
     @MainActor static func checkDirectPractice(_ root:URL)throws {
         let app=Lesson(store:nil)
         app.volume=0
@@ -764,6 +812,24 @@ import Metal
         lesson.changePart(.left)
         check(lesson.segmentName==number && lesson.lower==start && lesson.upper==end && lesson.targets.allSatisfy{$0.left},"return to left hand")
         lesson.pause()
+        lesson.exitSegment()
+        lesson.changePart(.both)
+        lesson.changeMode(.show)
+        lesson.changeRate(0.85)
+        lesson.seek(lesson.phrases[2].time)
+        check(lesson.phraseAtPlayhead==2 && !lesson.loop,"neutral phrase action targets the playhead")
+        lesson.choosePhrase(2)
+        check(lesson.segment?.phrase==2 && lesson.mode == .wait && lesson.loop,"direct entry at the playhead")
+        lesson.changeRate(0.7)
+        lesson.startActivity(.tempo)
+        lesson.choosePhrase(3)
+        check(lesson.mode == .tempo && lesson.rate==0.7 && lesson.segment?.phrase==3,"navigation preserves speed and mode")
+        check(lesson.adjacentPhrase(3,forward:true)==nil && lesson.adjacentPhrase(0,forward:false)==nil,"navigation stops at boundaries")
+        let leave=lesson.time
+        lesson.exitSegment()
+        check(!lesson.playing && !lesson.loop && lesson.segment==nil && lesson.time==leave &&
+              lesson.rate==0.85 && lesson.mode == .show,"restore previous activity on exit")
+        print("PASS direct phrase, navigation, range limits and exit")
         print("Printed melody, pedal, solo, restore, hands and phrase practice passed")
         if FileManager.default.fileExists(atPath:MIDIReader.nightURL.path) {
             let p=Lesson(store:nil)
@@ -785,6 +851,15 @@ import Metal
             try checkLibraryDrop(root)
             try checkWaitingDemo(root)
             try checkDirectPractice(root)
+            // Keep the synchronous main run loop available for the timed
+            // preview assertions below, including after asynchronous reads.
+            var result:Result<Void,Error>?
+            Task { @MainActor in
+                do {try await checkEmbeddedPractice();result = .success(())}
+                catch {result = .failure(error)}
+            }
+            while result==nil {RunLoop.main.run(until:Date().addingTimeInterval(0.015))}
+            try result!.get()
             try checkSourceStage(root)
             try testPrintedMusic(root)
             if ProcessInfo.processInfo.environment["IVORY_COACH_DEBUG"]=="1" {return}

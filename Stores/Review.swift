@@ -2,10 +2,23 @@ import Foundation
 import QuartzCore
 
 extension Lesson {
-    var offersSelection:Bool {phrases.contains{$0.reinforced} && phrases.contains{!$0.reinforced}}
+    var playablePhrases:[Phrase] {part == .both ? phrases:phrases.filter{!$0.span.isEmpty}}
+    var offersSelection:Bool {playablePhrases.contains{$0.reinforced} && playablePhrases.contains{!$0.reinforced}}
     var practiceList:[Phrase] {
-        let selected=preferRepeated && offersSelection ? phrases.filter(\.reinforced):phrases
-        return part == .both ? selected:selected.filter{!$0.span.isEmpty}
+        preferRepeated && offersSelection ? playablePhrases.filter(\.reinforced):playablePhrases
+    }
+    // The direct action follows the playhead, including phrases outside
+    // the optional highlights list. Opening the list alone changes nothing.
+    var phraseAtPlayhead:Int? {
+        let list=playablePhrases
+        return (list.last{$0.time<=time+0.0001} ?? list.first)?.id
+    }
+    func choosePhrase(_ id:Int) {
+        guard !loading,phrases.indices.contains(id),!phrases[id].span.isEmpty else {return}
+        let navigating=segment?.phrase != nil
+        if preferRepeated && offersSelection && !phrases[id].reinforced {preferRepeated=false}
+        if !navigating {phraseReturn=(mode,rate)}
+        practicePhrase(id,mode:navigating ? mode:.wait,rate:navigating ? rate:min(rate,0.5))
     }
     func adjacentPhrase(_ id:Int,forward:Bool)->Int? {
         let list=practiceList
@@ -105,7 +118,9 @@ extension Lesson {
 
     func exitSegment() {
         if route != nil {leaveRoute();return}
+        let restore=phraseReturn
         pause();save();loop=false;report=false
+        if let restore {mode=restore.mode;rate=restore.rate}
         rebuild()
     }
     func firstPhrase() {
@@ -153,6 +168,7 @@ extension Lesson {
     func positionForPractice() {
         guard let phrase=practiceList.first(where:{$0.id==bookmark}) ??
                 practiceList.first(where:{$0.recommended}) ?? practiceList.first else {return}
+        phraseReturn=(.show,rate)
         position(Segment(span:phrase.span,phrase:phrase.id),mode:.wait,rate:0.5)
         // Start at the attack. A key played immediately after the sheet
         // closes must count, even if there is a long rest before the phrase.

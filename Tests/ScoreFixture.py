@@ -32,6 +32,16 @@ event=bytes.fromhex("00903c508360803c0000ff2f00")
 single=b"MThd"+bytes.fromhex("000000060000000101e0")+b"MTrk"+len(event).to_bytes(4,"big")+event
 (base/"single.mid").write_bytes(single)
 
+# A single-key timing probe. Each cycle occupies 127 ticks, which does
+# not align with a 10 ms grid. Switch tempo halfway through the run.
+probe=bytearray()
+for i in range(2000):
+    if i==1000:
+        probe+=b"\0\xff\x51\x03"+(625000).to_bytes(3,"big")
+    probe+=bytes([0,0x90,60,127 if i%2 else 45,0,0xb0,64,127,61,0x80,60,0,66,0xb0,64,0])
+probe+=b"\0\xff\x2f\0"
+(base/"clock-probe.mid").write_bytes(single[:18]+len(probe).to_bytes(4,"big")+probe)
+
 # Identical timing and two fixed keys keep the selection check independent
 # of any actual song. A "corrected" short excerpt must lose to the full take.
 def repeated_keys(labels, count):
@@ -81,6 +91,11 @@ with ZipFile(base/"POP909-fixture.zip","w",ZIP_DEFLATED) as z:
     z.writestr("test/POP909/194/194-v2.mid",single)
     z.writestr("../791/791.mid",single)
     z.writestr("test/POP909/123/516.mid",single)
+with ZipFile(base/"exported.zip","w",ZIP_DEFLATED) as z:
+    z.writestr("POP909_001_001.mid",single)
+    z.writestr("POP909_791_063.mid",single)
+    z.writestr("194/POP909_751_751.mid",single)
+(base/"POP909_001_001.mid").write_bytes(single)
 
 # Each member plays the same isolated test note. Its track name independently
 # identifies the member so a wrong result can't pass by returning UI metadata.

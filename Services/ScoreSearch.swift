@@ -48,8 +48,23 @@ struct PopScore:Identifiable,Sendable {
         let text=term.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         return text.hasPrefix("pop909") || (text.hasPrefix("#") && text.dropFirst().first?.isNumber==true)
     }
+    private static let ids=Set(all.map(\.id))
+
+    // An exported path can appear as POP909_001_001.mid. Both numbers
+    // must agree. Don't treat a take number or a suffix as another song.
+    static func midiID(_ name:String)->String? {
+        let file=name.lowercased() as NSString
+        guard ["mid","midi"].contains(file.pathExtension) else {return nil}
+        let stem=file.deletingPathExtension
+        if ids.contains(stem) {return stem}
+        let parts=stem.split(separator:"_",omittingEmptySubsequences:false)
+        guard parts.count==3,parts[0]=="pop909",parts[1]==parts[2] else {return nil}
+        let id=String(parts[1])
+        return ids.contains(id) ? id:nil
+    }
     static func find(_ query:String)->Matches {
         var input=simplified(query).lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
+        if let code=midiID(input) {return Matches(exact:all.filter{$0.id==code})}
         if input.hasPrefix("pop909") {
             input=String(input.dropFirst(6)).trimmingCharacters(in:.whitespacesAndNewlines)
         }
@@ -76,15 +91,13 @@ struct PopScore:Identifiable,Sendable {
     static func files(in root:URL)->[String:URL] {
         let fm=FileManager.default
         let root=root.standardizedFileURL.resolvingSymlinksInPath()
-        let ids=Set(all.map(\.id))
         func entries(_ dir:URL)->[URL] {
             ((try? fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey],
                                          options:.skipsHiddenFiles)) ?? []).sorted{$0.path<$1.path}
         }
         var result=[String:URL]()
         func add(_ file:URL,expected:String?=nil) {
-            let id=file.deletingPathExtension().lastPathComponent
-            guard ids.contains(id),expected==nil || id==expected,["mid","midi"].contains(file.pathExtension.lowercased()),
+            guard let id=midiID(file.lastPathComponent),expected==nil || id==expected,
                   let v=try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]),
                   v.isRegularFile==true,v.isSymbolicLink != true else {return}
             result[id]=file

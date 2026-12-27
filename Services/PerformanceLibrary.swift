@@ -34,9 +34,28 @@ enum LinkedScores {
     }
 
     static func numberedMIDI(_ url:URL)->String? {
-        guard ["mid","midi"].contains(url.pathExtension.lowercased()) else {return nil}
-        let code=url.deletingPathExtension().lastPathComponent
-        return code.count==3 && PopScore.all.contains(where:{$0.id==code}) ? code:nil
+        PopScore.midiID(url.lastPathComponent)
+    }
+
+    // Probe only deliberately labelled files. A bare 001.mid in Downloads
+    // could be any project. Don't enumerate other downloads or use shortcuts.
+    static func exportedMIDIs(in directory:URL)->[URL] {
+        guard let flags=try? directory.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]),
+              flags.isDirectory==true,flags.isSymbolicLink != true else {return []}
+        var files=[URL]()
+        for song in PopScore.all {
+            if Task.isCancelled {break}
+            let stem="POP909_\(song.id)_\(song.id)"
+            for ext in ["mid","midi"] {
+                let url=directory.appendingPathComponent(stem+"."+ext,isDirectory:false)
+                if FileManager.default.fileExists(atPath:url.path),
+                   let attrs=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]),
+                   attrs.isRegularFile==true,attrs.isSymbolicLink != true,!remote(url) {
+                    files.append(url);break
+                }
+            }
+        }
+        return files
     }
 
     // Look up only the conventional package names. Never enumerate the
@@ -333,7 +352,8 @@ struct PerformanceLibrary {
                    home.appendingPathComponent("Music/SheetMusic"),
                    home.appendingPathComponent("Library/Application Support/Ivory/SheetMusic")]
         let music=home.appendingPathComponent("Music")
-        let downloaded=LinkedScores.packages(in:home.appendingPathComponent("Downloads"))
+        let downloads=home.appendingPathComponent("Downloads",isDirectory:true)
+        let downloaded=LinkedScores.exportedMIDIs(in:downloads)+LinkedScores.packages(in:downloads)
         let cloud=LinkedScores.personalCloud(in:home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs"))
         let sources=cloud+downloaded+roots+LinkedScores.packages(in:music)
         let archives=Self.archives(in:music)
@@ -391,6 +411,7 @@ struct PerformanceLibrary {
         var packed=[(String,String,PerformanceItem.Source,Score)]()
         let chosen=Set(linked.map{$0.standardizedFileURL.path})
         var sleeping=[URL]()
+        var embedded=Set<String>()
         func addArchive(_ url:URL) -> Bool {
             if isRemote(url) {
                 if url.lastPathComponent.lowercased().hasPrefix("pop909") || chosen.contains(url.standardizedFileURL.path) {
@@ -398,9 +419,10 @@ struct PerformanceLibrary {
                 }
                 return false
             }
-            guard let zip=try? Self.archive(url) else {return false}
             var added=false
             let namedScores=chosen.contains(url.standardizedFileURL.path)
+            if !namedScores && !embedded.isEmpty && embedded.count==catalog.count {return true}
+            guard let zip=try? Self.archive(url) else {return false}
             var remaining=128*1024*1024
             for path in zip.names.sorted() {
                 if Task.isCancelled {return false}
@@ -408,14 +430,15 @@ struct PerformanceLibrary {
                 guard !path.hasPrefix("/"),!path.contains("\\"),!path.contains(":"),
                       !parts.contains(where:{$0.hasPrefix(".") || $0=="__MACOSX"}),
                       let name=parts.last.map(String.init) else {continue}
-                let leaf=name.lowercased(),code=(leaf as NSString).deletingPathExtension
-                if let item=catalog[code],leaf==code+".mid" || leaf==code+".midi" {
+                let leaf=name.lowercased()
+                if let code=PopScore.midiID(name),let item=catalog[code] {
                     guard parts.count==1 || parts.dropLast().last==Substring(code) || parts.dropLast().last?.lowercased()=="pop909" else {continue}
+                    if !namedScores && embedded.contains(code) {continue}
                     byID[code]=Self.popItem(item,.member(zip,path,item));added=true
                     continue
                 }
                 guard namedScores,!parts.contains(where:{$0.lowercased()=="pop909"}),
-                      !code.allSatisfy(\.isNumber),remaining>0,
+                      !(leaf as NSString).deletingPathExtension.allSatisfy(\.isNumber),remaining>0,
                       (["mid","midi"]+MusicXML.formats).contains((leaf as NSString).pathExtension) else {continue}
                 let stem=(name as NSString).deletingPathExtension
                 let title=HostedScore.query(stem)
@@ -430,6 +453,7 @@ struct PerformanceLibrary {
         }
         var scanned=Set<String>()
         if let personalPack,addArchive(personalPack) {
+            embedded=Set(byID.keys)
             embeddedCount=byID.count
             scanned.insert(personalPack.standardizedFileURL.path)
         }
@@ -440,6 +464,7 @@ struct PerformanceLibrary {
             var collected=false
             if root.pathExtension.lowercased()=="zip" {collected=addArchive(root)}
             else if let code=LinkedScores.numberedMIDI(root),let item=catalog[code] {
+                if !chosen.contains(path) && embedded.contains(code) {continue}
                 if Self.playableFile(root) {
                     seen.insert(root.standardizedFileURL)
                     byID[code]=Self.popItem(item,.pop(root,item));collected=true
@@ -459,6 +484,7 @@ struct PerformanceLibrary {
                     map.merge(PopScore.files(in:folder)){_,new in new}
                 }
                 for (code,url) in map {
+                    if !chosen.contains(path) && embedded.contains(code) {continue}
                     guard let item=catalog[code],Self.playableFile(url) else {continue}
                     seen.insert(url.standardizedFileURL)
                     byID[code]=Self.popItem(item,.pop(url,item));collected=true

@@ -105,7 +105,8 @@ import UniformTypeIdentifiers
     private(set) var audioWaiting=false
     var visualDemo:Bool {audioWaiting && !ready && mode == .show && !original}
     var visualPractice:Bool {!ready && mode == .wait && segment != nil && !original}
-    var loop=false {didSet{if !loop {segment=nil}}}
+    var loop=false {didSet{if !loop {segment=nil;phraseReturn=nil}}}
+    @ObservationIgnored var phraseReturn:(mode:Mode,rate:Double)?
     var segment:Segment? {
         didSet {if segment==nil && oldValue != nil {pedalPlan=fullPedalPlan}}
     }

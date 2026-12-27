@@ -322,7 +322,9 @@ struct PanelView:View {
             if lesson.results.total>0 {
                 action("查看错音和节拍","chart.bar.xaxis"){lesson.openReport()}
             }
-            Button(lesson.loop ? "关闭循环":"启用循环"){lesson.loopButton();close()}
+            if lesson.segment != nil {
+                Button("退出分句练习"){lesson.exitSegment();close()}
+            } else {Button(lesson.loop ? "关闭循环":"启用循环"){lesson.loopButton();close()}}
             note("也可在底部时间轴上拖出一段，单击范围外退出循环。")
         }
     }

@@ -230,14 +230,14 @@ struct ContentView:View {
                     } else if lesson.segment?.phrase != nil {
                         PhraseMenu(lesson:lesson)
                     } else {Text(lesson.segmentName ?? "").font(.callout).foregroundStyle(Color.champagne)}
-                    Tool("xmark","退出分句练习"){lesson.exitSegment()}
+                    if lesson.route != nil || lesson.segment?.phrase==nil {
+                        Tool("xmark","退出分句练习"){lesson.exitSegment()}
+                    }
                 } else if lesson.loop || lesson.choosingEnd {
                     Text(lesson.choosingEnd ? "移到结尾设置 B":"\(Keys.position(lesson.a)) – \(Keys.position(lesson.b))")
                         .font(.caption.monospacedDigit()).foregroundStyle(Color.champagne)
                     Tool("xmark","取消循环"){lesson.cancelLoop()}
-                } else if !lesson.phrases.isEmpty {
-                    let pickup=lesson.phrases.first?.recommended==false
-                    Tool("music.note",lesson.song.isPianoLine ? "练五音":pickup ? "练推荐句":"练第一句","从推荐乐句开始等我弹",lit:true){lesson.firstPhrase()}
+                } else if !lesson.playablePhrases.isEmpty {
                     PhraseMenu(lesson:lesson)
                 } else if lesson.song.study != nil {
                     Tool("ear","听后模仿","先听，再撤掉提示背奏"){lesson.listenThenPlay()}.disabled(!lesson.ready)
@@ -263,7 +263,7 @@ struct ContentView:View {
                 }
                 HStack(spacing:6){
                     panelTool(.speed,"gauge.with.dots.needle.50percent",String(format:"%.2f×",lesson.rate),"播放速度")
-                    panelTool(.loop,"repeat","循环","划定练习乐句",lit:lesson.loop)
+                    panelTool(.loop,"repeat","循环","划定自定循环",lit:lesson.loop && lesson.segment==nil)
                     panelTool(.sound,lesson.volume==0 || lesson.visualDemo ? "speaker.slash":"speaker.wave.2",lesson.visualDemo ? "静音示范":"","音量和伴奏")
                 }.frame(maxWidth:.infinity,alignment:.trailing)
             }

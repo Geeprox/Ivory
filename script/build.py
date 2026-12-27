@@ -315,6 +315,7 @@ def main():
             assert pack(work/"catalog-test.zip",work/NAME)==909
             assert pack(work/"POP909-fixture.zip",work/"filtered.zip")==2
             assert pack(work/"quality",work/"numbered.zip")==1
+            assert pack(work/"exported.zip",work/"merged.zip",work/"POP909_001_001.mid",work/"POP909-fixture.zip")==3
         run(*compiler,"-Onone","-whole-module-optimization",*piano_bridge(),
             "Services/Instrument.swift","Services/Grand.swift","Services/Sequence.swift",
             "Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Phrases.swift","Models/Pedal.swift",
@@ -456,9 +457,9 @@ def main():
             if previous.comment!=MARKER:sys.exit("Unexpected private pack. Inspect the installed app first.")
     personal="--personal-pop" in sys.argv
     if personal:
-        if mode not in ("--verify","--build") or len(sys.argv)!=4 or sys.argv[2]!="--personal-pop":
-            sys.exit("Use --build or --verify followed by --personal-pop <local folder or ZIP>")
-        count=pack(sys.argv[3],work/NAME)
+        if mode not in ("--verify","--build") or len(sys.argv)<4 or sys.argv[2]!="--personal-pop":
+            sys.exit("Use --build or --verify followed by --personal-pop <local folder, ZIP or numbered MIDI> ...")
+        count=pack(sys.argv[3],work/NAME,*sys.argv[4:])
         entry.update(privateScores=count)
         print("Local-only POP909 scores:",count,flush=True)
     if app.exists():

@@ -49,6 +49,22 @@ private actor EditionAudio {
     static func check(_ ok:Bool,_ label:String)throws {
         if !ok {throw ImportError.bad(label)}
     }
+    static func checkRawClock(_ root:URL)throws {
+        let score=try MIDIReader.read(root.appendingPathComponent("clock-probe.mid"))
+        try check(score.notes.count==2000 && score.tempos.count==2 && score.pedalEvents.count==4000,
+                  "MIDI note, tempo or pedal event loss")
+        var worst=0.0
+        for (i,note) in score.notes.enumerated() {
+            let origin=Double(127*min(i,1000))*0.5/480+Double(127*max(0,i-1000))*0.625/480
+            let tick=(i<1000 ? 0.5:0.625)/480
+            let down=score.pedalEvents[i*2],up=score.pedalEvents[i*2+1]
+            try check(note.velocity==(i%2==0 ? 45:127) && down.down && !up.down,"raw touch or pedal state changed")
+            worst=max(worst,abs(note.start-origin),abs(note.end-origin-61*tick),
+                      abs(note.release-origin-127*tick),abs(down.time-origin),abs(up.time-origin-127*tick))
+        }
+        try check(worst<0.000001,"MIDI timing drift across successive events")
+        print("PASS 2000 attacks across a tempo change, full velocity and 4000 pedal transitions, max seconds",worst)
+    }
     static func lookupTests(_ root:URL,_ one:Data)async throws {
         let encoded=MutopiaSearch.url("巴赫 波兰舞曲",offset:10)?.absoluteString ?? ""
         try check(encoded.contains("searchingfor=Polonaise") && encoded.contains("Composer=BachJS") &&
@@ -307,6 +323,7 @@ private actor EditionAudio {
         try check(PopScore.files(in:collection).keys.sorted()==["063","194"],"local collection mapping")
         try check(PopScore.files(in:URL(fileURLWithPath:"SheetMusic/POP909")).count>=3 || !fm.fileExists(atPath:"SheetMusic/POP909/751.mid"),"flat collection")
         let one=try Data(contentsOf:root.appendingPathComponent("single.mid"))
+        try checkRawClock(root)
         try await offline(root,one)
         try await lookupTests(root,one)
         try one.write(to:folder.appendingPathComponent("063.mid"))
@@ -336,6 +353,25 @@ private actor EditionAudio {
                   "linked parent with nested package and loose files")
         try check(PerformanceLibrary(linked:[direct]).search("hh",in:.pop).groups.contains{$0.first.title=="花海"},
                   "link one selected MIDI file")
+        let exported=downloads.appendingPathComponent("POP909_001_001.mid")
+        try one.write(to:exported)
+        try one.write(to:downloads.appendingPathComponent("POP909_063_791.mid"))
+        try fm.createSymbolicLink(at:downloads.appendingPathComponent("POP909_791_791.mid"),withDestinationURL:direct)
+        let flat=LinkedScores.exportedMIDIs(in:downloads)
+        try check(flat==[exported] && PopScore.midiID("POP909_063_791.mid")==nil &&
+                  PopScore.midiID("pop909_909_909.MIDI")=="909" && PopScore.midiID("POP909_910_910.mid")==nil &&
+                  PopScore.midiID("POP909_001_001-v2.mid")==nil,"ignore ambiguous, unrelated or symlinked exports")
+        for source in [PerformanceLibrary(roots:flat),PerformanceLibrary(linked:[exported]),
+                       PerformanceLibrary(linked:[downloads]),PerformanceLibrary(linked:[root.appendingPathComponent("exported.zip")]),
+                       PerformanceLibrary(personalPack:root.appendingPathComponent("merged.zip"))] {
+            guard let hit=source.search("123我爱你",in:.pop).returnItem,
+                  hit.id==source.search("#001",in:.pop).returnItem?.id,
+                  hit.id==source.search(exported.lastPathComponent,in:.pop).returnItem?.id,
+                  hit.id.hasSuffix("pop/001"),try await hit.read().notes.count==1 else {
+                throw ImportError.bad("Exported MIDI lookup or decode failed")
+            }
+        }
+        print("PASS individual, linked, downloaded, archived and embedded double-ID MIDI")
         let opened=try await packed.search("最長的電影",in:.all).groups[0].first.read()
         try check(opened.notes.count==1 && opened.title.hasSuffix("194") && opened.url==nil,"archive read without extraction")
         let jay=packed.search("周杰伦",in:.pop)
@@ -361,6 +397,19 @@ private actor EditionAudio {
         try check(full.pop.count==909 && full.search("",in:.pop).catalogOnly.isEmpty,"full synthetic archive")
         let inside=PerformanceLibrary(personalPack:root.appendingPathComponent("Ivory-Personal-POP909.zip"))
         try check(inside.embeddedCount==909 && inside.pop.count==909 && full.embeddedCount==0,"offline pack count")
+        let privateBank=root.appendingPathComponent("Ivory-Personal-POP909.zip")
+        let auto=PerformanceLibrary(roots:[exported,packURL,collection],personalPack:privateBank,supportsReduction:false)
+        for id in ["001","063","194"] {
+            guard let choice=auto.search("#"+id,in:.pop).returnItem,
+                  try await choice.read().tracks.first?.sourceName=="Piano QA "+id else {
+                throw ImportError.bad("An automatic source shadowed the personal bank")
+            }
+        }
+        let preferred=PerformanceLibrary(linked:[exported],personalPack:privateBank,supportsReduction:false)
+        guard let manual=preferred.search("#001",in:.pop).returnItem,
+              try await manual.read().url?.standardizedFileURL==exported.standardizedFileURL else {
+            throw ImportError.bad("An explicit choice should still override the private bank")
+        }
         let filtered=PerformanceLibrary(personalPack:root.appendingPathComponent("filtered.zip"))
         try check(filtered.embeddedCount==2 && filtered.search("#791",in:.pop).returnItem==nil,"unsafe paths in pack")
         for item in PopScore.all {
@@ -385,6 +434,7 @@ private actor EditionAudio {
             let detached=PerformanceLibrary(personalPack:personal,supportsReduction:false)
             try check(detached.embeddedCount>0 && detached.pop.count==detached.embeddedCount &&
                       detached.local.isEmpty,"private bank without linked libraries")
+            var decodedNotes=0
             for piece in detached.pop {
                 guard let result=detached.search("#"+String(piece.id.suffix(3)),in:.pop).returnItem,
                       result.id==piece.id,result.id==detached.search(piece.title,in:.pop).returnItem?.id,
@@ -393,8 +443,13 @@ private actor EditionAudio {
                 }
                 let music=try await result.read()
                 try check(!music.notes.isEmpty,"private bank playback for "+piece.id)
+                decodedNotes+=music.notes.count
+                if detached.embeddedCount<=12 {
+                    print("Local MIDI",piece.id,music.notes.count,"notes",music.pedalEvents.count,"pedal changes",
+                          music.tempos.count,"tempos",String(format:"%.6f",music.notes.map(\.end).max()!),"last key up")
+                }
             }
-            print("PASS",detached.embeddedCount,"private app scores opened with no linked folders")
+            print("PASS",detached.embeddedCount,"private app scores opened with no linked folders",decodedNotes,"notes")
         }
         for scope in [PerformanceLibrary.Scope.all,.personal,.pop] {
             try check(full.search("默",in:scope).returnItem?.title=="默","prefer full title to 黑色幽默")
