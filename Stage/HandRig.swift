@@ -101,13 +101,71 @@ struct HandRig {
         var indices:MTLBuffer
         var count:Int
         let indexType:MTLIndexType = .uint16
+        // Let the webs between fingers share tension with the palm.
+        // Diffuse only along connected faces, never across two neighbouring
+        // digits. The support fades to zero before reaching the finger pads.
+        private static func webbing(_ skin:inout [Vertex],_ faces:[UInt16]) {
+            // One pass at mesh load, shared by both hands. Lane 0 is
+            // the palm, 1...12 are fingers II–V, 13...15 are the thumb.
+            typealias Weights=SIMD16<Float>
+            var field=[Weights](repeating:.zero,count:skin.count)
+            var gate=[Float](repeating:0,count:skin.count)
+            for (i,v) in skin.enumerated() {
+                let p=v.p/HandRig.scale
+                if p.z < -5.9 || p.z > -0.25 {continue}
+                for k in 0..<4 where v.ids[k]>0 {field[i][Int(v.ids[k])-1]+=v.weights[k]}
+                let d=simd_distance(V3(p.x,p.y,p.z),HandRig.bind[16])
+                let influence=smooth((-p.x-0.16)/0.58)*smooth((-p.z-0.88)/0.87)
+                    * smooth((p.z+4.65)/0.84)*smooth((d-0.37)/0.74)
+                let knuckle=smooth((p.x+1.95)/0.84)*smooth((-p.z-2.8)/0.87)*smooth((p.z+5.2)/0.67)
+                gate[i]=max(knuckle,influence)*smooth((field[i].sum()-0.6)*2.5)
+            }
+            var links=[(Int,Int,Float)](),total=[Float](repeating:0,count:skin.count)
+            for i in faces.indices {
+                let a=Int(faces[i]),b=Int(faces[i%3==2 ? i-2:i+1])
+                guard gate[a]>0 else {continue}
+                let weight=1/max(0.01,simd_distance(skin[a].p,skin[b].p))
+                links.append((a,b,weight));total[a]+=weight
+            }
+            let active=skin.indices.filter{total[$0]>0}
+            var sums=[Weights](repeating:.zero,count:skin.count)
+            for _ in 0..<64 {
+                for (a,b,w) in links {sums[a]+=field[b]*w}
+                for i in active {
+                    field[i]+=(sums[i]/total[i]-field[i])*(0.59*gate[i])
+                    sums[i] = .zero
+                }
+            }
+            for i in active {
+                var v=skin[i],weights=field[i]
+                // Opposition rotates the thumb under the palm. Keep the
+                // dorsal web closer to the palm than the mobile thumb pad.
+                let t=weights[13]+weights[14]+weights[15]
+                let shift=gate[i]*0.84*max(0,1-t)
+                for j in 13...15 {weights[j]*=1-shift}
+                weights[0]+=shift*t
+                for k in 0..<4 {
+                    let best=weights.max()
+                    guard let lane=weights.indices.first(where:{weights[$0]==best}) else {break}
+                    v.ids[k]=UInt32(lane+1);v.weights[k]=best;weights[lane]=0
+                }
+                // Retain four GPU influences. Subtract the fifth weight
+                // before normalizing so the last influence fades through
+                // zero instead of snapping at the rank boundary.
+                let rest=weights.max()
+                v.weights = simd_max(.zero,v.weights-rest)
+                guard v.weights.sum()>0 else {continue}
+                v.weights/=v.weights.sum()
+                skin[i]=v
+            }
+        }
         init(device:MTLDevice,url:URL) throws {
             // The same registered surface, normals and four-bone skin for
             // every installation. Never search the user's machine for rigs.
             let data=try Data(contentsOf:url,options:.mappedIfSafe)
             let error=ImportError.bad("钢琴手部模型数据不完整。")
             guard data.count>=12,data.prefix(4)==Data("IVH1".utf8) else {throw error}
-            let (skin,faces):([Vertex],[UInt16])=try data.withUnsafeBytes { raw in
+            var (skin,faces):([Vertex],[UInt16])=try data.withUnsafeBytes { raw in
                 let n=Int(raw.loadUnaligned(fromByteOffset:4,as:UInt32.self))
                 let count=Int(raw.loadUnaligned(fromByteOffset:8,as:UInt32.self))
                 guard (1...65535).contains(n),count>0,count%3==0,data.count==12+n*44+count*2 else {throw error}
@@ -129,6 +187,7 @@ struct HandRig {
                 guard faces.allSatisfy({Int($0)<n}) else {throw error}
                 return (skin,faces)
             }
+            Self.webbing(&skin,faces)
             guard let v=device.makeBuffer(bytes:skin,length:skin.count*MemoryLayout<Vertex>.stride),
                   let i=device.makeBuffer(bytes:faces,length:faces.count*MemoryLayout<UInt16>.stride) else {throw error}
             vertices=v;indices=i;count=faces.count

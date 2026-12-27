@@ -8,6 +8,42 @@ import MetalKit
         Note(id:2,track:0,pitch:72,velocity:70,start:5.6,end:7,release:7,finger:3),
         Note(id:3,track:0,pitch:74,velocity:70,start:7.2,end:8,release:8,finger:4)]
     static let size=V2(1600,1000)
+    // Measure actual surface strain as well as fingertip placement. Mirror
+    // the shader's dual quaternion blend without the final rigid reflection.
+    static func skinStretch(_ mesh:HandRig.Mesh,_ frame:Performance)->(Float,Float,Int) {
+        let count=mesh.vertices.length/MemoryLayout<HandRig.Vertex>.stride
+        let v=mesh.vertices.contents().bindMemory(to:HandRig.Vertex.self,capacity:count)
+        let faces=mesh.indices.contents().bindMemory(to:UInt16.self,capacity:mesh.count)
+        var peak:Float=0,over=0,web:Float=0
+        for hand in 0...1 where frame.uniforms[5][hand+2]>=0.001 {
+            let joints=(0..<17).map{HandRig.Joint(frame.transforms[hand*17+$0],left:hand==0)}
+            var posed=[V3]()
+            posed.reserveCapacity(count)
+            for i in 0..<count {
+                let vert=v[i],reference=joints[Int(vert.ids.x)].real
+                var q=V4.zero,d=V4.zero
+                for j in 0..<4 {
+                    let bone=joints[Int(vert.ids[j])]
+                    let w=simd_dot(reference,bone.real)<0 ? -vert.weights[j]:vert.weights[j]
+                    q+=bone.real*w;d+=bone.dual*w
+                }
+                let length=simd_length(q)
+                let rotation=simd_quatf(vector:q/length)
+                let shift=(simd_quatf(vector:d/length)*rotation.conjugate).imag*2
+                posed.append(rotation.act(V3(vert.p.x,vert.p.y,vert.p.z))+shift)
+            }
+            for i in 0..<mesh.count {
+                let a=Int(faces[i]),b=Int(faces[i%3==2 ? i-2:i+1])
+                let p=v[a].p,rest=simd_distance(p,v[b].p)
+                guard rest>0.005 else {continue}
+                let ratio=simd_distance(posed[a],posed[b])/rest
+                peak=max(peak,ratio)
+                if p.x < -1 && p.z < -1 && p.z > -4.4 {web=max(web,ratio)}
+                if ratio>2.0 {over+=1}
+            }
+        }
+        return (peak,web,over)
+    }
     static func main() {
         do {try run()} catch {print(error);exit(1)}
     }
@@ -172,7 +208,18 @@ import MetalKit
                 try still(1,"-\(mode.rawValue)-\(pitch)")
             }
         }
-        for (name,pose) in comparisons {input=pose;try still(1,name)}
+        if !comparisons.isEmpty {
+            let began=CFAbsoluteTimeGetCurrent()
+            let mesh=try HandRig.Mesh(device:device,url:URL(fileURLWithPath:"Resources/Pianist.ivh"))
+            print("Mesh setup ms",(CFAbsoluteTimeGetCurrent()-began)*1000)
+            for (name,pose) in comparisons {
+                input=pose
+                let (peak,web,over)=skinStretch(mesh,frame(input.time))
+                print("Stretch",name,peak,"web",web,"over",over)
+                try still(1,name)
+                guard web.isFinite,peak.isFinite,peak<3 else {throw ImportError.bad("Excessive skin stretch "+name)}
+            }
+        }
         print("device",device.name,"frames ready, hand comparisons",comparisons.count/2)
     }
 }
