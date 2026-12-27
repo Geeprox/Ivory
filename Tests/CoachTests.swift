@@ -7,7 +7,13 @@ import Metal
     @MainActor static func checkCoach(_ root:URL) throws {
         func student(_ study:Study,_ mode:Mode = .tempo)->Lesson {
             let app=Lesson(store:nil)
-            app.song=study.score;app.focus=[0];app.ready=true
+            if study.teachesBass {
+                var lesson=BassStudy(study)
+                if study == .harmonize {lesson.chords=[.tonic,.away,.dominant,.tonic]}
+                app.bassStudy=lesson;app.song=lesson.score
+            } else {app.song=study.score}
+            app.oct=study.splitKeys || study.leftOnly ? 3:4
+            app.focus=[0];app.ready=true
             app.studyRun(mode)
             return app
         }
@@ -34,7 +40,7 @@ import Metal
             }
             app.pause(finishing:true);app.assess(finished:true,at:when);app.report=true
         }
-        guard Set(Study.path)==Set(Study.allCases),Study.path.count==28,Study.path.filter(\.isCheckpoint).count==6,
+        guard Set(Study.path)==Set(Study.allCases),Study.path.count==33,Study.path.filter(\.isCheckpoint).count==7,
               Study.middle.following == .pulse,Study.song.following == .staccato,Study.recital.following==nil
         else {throw ImportError.bad("Missing study or broken stable ID")}
         var blocked=[String]()
@@ -50,7 +56,7 @@ import Metal
             if app.independentStudies.contains(study.id)==study.usesPedal {throw ImportError.bad("Independent performance or missing pedal "+study.title)}
         }
         if !blocked.isEmpty {throw ImportError.bad("Unavailable study fingers "+blocked.joined(separator:", "))}
-        for study in [Study.staccato,.heldBass,.broken,.voicing] {
+        for study in [Study.staccato,.heldBass,.broken,.voicing,.bassMap] {
             let app=student(study,.memory)
             perform(app)
             var take=app.results
@@ -79,7 +85,58 @@ import Metal
             trial.finishStudy()
             guard trial.independentStudies.isEmpty else {throw ImportError.bad("Unverified graduation")}
         }
-        print("PASS 28 studies, 6 checkpoints, assigned fingers, keyboard reach, ear preview and unaided performance")
+        print("PASS 33 studies, 7 checkpoints, assigned fingers, keyboard reach, ear preview and unaided performance")
+        for study in [Study.chordColor,.passingTone] {
+            let sample=Lesson(store:nil)
+            sample.load(study.score)
+            guard let exercise=sample.bassStudy,
+                  abs(sample.song.beat(at:sample.time)-Double(4*exercise.bar))<0.001 else {
+                throw ImportError.bad("Selected measure disagrees with initial stage")
+            }
+        }
+        let bench=Lesson(store:nil)
+        bench.load(Study.harmonize.score)
+        bench.ready=true;bench.volume=0
+        guard !bench.hasTwoHands,bench.bassStudy?.needsChoice==0 else {throw ImportError.bad("Hidden left-hand solution")}
+        let melody=bench.notes.map{$0.pitch}
+        bench.startActivity(.memory)
+        guard !bench.playing,!bench.studied else {throw ImportError.bad("Unguided incomplete harmony")}
+        for (i,chord) in [BassStudy.Chord.dominant,.away,.dominant,.away].enumerated() {
+            bench.hearBar(i,chord:chord)
+            guard let excerpt=bench.barPreview,bench.playing,
+                  (excerpt.lowerBound..<excerpt.upperBound).contains(bench.time),
+                  bench.notes.filter({!$0.left}).map(\.pitch)==melody else {throw ImportError.bad("Bar audition")}
+            bench.mark=excerpt.upperBound;bench.tick()
+            guard !bench.playing,bench.barPreview==nil,bench.results.total==0 else {throw ImportError.bad("Leaked bar preview")}
+        }
+        guard bench.bassStudy?.needsChoice==3 else {throw ImportError.bad("Missing cadence feedback")}
+        bench.hearBar(3,chord:.tonic)
+        guard bench.bassStudy?.needsChoice==nil else {throw ImportError.bad("Alternate opening chord rejected")}
+        bench.hearBar(0,melodyOnly:true)
+        guard bench.stage.notes.allSatisfy({!$0.left}) else {throw ImportError.bad("Melody audition included left hand")}
+        bench.startActivity(.memory)
+        guard !bench.melodyPreview,bench.part == .both,bench.targets.contains(where:{$0.left}) else {throw ImportError.bad("Lost bass after preview")}
+        perform(bench);bench.finishStudy()
+        guard bench.independentStudies.contains(Study.harmonize.id) else {throw ImportError.bad("Complete harmony not credited")}
+        for pattern in BassStudy.Pattern.allCases {
+            let demo=student(.bassPattern,.show)
+            demo.hearBar(1,pattern:pattern)
+            let counts:[BassStudy.Pattern:Int]=[.bass:4,.fifth:8,.block:12,.broken:16]
+            guard demo.notes.filter(\.left).count==counts[pattern],demo.motion?.limitedNotes.isEmpty==true,
+                  demo.cues.allSatisfy({demo.studyKeys($0) != nil}) else {throw ImportError.bad("Unplayable pattern "+pattern.rawValue)}
+            demo.pause()
+        }
+        for key in 0..<12 {
+            for p in 60...71 {
+                let options=MajorHarmony.choices(tonic:key,pitch:p)
+                guard options.allSatisfy({$0.pitches.last!<p && $0.pitches.contains(where:{$0%12==p%12})}) else {
+                    throw ImportError.bad("Chord spelling or register")
+                }
+            }
+        }
+        guard MajorHarmony.choices(tonic:0,pitch:64).map(\.name)==["C","Am","Em"],
+              MajorHarmony.choices(tonic:0,pitch:66).isEmpty else {throw ImportError.bad("Chord choices")}
+        print("PASS left-hand workshop: four patterns, unchanged right hand, alternative harmony, cadence and independent test")
         let app=student(.together)
         app.oct=3
         guard app.studyKeys(app.cues[0])=="A + Q",app.studyKeys(app.cues[7])=="K + I" else {throw ImportError.bad("Keyboard hand labels")}
@@ -685,7 +742,7 @@ import Metal
         check(lesson.targets.count==10 && lesson.muted==[0] && lesson.phrases.count==4,"piano staves only")
         check(lesson.pedalPlan.recorded && lesson.pedalPlan.events.count==4,"written pedal")
         lesson.selectVersion(.line)
-        check(lesson.notes.map(\.pitch)==[65,64,62,65,64,62],"upper staff melody")
+        check(lesson.notes.map(\.pitch)==[65,64,62,65,64,62] && lesson.canExploreChords,"upper staff melody")
         lesson.toggleFocus(2,solo:true)
         check(lesson.notes.map(\.pitch)==[67,67],"solo lower staff")
         lesson.defaultTracks()
@@ -695,6 +752,17 @@ import Metal
         lesson.ready=true
         lesson.firstPhrase()
         check(lesson.segment?.span.count==1 && lesson.pedalPlan.recorded,"practice a measure")
+        let start=lesson.lower,end=lesson.upper,number=lesson.segmentName
+        check(number=="第 1 句 / 4" && lesson.practiceList.map(\.id)==[0,2] && lesson.adjacentPhrase(0,forward:true)==2,
+              "stable phrase numbers, skip silent left measures")
+        lesson.changePart(.both)
+        check(lesson.segmentName==number && lesson.lower==start && lesson.upper==end && lesson.playing,"switch hands inside one bar")
+        lesson.changePart(.right)
+        check(lesson.segment != nil && lesson.targets.allSatisfy{!$0.left} && !lesson.canExploreChords,"right staff chord is not a single melody")
+        lesson.startActivity(.tempo)
+        check(lesson.playing && lesson.mode == .tempo && lesson.part == .right && lesson.segmentName==number,"one click follow")
+        lesson.changePart(.left)
+        check(lesson.segmentName==number && lesson.lower==start && lesson.upper==end && lesson.targets.allSatisfy{$0.left},"return to left hand")
         lesson.pause()
         print("Printed melody, pedal, solo, restore, hands and phrase practice passed")
         if FileManager.default.fileExists(atPath:MIDIReader.nightURL.path) {
@@ -718,6 +786,7 @@ import Metal
             try checkWaitingDemo(root)
             try checkDirectPractice(root)
             try checkSourceStage(root)
+            try testPrintedMusic(root)
             if ProcessInfo.processInfo.environment["IVORY_COACH_DEBUG"]=="1" {return}
             try checkReading(root)
             try checkImportedOverlap()
@@ -814,7 +883,6 @@ import Metal
         let fixed=Motion(hard,fixed:Set(hard.map(\.id)),simplify:true)
         precondition(fixed.omitted.isEmpty && fixed.reassigned.isEmpty && fixed.apply(hard).map(\.finger)==[5,4,1])
         print("Shared chord and fixed-finger protection passed")
-        try testPrintedMusic(root)
         let covers=HostedScore.nearby(nil,recent:[],lessons:URL(fileURLWithPath:"Lessons"))
             .filter{$0.lastPathComponent.hasSuffix("-钢琴改编.mid") || $0.lastPathComponent.hasSuffix("-旋律版.mid") || $0.lastPathComponent.hasSuffix("-曲谱版.mid") || $0.lastPathComponent.hasSuffix("-演奏版.mid") || $0.lastPathComponent.hasSuffix("-和声版.mid") || $0.lastPathComponent.hasSuffix("-校订版.mid")}
         let chosen=Set(Lesson.preferredCovers(covers))

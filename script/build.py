@@ -310,6 +310,11 @@ def main():
         return ["-import-objc-header","Services/Grand.h",obj]
     if mode in ["--scores","--hosted","--editions"]:
         run("/usr/bin/python3","-B","Tests/ScoreFixture.py",work)
+        if mode=="--scores":
+            from PersonalScores import pack, NAME
+            assert pack(work/"catalog-test.zip",work/NAME)==909
+            assert pack(work/"POP909-fixture.zip",work/"filtered.zip")==2
+            assert pack(work/"quality",work/"numbered.zip")==1
         run(*compiler,"-Onone","-whole-module-optimization",*piano_bridge(),
             "Services/Instrument.swift","Services/Grand.swift","Services/Sequence.swift",
             "Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Phrases.swift","Models/Pedal.swift",
@@ -442,13 +447,30 @@ def main():
                 sys.exit("Historical edition verification failed")
     if hashlib.sha256((root/"Resources/Pianist.ivh").read_bytes()).hexdigest()!="11ffae2a0856b2a5b6d70521a6f3f6f00e8158f924ca8d25e72a4d7839663387":
         sys.exit("Unexpected hand mesh. Check Resources/HandSource.txt")
-    if app.is_symlink():sys.exit("unexpected bundle path")
+    from PersonalScores import NAME, MARKER, pack
+    private=app/"Contents/Resources"/NAME
+    if app.is_symlink() or private.is_symlink():sys.exit("unexpected bundle path")
+    if (root/"Resources"/NAME).exists():sys.exit("Personal scores must stay outside shared Resources")
+    if private.exists():
+        with zipfile.ZipFile(private) as previous:
+            if previous.comment!=MARKER:sys.exit("Unexpected private pack. Inspect the installed app first.")
+    personal="--personal-pop" in sys.argv
+    if personal:
+        if mode not in ("--verify","--build") or len(sys.argv)!=4 or sys.argv[2]!="--personal-pop":
+            sys.exit("Use --build or --verify followed by --personal-pop <local folder or ZIP>")
+        count=pack(sys.argv[3],work/NAME)
+        entry.update(privateScores=count)
+        print("Local-only POP909 scores:",count,flush=True)
     if app.exists():
         old=plistlib.loads((app/"Contents/Info.plist").read_bytes())
         if old["CFBundleIdentifier"]!="studio.dailybits.Ivory":sys.exit("Unrelated app")
         stop()
     res=app/"Contents/Resources"
     res.mkdir(exist_ok=True,parents=True)
+    if personal:
+        shutil.copyfile(work/NAME,private)
+    elif private.exists():
+        private.unlink()  # Only the marked build product. Never change the original library.
     # Retire only the known, previously packaged local evaluation copy.
     # Leave its source and any other user-owned files alone.
     legacy=res/"Hand.glb"

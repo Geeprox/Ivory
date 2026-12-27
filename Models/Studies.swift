@@ -8,6 +8,8 @@ enum Study:Int,CaseIterable,Identifiable {
     case middle,rightFive,leftFive,rightScale,leftScale,together,pedal,change,song
     case pulse,echo,rest,steps,intervals,alternating,heldBass,staccato,triads,inversion
     case waltz,broken,voicing,counterpoint,sixEight,offbeat,minor,threeTwo,recital
+    // Append only. Progress is keyed by ID, not the order of the course.
+    case bassMap,chordColor,passingTone,bassPattern,harmonize
     var id:Int {rawValue}
     var title:String {
         switch self {
@@ -20,6 +22,11 @@ enum Study:Int,CaseIterable,Identifiable {
         case .pedal:return "听见延音"
         case .change:return "换踏板"
         case .song:return "右手五指 · 折返练习"
+        case .bassMap:return "听低音，找落点"
+        case .chordColor:return "同一个音，两种和声"
+        case .passingTone:return "经过音要换和弦吗"
+        case .bassPattern:return "从根音到分解和弦"
+        case .harmonize:return "给新旋律配左手"
         default:return drill.title
         }
     }
@@ -34,15 +41,22 @@ enum Study:Int,CaseIterable,Identifiable {
         case .pedal:return "右脚跟落地。弹下 C4 再踩住右踏板，松开拇指听余音。看到抬起提示后松脚，听声音收住。"
         case .change:return "保持旧踏板，弹出新音后马上抬脚，手指还按着时再次踩下。比较低音有没有混成一团。"
         case .song:return "右手拇指放在 D4，小指放在 A4。从拇指走到小指，再回到中指。让每次触键都一样轻。"
+        case .bassMap:return "C 大调，每小节先弹一个低音。和弦的根音是给它取名的音。左手 5、2、1 指分别放在 C、F、G 上。听第三小节的 G 怎样回到 C。"
+        case .chordColor:return "选第 4 小节，比较 C 和 F。旋律音 C 在两个和弦里都有。听哪一个更像句号。I、IV、V 表示从音阶第 1、4、5 级起的和弦。"
+        case .passingTone:return "听第三小节的 B、A、G。A 只在弱拍经过，左手可以保持 G 和弦。先试每小节一次，再判断有没有必要多换一次。"
+        case .bassPattern:return "和弦不变，比较四种弹法。先把根音弹稳，再加五度。柱式把三个音一起弹，分解把它们拆开。换和弦时整只手移过去，左手比右手轻。"
+        case .harmonize:return "先听右手，找强拍和长音。点小节，为它选 C、F 或 G，试着让最后一小节听起来安稳。整句连起来听，再合手背奏。"
         default:return drill.guide
         }
     }
     var usesPedal:Bool {self == .pedal || self == .change || self == .recital}
     var splitKeys:Bool {
-        [.together,.alternating,.heldBass,.waltz,.broken,.voicing,.counterpoint,.threeTwo,.recital].contains(self)
+        teachesBass || [.together,.alternating,.heldBass,.waltz,.broken,.voicing,.counterpoint,.threeTwo,.recital].contains(self)
     }
+    var teachesBass:Bool {[Study.bassMap,.chordColor,.passingTone,.bassPattern,.harmonize].contains(self)}
     var leftOnly:Bool {self == .leftFive || self == .leftScale}
     var score:Score {
+        if teachesBass {return BassStudy(self).score}
         let up=[60,62,64,65,67,69,71,72]
         let five=Array(up.prefix(5))
         let pitches:[Int]
@@ -94,12 +108,13 @@ enum Study:Int,CaseIterable,Identifiable {
 }
 
 enum CourseLevel:Int,CaseIterable,Identifiable {
-    case beginning,reading,coordination,harmony,voices,performance
+    case beginning,reading,coordination,harmony,accompaniment,voices,performance
     var id:Int {rawValue}
-    var title:String {["从零开始","读谱与触键","双手协调","和声与踏板","声部与节拍","独立演奏"][id]}
+    var title:String {["从零开始","读谱与触键","双手协调","和声与踏板","左手伴奏","声部与节拍","独立演奏"][id]}
     var goal:String {
         ["找准中央 C，听过一小句后能模仿。","能从谱上认出相邻音和跳进，保持拍子。","双手独立，旋律与低音各有时值。",
-         "把和弦连起来，听清换踏后和声的变化。","在不同节奏里听清主声部，也能听见另一条线。",
+         "把和弦连起来，听清换踏后和声的变化。","只给右手旋律，自己选左手的低音、和弦和节奏。",
+         "在不同节奏里听清主声部，也能听见另一条线。",
          "自己设计力度与呼吸，撤掉画面后完整演奏。"][id]
     }
     var lessons:[Study] {
@@ -108,6 +123,7 @@ enum CourseLevel:Int,CaseIterable,Identifiable {
         case .reading:return [.steps,.rest,.intervals,.song,.staccato]
         case .coordination:return [.alternating,.heldBass,.rightScale,.leftScale,.together]
         case .harmony:return [.triads,.inversion,.broken,.pedal,.change]
+        case .accompaniment:return [.bassMap,.chordColor,.passingTone,.bassPattern,.harmonize]
         case .voices:return [.waltz,.sixEight,.offbeat,.voicing,.counterpoint]
         case .performance:return [.minor,.threeTwo,.recital]
         }
@@ -123,7 +139,7 @@ extension Study {
 
     // Small, original motor and ear-training drills. Beats are quarter
     // notes, including in compound meter. Hands have independent releases.
-    private struct Drill {
+    fileprivate struct Drill {
         let title:String,guide:String,bpm:Double,meter:String
         var notes=[Note](),pedal=[PedalEvent]()
         init(_ title:String,_ guide:String,_ bpm:Double,_ meter:String="4/4") {
@@ -261,6 +277,100 @@ extension Study {
         default:preconditionFailure("Basic studies use their original fixed fingerings")
         }
         return d
+    }
+}
+
+/// Four-bar ear and harmony exercises. The melody is independent of the
+/// learner's choices. Only these original exercises generate a new left part.
+struct BassStudy {
+    enum Chord:String,CaseIterable {
+        case tonic="C",away="F",dominant="G"
+        var root:Int {self == .tonic ? 48:self == .away ? 53:55}
+        var pitches:[Int] {[root,root+4,root+7]}
+        var tones:String {pitches.map{String(Keys.name($0).dropLast())}.joined(separator:" ")}
+        var degree:String {self == .tonic ? "I":self == .away ? "IV":"V"}
+        func contains(_ pitch:Int)->Bool {pitches.contains{$0%12==pitch%12}}
+    }
+    enum Pattern:String,CaseIterable {
+        case bass="根音",fifth="根音＋五度",block="柱式",broken="分解"
+    }
+    let study:Study
+    var chords:[Chord?]
+    var bar:Int
+    var pattern:Pattern
+    init(_ study:Study) {
+        self.study=study
+        chords=study == .harmonize ? Array(repeating:nil,count:4):[.tonic,.away,.dominant,.tonic]
+        bar=study == .chordColor ? 3:study == .passingTone ? 2:0
+        switch study {
+        case .chordColor,.passingTone:pattern = .block
+        case .bassPattern:pattern = .broken
+        default:pattern = .bass
+        }
+    }
+    // Strong or sustained pitches to harmonize. The passing A on beat 2
+    // has no harmonic obligation. A sustained G may take either I or V.
+    func anchors(_ i:Int)->[Int] {
+        if study == .harmonize {return [[67],[69,72],[71,67],[72]][i]}
+        return [[64,67],[69,65],[71,67],[72]][i]
+    }
+    var focusTones:String {anchors(bar).map{String(Keys.name($0).dropLast())}.joined(separator:" · ")}
+    func fits(_ i:Int)->Bool {
+        guard let chord=chords[i] else {return false}
+        return anchors(i).allSatisfy(chord.contains)
+    }
+    var needsChoice:Int? {
+        guard study == .harmonize else {return nil}
+        return chords.indices.first{!fits($0) || ($0==3 && chords[$0] != .tonic)}
+    }
+    var hearing:String {
+        if study == .bassPattern {
+            switch pattern {
+            case .bass:return "第一拍给出根音，听满四拍"
+            case .fifth:return "第一拍弹根音，第三拍加五音"
+            case .block:return "三个音一起轻轻落下"
+            case .broken:return "一拍一个音，根音、三音、五音、三音"
+            }
+        }
+        guard let selected=chords[bar] else {return "听旋律，选一个能托住 "+focusTones+" 的和弦"}
+        if let outside=anchors(bar).first(where:{!selected.contains($0)}) {
+            return String(Keys.name(outside).dropLast())+" 不在 "+selected.rawValue+" 和弦里，换一个听听"
+        }
+        switch bar {
+        case 3:return selected == .tonic ? "旋律 C 和低音 C 一起落稳":"F 也含 C，想听到句号再试 C"
+        case 2:return study == .harmonize ? "B 和 G 都在 G 和弦里，听它怎样走向结尾":"弱拍的 A 经过，左手不用换"
+        case 1:return "F 和弦让旋律暂时离开主和弦"
+        default:return study == .harmonize ? "C 和 G 都含 G，听哪个更像开头":"E 和 G 都在 C 和弦里"
+        }
+    }
+    var score:Score {
+        var drill=Study.Drill(study.title,study.guide,72)
+        for i in chords.indices {
+            let beat=Double(i*4)
+            let main=anchors(i)
+            let passing=i==2 && study != .harmonize
+            let fingers=[64:1,65:2,67:3,69:4,71:5,72:5]
+            drill.strike(beat,main[0],fingers[main[0]]!,main.count==1 ? 3.75:passing ? 0.94:1.93,75)
+            if passing {drill.strike(beat+1,69,4,0.94,64)}
+            if main.count==2 {drill.strike(beat+2,main[1],fingers[main[1]]!,1.86,70)}
+            guard let chord=chords[i] else {continue}
+            let tones=chord.pitches
+            switch pattern {
+            case .bass:
+                let finger=chord == .tonic ? 5:chord == .away ? 2:1
+                drill.strike(beat,chord.root,finger,3.72,54,left:true)
+            case .fifth:
+                drill.strike(beat,tones[0],5,1.87,54,left:true)
+                drill.strike(beat+2,tones[2],1,1.56,47,left:true)
+            case .block:
+                for k in 0..<3 {drill.strike(beat,tones[k],[5,3,1][k],3.54,k==0 ? 50:44,left:true)}
+            case .broken:
+                for (j,k) in [0,1,2,1].enumerated() {
+                    drill.strike(beat+Double(j),tones[k],[5,3,1][k],j==3 ? 0.65:0.94,j==0 ? 54:46,left:true)
+                }
+            }
+        }
+        return drill.make(study)
     }
 }
 

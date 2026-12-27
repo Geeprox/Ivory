@@ -359,6 +359,10 @@ private actor EditionAudio {
         print("Two linked libraries, legacy folder, duplicate and removal passed")
         let full=PerformanceLibrary(linked:[root.appendingPathComponent("catalog-test.zip")])
         try check(full.pop.count==909 && full.search("",in:.pop).catalogOnly.isEmpty,"full synthetic archive")
+        let inside=PerformanceLibrary(personalPack:root.appendingPathComponent("Ivory-Personal-POP909.zip"))
+        try check(inside.embeddedCount==909 && inside.pop.count==909 && full.embeddedCount==0,"offline pack count")
+        let filtered=PerformanceLibrary(personalPack:root.appendingPathComponent("filtered.zip"))
+        try check(filtered.embeddedCount==2 && filtered.search("#791",in:.pop).returnItem==nil,"unsafe paths in pack")
         for item in PopScore.all {
             let byTitle=full.search(item.title,in:.pop)
             let byID=full.search("#"+item.id,in:.pop)
@@ -367,6 +371,30 @@ private actor EditionAudio {
             }
             let decoded=try await pick.read()
             try check(decoded.tracks.first?.sourceName=="Piano QA "+item.id && decoded.notes.count==1,"wrong synthetic ZIP member "+item.id)
+            guard let offline=inside.search(item.title,in:.pop).returnItem,offline.practiceEntry,
+                  offline.id==inside.search("#"+item.id,in:.pop).returnItem?.id,
+                  try await offline.read().tracks.first?.sourceName=="Piano QA "+item.id else {
+                throw ImportError.bad("Wrong offline selection "+item.id)
+            }
+        }
+        print("PASS 909 synthetic personal pack members opened offline by title and number")
+        // For a private build, open only the signed app's bank. No sibling folders or
+        // user-linked libraries should be able to mask a missing or unreadable MIDI.
+        let personal=URL(fileURLWithPath:"Ivory.app/Contents/Resources/Ivory-Personal-POP909.zip")
+        if fm.fileExists(atPath:personal.path) {
+            let detached=PerformanceLibrary(personalPack:personal,supportsReduction:false)
+            try check(detached.embeddedCount>0 && detached.pop.count==detached.embeddedCount &&
+                      detached.local.isEmpty,"private bank without linked libraries")
+            for piece in detached.pop {
+                guard let result=detached.search("#"+String(piece.id.suffix(3)),in:.pop).returnItem,
+                      result.id==piece.id,result.id==detached.search(piece.title,in:.pop).returnItem?.id,
+                      result.practiceEntry,!result.needsAnalysis else {
+                    throw ImportError.bad("Private bank lookup failed for "+piece.id)
+                }
+                let music=try await result.read()
+                try check(!music.notes.isEmpty,"private bank playback for "+piece.id)
+            }
+            print("PASS",detached.embeddedCount,"private app scores opened with no linked folders")
         }
         for scope in [PerformanceLibrary.Scope.all,.personal,.pop] {
             try check(full.search("默",in:scope).returnItem?.title=="默","prefer full title to 黑色幽默")

@@ -56,7 +56,9 @@ final class Delegate:NSObject,NSApplicationDelegate {
                 Button("循环当前乐句"){lesson.section()}.keyboardShortcut("l")
                 Button("练习记录"){lesson.openReport()}.keyboardShortcut("r")
                 Divider()
-                ForEach(Mode.allCases,id:\.self){mode in Button(mode.rawValue){lesson.changeMode(mode)}}
+                ForEach(Mode.allCases,id:\.self){mode in Button(mode.rawValue){lesson.startActivity(mode)}}
+                Button("左手伴奏入门"){lesson.load(Study.bassMap.score)}.disabled(lesson.loading)
+                Toggle("88 键全景",isOn:Binding(get:{lesson.overview},set:{lesson.overview=$0}))
                 Divider()
                 Button(lesson.immersive ? "显示控制栏":"专注模式"){lesson.immersive.toggle()}.keyboardShortcut("i")
             }

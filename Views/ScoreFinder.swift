@@ -138,7 +138,9 @@ struct ScoreFinder:View {
             if let library {
                 Group {
                     switch scope {
-                    case .pop:Text("\(library.pop.count) 首可练 · 目录 \(PopScore.all.count) 首")
+                    case .pop:
+                        Text("\(library.pop.count) / \(PopScore.all.count) 首可练")
+                        if library.embeddedCount>0 {Text("内置 \(library.embeddedCount)")}
                     case .songs where !scanningSongs:Text("本机 \(library.songCount) 首歌曲")
                     case .all where scanningSongs:ProgressView().controlSize(.small).help("正在整理本机歌曲")
                     case .classic:Text("\(library.onlineCount) 份已索引")
@@ -156,25 +158,22 @@ struct ScoreFinder:View {
                 }.buttonStyle(.plain).help(downloadedOnly ? "显示全部古典谱":"只看离线可用的乐谱")
                 .accessibilityValue(downloadedOnly ? "已选择":"未选择")
             }
-            Menu {
-                Button("刷新曲库"){resetResults();refresh+=1}
-                if lesson.scoreHousehold || FileManager.default.fileExists(atPath:SongRecording.jobs.path) {
-                    Toggle("显示家庭 KTV 已有录音",isOn:$lesson.scoreHousehold)
-                }
-                if !lesson.scoreLinks.isEmpty {
-                    Menu("取消关联") {
-                        ForEach(lesson.scoreLinks,id:\.path) {url in
-                            Button((url.path as NSString).abbreviatingWithTildeInPath) {
-                                if lesson.setScoreLinks(lesson.scoreLinks.filter{$0.path != url.path}) {
-                                    cancel();refresh+=1
-                                } else {error="无法保存谱库位置，原有关联已保留。"}
-                            }
+            if scope.needsRecordings && (lesson.scoreHousehold || FileManager.default.fileExists(atPath:SongRecording.jobs.path)) {
+                Toggle("家庭 KTV",isOn:$lesson.scoreHousehold).controlSize(.small)
+            }
+            if !lesson.scoreLinks.isEmpty {
+                Menu("取消关联") {
+                    ForEach(lesson.scoreLinks,id:\.path) {url in
+                        Button((url.path as NSString).abbreviatingWithTildeInPath) {
+                            if lesson.setScoreLinks(lesson.scoreLinks.filter{$0.path != url.path}) {
+                                cancel();refresh+=1
+                            } else {error="无法保存谱库位置，原有关联已保留。"}
                         }
                     }
-                }
-            } label:{Image(systemName:"ellipsis.circle")}
-                .menuStyle(.borderlessButton).fixedSize()
-                .accessibilityLabel("管理谱库")
+                }.menuStyle(.borderlessButton).fixedSize()
+            }
+            Button{resetResults();refresh+=1}label:{Image(systemName:"arrow.clockwise")}
+                .buttonStyle(.plain).help("刷新曲库").accessibilityLabel("刷新曲库")
             Button("完成"){close()}.keyboardShortcut(.cancelAction)
         }
     }

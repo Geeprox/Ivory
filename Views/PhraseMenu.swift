@@ -12,7 +12,7 @@ struct PhraseMenu:View {
             if current != nil {
                 Tool("chevron.left","上一句"){if let previous {lesson.practicePhrase(previous)}}.disabled(previous==nil)
             }
-            Tool("list.bullet","逐句学","选择要学的钢琴乐句",lit:true){open.toggle()}
+            Tool("list.bullet",lesson.segmentName ?? "逐句学",lesson.segmentName ?? "选择要学的钢琴乐句",lit:true){open.toggle()}
                 .popover(isPresented:$open,arrowEdge:.top) {
                     VStack(alignment:.leading,spacing:12) {
                         HStack{
@@ -20,7 +20,7 @@ struct PhraseMenu:View {
                             Spacer()
                             Text("\(choices.count) 句 · \(choices.reduce(0){$0+$1.span.count}) \(lesson.song.isPianoLine ? "个音":"组落键")").foregroundStyle(.secondary)
                             if let i=lesson.bookmark,let rank=choices.firstIndex(where:{$0.id==i}),i != current {
-                                Button("继续第 \(rank+1) 句"){choose(i)}
+                                Button("继续第 \(number(i,rank)) 句"){choose(i)}
                             }
                         }
                         if lesson.offersSelection {
@@ -36,7 +36,7 @@ struct PhraseMenu:View {
                                     ForEach(Array(choices.enumerated()),id:\.element.id) {rank,phrase in
                                         Button{choose(phrase.id)} label:{
                                             HStack(spacing:12){
-                                                Text(String(format:"%02d",rank+1)).foregroundStyle(Color.champagne)
+                                                Text(String(format:"%02d",number(phrase.id,rank))).foregroundStyle(Color.champagne)
                                                 Text(Keys.position(phrase.time)).foregroundStyle(.secondary)
                                                 Text(phrase.preview).lineLimit(1)
                                                 Spacer()
@@ -72,6 +72,9 @@ struct PhraseMenu:View {
                 Tool("chevron.right","下一句"){if let next {lesson.practicePhrase(next)}}.disabled(next==nil)
             }
         }
+    }
+    private func number(_ id:Int,_ rank:Int)->Int {
+        (lesson.preferRepeated && lesson.offersSelection ? rank:id)+1
     }
     func choose(_ i:Int){open=false;lesson.practicePhrase(i)}
 }

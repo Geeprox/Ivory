@@ -4,7 +4,8 @@ import QuartzCore
 extension Lesson {
     var offersSelection:Bool {phrases.contains{$0.reinforced} && phrases.contains{!$0.reinforced}}
     var practiceList:[Phrase] {
-        preferRepeated && offersSelection ? phrases.filter(\.reinforced):phrases
+        let selected=preferRepeated && offersSelection ? phrases.filter(\.reinforced):phrases
+        return part == .both ? selected:selected.filter{!$0.span.isEmpty}
     }
     func adjacentPhrase(_ id:Int,forward:Bool)->Int? {
         let list=practiceList
@@ -108,7 +109,7 @@ extension Lesson {
         rebuild()
     }
     func firstPhrase() {
-        if !song.isAudio || song.isCover,let first=phrases.first(where:{$0.recommended}) ?? phrases.first {practicePhrase(first.id);return}
+        if !song.isAudio || song.isCover,let first=practiceList.first(where:{$0.recommended}) ?? practiceList.first {practicePhrase(first.id);return}
         route=nil
         pause();save()
         notice=nil;original=false;mode = .wait;version=song.isPianoLine ? .line:.playable;part = .both
@@ -120,14 +121,14 @@ extension Lesson {
         else if !cues.isEmpty {begin(Segment(span:0..<min(5,cues.count),phrase:nil),mode:.wait,rate:0.5)}
     }
     func practicePhrase(_ index:Int,mode:Mode = .wait,rate:Double=0.5) {
-        guard phrases.indices.contains(index) else {return}
+        guard phrases.indices.contains(index),!phrases[index].span.isEmpty else {return}
         route=nil
         let phrase=phrases[index]
         if part == .both {
             bookmark=index
             store?.set(index,forKey:"phrase."+editKey)
         }
-        begin(Segment(span:phrase.span,phrase:index),mode:mode,rate:rate)
+        begin(Segment(span:phrase.span,phrase:index,preservedRange:phrase.scoreRange),mode:mode,rate:rate)
     }
     func practiceAround(_ point:Review.Point) {
         guard cues.indices.contains(point.id) else {return}

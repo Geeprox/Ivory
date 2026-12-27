@@ -181,7 +181,10 @@ struct Review {
         } else if study == .heldBass || study == .broken {
             let long=cues.flatMap(\.notes).filter{$0.end-$0.start>1.8}.compactMap(held)
             if long.contains(where:{$0<0.76}) {expressionTip=study == .heldBass ? "让左手低音留到第四拍":"右手长音保持到小节末"}
-        } else if study == .voicing || study == .recital {
+        } else if study == .bassMap {
+            let bass=cues.flatMap(\.notes).filter(\.left).compactMap(held)
+            if bass.contains(where:{$0<0.74}) {expressionTip="把低音留到第四拍，再松手换下一个根音"}
+        } else if study == .voicing || study == .recital || study.teachesBass {
             // A fixed-velocity computer keyboard gives no evidence of
             // balance. Compare only simultaneous attacks on dynamic inputs.
             let pairs=cues.compactMap{cue -> Int? in

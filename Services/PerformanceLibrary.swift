@@ -292,6 +292,7 @@ struct PerformanceLibrary {
     }
     private(set) var local=[PerformanceItem]()
     private(set) var pop=[PerformanceItem]()
+    private(set) var embeddedCount=0
     private(set) var recordings=[PerformanceItem]()
     private let shelf:ScoreShelf
     private let discovered:[HostedScore]
@@ -320,8 +321,9 @@ struct PerformanceLibrary {
     }
     private var titles=[String:PopScore]()
 
-    // The project can also be run from /Applications. The user's music
-    // library stays outside the bundle and is never copied into the app.
+    // A private build can travel without the original library. Shared builds
+    // have no such resource. User-linked editions still participate in ranking.
+    static var privatePack:URL? {Bundle.main.url(forResource:"Ivory-Personal-POP909",withExtension:"zip")}
     static func onlineIndex()async->Self {Self()}
     static func current(source:URL?,recent:[String],linked:[URL])async->Self {
         let base=Bundle.main.bundleURL.deletingLastPathComponent()
@@ -337,7 +339,7 @@ struct PerformanceLibrary {
         let archives=Self.archives(in:music)
         let found=HostedScore.nearby(source,recent:recent,lessons:base.appendingPathComponent("Lessons"))
         let night=MIDIReader.nightURL
-        return Self(files:found,roots:sources+archives,linked:linked,
+        return Self(files:found,roots:sources+archives,linked:linked,personalPack:privatePack,
                     garage:FileManager.default.isReadableFile(atPath:night.path) ? night:nil)
     }
     // AudioFileOpenURL may stall on an unavailable audio service. Never put
@@ -374,7 +376,7 @@ struct PerformanceLibrary {
         defer {try? handle.close()}
         return (try? handle.read(upToCount:4))==Data("MThd".utf8)
     }
-    init(files:[URL]=[],roots:[URL]=[],linked:[URL]=[],garage:URL?=nil,recordings:[SongRecording]=[],canAnalyze:Bool=true,
+    init(files:[URL]=[],roots:[URL]=[],linked:[URL]=[],personalPack:URL?=nil,garage:URL?=nil,recordings:[SongRecording]=[],canAnalyze:Bool=true,
          shelf:ScoreShelf = .shared,supportsReduction:Bool=ScoreHands.available,
          isRemote:(URL)->Bool=LinkedScores.remote) {
         self.shelf=shelf
@@ -427,6 +429,10 @@ struct PerformanceLibrary {
             return added
         }
         var scanned=Set<String>()
+        if let personalPack,addArchive(personalPack) {
+            embeddedCount=byID.count
+            scanned.insert(personalPack.standardizedFileURL.path)
+        }
         for root in roots+linked {
             if Task.isCancelled {return}
             let path=root.standardizedFileURL.path

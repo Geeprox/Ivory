@@ -203,6 +203,11 @@ import UniformTypeIdentifiers
     var original=false
     var listeningStem=false
     var curriculum=false
+    var bassStudy:BassStudy?
+    var barPreview:Range<Double>?
+    var melodyPreview=false
+    private(set) var hasTwoHands=false
+    private(set) var canExploreChords=false
     var completed=Set<Int>()
     var independentStudies=Set<Int>()
     var earPreview=false
@@ -276,8 +281,8 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var monitor:Any?
     @ObservationIgnored private var nonce=0
 
-    var lower:Double {loop ? a:0}
-    var upper:Double {loop ? b:song.duration}
+    var lower:Double {barPreview?.lowerBound ?? (loop ? a:0)}
+    var upper:Double {barPreview?.upperBound ?? (loop ? b:song.duration)}
     var memory:Bool {mode == .memory || earPreview}
     var handTitle:String {
         if part != .both {return part.rawValue}
@@ -293,11 +298,11 @@ import UniformTypeIdentifiers
         let amount=route?.current == .fewer ? 3:fade && mode != .show ? min(4,results.consecutive/8):0
         let running=playing && !original && mode != .wait && countIn==0 && listening==nil
         let clock=running ? StageClock(origin:mark,host:beatClock,speed:rate,limit:upper,timing:phraseClock):nil
-        return StageInput(time:time,notes:memory ? []:targets,motion:motion,pressed:pressed,
+        return StageInput(time:time,notes:memory ? []:melodyPreview ? targets.filter{!$0.left}:targets,motion:motion,pressed:pressed,
                           targets:waiting?.pitches ?? [],camera:camera,room:room,
                           opacity:memory || amount>=2 ? 0:amount==1 ? opacity*0.45:opacity,zoom:zoom,lead:lead,
                           rolls:rolls && !memory && amount<3,numbers:numbers && !memory && amount<2,
-                          hints:hints && !memory && amount<4,names:names && !memory && amount<3,pan:pan,solfege:solfege,labelsOn:rollLabels,follow:follow,overview:overview,part:part,interval:loop ? a..<b:nil,
+                          hints:hints && !memory && amount<4,names:names && !memory && amount<3,pan:pan,solfege:solfege,labelsOn:rollLabels,follow:follow,overview:overview,part:melodyPreview ? .right:part,interval:barPreview ?? (loop ? a..<b:nil),
                           numberAll:song.study != nil && (!playing || waiting != nil),clock:clock)
     }
     var next:Cue? { waiting ?? cues.first(where:{$0.time>=time-0.073 && $0.time<upper}) }
@@ -498,6 +503,7 @@ import UniformTypeIdentifiers
             source?.enableRate=true
             source?.prepareToPlay()
         }
+        bassStudy=score.study.flatMap{$0.teachesBass ? BassStudy($0):nil}
         song=score;ready=false;loading=false;focus=score.initialTracks;recordedRegister=false;preferRepeated=true
         // Library recordings may simply be named original.wav. Do not
         // reopen them as unnamed raw files through Recent.
@@ -545,6 +551,7 @@ import UniformTypeIdentifiers
         rate=1;loop=false;a=0;b=score.duration;pan=0;zoom=1;choosingEnd=false
         if let study=score.study {
             oct=study.leftOnly || study.splitKeys ? 3:4
+            if let bassStudy {time=score.time(beat:Double(bassStudy.bar*4))}
             rollLabels=true;rolls=true;hints=true;names=true;numbers=true;opacity=0.90;fade=false
             follow=true;overview=false;camera = .player;lead=3.4
         }
@@ -654,16 +661,21 @@ import UniformTypeIdentifiers
         let plan=Motion(notes,fixed:fixed,simplify:version == .playable && song.study==nil,maxSpan:song.study==nil ? technique.reach.width:7.05,
                         pedalEvents:song.pedalEvents)
         notes=plan.apply(notes)
+        hasTwoHands=notes.contains{$0.left} && notes.contains{!$0.left}
         targets=notes.filter(part.accepts)
-        cues=Cue.group(targets)
+        let projectHand=song.canPhrase && part != .both
+        cues=Cue.group(projectHand ? notes:targets)
         if let printed=song.printed {phrases=Phrase.notated(cues,bars:printed.bars)}
-        else if !song.isAudio && !song.isCover && version == .line,let position=Score.fivePosition(targets) {
-            phrases=Phrase.make(cues,start:targets[position.lowerBound].start)
+        else if !song.isAudio && !song.isCover && version == .line,let position=Score.fivePosition(notes) {
+            phrases=Phrase.make(cues,start:notes[position.lowerBound].start)
         }
         else {phrases=song.canPhrase ? Phrase.make(cues,start:song.exerciseTime):[]}
-        if song.skippedAttacks != nil && part == .both && version == .line {
+        if song.skippedAttacks != nil && version == .line {
             Phrase.reinforce(&phrases,cues:cues)
         }
+        if projectHand {(cues,phrases)=Phrase.select(part,from:cues,phrases:phrases,duration:song.duration)}
+        canExploreChords=song.study==nil && !cues.isEmpty && cues.allSatisfy{$0.notes.count==1} &&
+            (part != .left || version == .line)
         if startPractice {positionForPractice()}
         if let segment,segment.span.upperBound>cues.count || segment.span.isEmpty ||
             segment.span.lowerBound<0 || !((a..<b).contains(cues[segment.span.lowerBound].time)) ||
@@ -685,7 +697,11 @@ import UniformTypeIdentifiers
         if voicesEnabled && sound.isEmpty {
             for note in Voicing.perform(notes,song) {voiced[note.id]=note}
         }
-        if version == .original && mode == .show {
+        if mode == .show && part != .both {
+            // Demonstration must match the visible hand. During practice the
+            // omitted hand still plays along with the learner.
+            sound=targets.map{voiced[$0.id] ?? $0}
+        } else if version == .original && mode == .show {
             sound+=song.notes.filter{focus.contains($0.track)}
         } else {
             sound+=notes.filter{mode == .show || !part.accepts($0)}.map{mode == .show ? voiced[$0.id] ?? $0:$0}
@@ -808,6 +824,7 @@ import UniformTypeIdentifiers
         results=Practice();savedCount=0;startTime=time;waiting=nil;mistake=nil
     }
     func changeMode(_ new:Mode) {
+        if new != .show && needsHarmony() {return}
         route=nil
         guard !targets.isEmpty || new == .show else {return}
         if let study=song.study,study.usesPedal {changePedal(new == .show ? .auto:.manual)}
@@ -815,7 +832,6 @@ import UniformTypeIdentifiers
         if time>=upper-0.033 {time=lower}
         if new == .wait {play()}
     }
-    func changePart(_ new:Part) {route=nil;if song.canPhrase {loop=false};part=new;rebuild()}
     func changeRate(_ value:Double) {
         if mode != .wait && results.total>0 && rate != value {results.interrupted=true}
         let now=CACurrentMediaTime()
@@ -855,6 +871,7 @@ import UniformTypeIdentifiers
         if playing {pause();save()} else {play()}
     }
     func pause(finishing:Bool=false) {
+        barPreview=nil;melodyPreview=false
         earPreview=false
         auditionID+=1
         stopListening()
@@ -892,7 +909,8 @@ import UniformTypeIdentifiers
         let pianoTracks=version == .original ? Set(song.tracks.filter{$0.instrument == .piano}.map(\.id)):focus
         let solo = !original && mode == .show && !micLive && stream.allSatisfy{focus.contains($0.track) && pianoTracks.contains($0.track)}
         phraseClock=solo ? demonstrationClock:PhraseClock()
-        sequenced = ready && solo && audio.sequence(stream,plan:pedalPlan,start:time,rate:rate,automatic:pedalMode == .auto,within:lower..<upper,timing:phraseClock)
+        let audible=melodyPreview ? stream.filter{!$0.left}:stream
+        sequenced = ready && solo && audio.sequence(audible,plan:pedalPlan,start:time,rate:rate,automatic:pedalMode == .auto,within:lower..<upper,timing:phraseClock)
         if !sequenced && !visualDemo {phraseClock=PhraseClock()}
         if sequenced {beatClock=CACurrentMediaTime()}
         playing=true
@@ -971,6 +989,7 @@ import UniformTypeIdentifiers
         var attacks=[Note]()
         while cursor<stream.count && stream[cursor].start<=t && stream[cursor].start<upper {
             let n=stream[cursor];cursor+=1
+            if melodyPreview && n.left {continue}
             let isPiano=focus.contains(n.track) && (version != .original || song.tracks[n.track].instrument == .piano)
             let lift=isPiano ? n.end:n.release
             if lift>t {attacks.append(n);sounding[n.id]=lift}
@@ -984,7 +1003,9 @@ import UniformTypeIdentifiers
         }
         if t>=upper {
             let echo=earPreview
+            let excerpt=barPreview
             pause(finishing:true);save()
+            if let excerpt {time=excerpt.lowerBound;return}
             if echo {studyRun(.memory);return}
             if let segment,mode == .show {begin(segment,mode:.wait,rate:rate,keepTail:true)}
             else if loop && segment==nil {time=a;resetPractice();play(keepTail:true)}

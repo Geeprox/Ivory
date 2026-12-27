@@ -7,6 +7,27 @@ struct Phrase:Identifiable {
     let preview:String
     let recommended:Bool
     var reinforced=false
+    var scoreRange:Range<Double>?
+
+    /// Filter after grouping so a slightly rolled chord cannot become the
+    /// first note of a different phrase when switching hands. Empty phrases
+    /// keep their score numbers but are skipped by the navigation controls.
+    static func select(_ hand:Part,from all:[Cue],phrases:[Phrase],duration:Double)->([Cue],[Phrase]) {
+        var selected=[Cue](),offsets=[0]
+        for cue in all {
+            let group=cue.notes.filter(hand.accepts)
+            if let first=group.first {selected.append(Cue(time:first.start,notes:group))}
+            offsets.append(selected.count)
+        }
+        let filtered=phrases.map {phrase -> Phrase in
+            let span=offsets[phrase.span.lowerBound]..<offsets[phrase.span.upperBound]
+            let preview=selected[span].prefix(5).compactMap{$0.notes.last?.label}.joined(separator:"  ")
+            let bounds=Segment(span:phrase.span,phrase:phrase.id).bounds(all,duration:duration)
+            return Phrase(id:phrase.id,span:span,time:phrase.time,preview:preview+(span.count>5 ? " …":""),
+                          recommended:phrase.recommended,reinforced:phrase.reinforced,scoreRange:bounds)
+        }
+        return (selected,filtered)
+    }
 
     // Require independent occurrences, not overlapping windows in one trill.
     // Use the detected register before teaching adaptations. Every note in
@@ -107,9 +128,11 @@ struct Segment {
     let span:Range<Int>
     let phrase:Int?
     var drill=false
+    var preservedRange:Range<Double>?
     /// Start after the preceding chord and end strictly before the next attack.
     /// Leave enough real time for the last release when the phrase ends in a rest.
     func bounds(_ cues:[Cue],duration:Double)->Range<Double> {
+        if let preservedRange {return preservedRange}
         let i=span.lowerBound,j=span.upperBound
         let prev=i>0 ? (cues[i-1].notes.map(\.start).max()!+0.012):0
         let next=j<cues.count ? cues[j].time-0.006:duration

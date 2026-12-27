@@ -111,7 +111,9 @@ extension Lesson {
         }
     }
     var studied:Bool {
-        guard let study=song.study,mode != .show,!loop,part == .both,results.wrong==0,results.missed==0,
+        guard let study=song.study,bassStudy?.needsChoice==nil,
+              study != .harmonize || (bassStudy?.study == study && hasTwoHands),
+              mode != .show,!loop,part == .both,results.wrong==0,results.missed==0,
               results.hits==song.notes.count else {return false}
         return !study.usesPedal || (pedalMode == .manual && pedalMisses==0 && pedalHits==pedalPlan.events.count)
     }
@@ -137,6 +139,7 @@ extension Lesson {
     }
     func studyRun(_ mode:Mode) {
         guard let study=song.study else {return}
+        if mode != .show && needsHarmony() {return}
         route=nil;notice=nil;pause();save();report=false
         part = .both;loop=false;time=0;original=false
         self.mode=mode

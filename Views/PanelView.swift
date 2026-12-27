@@ -10,7 +10,6 @@ struct PanelView:View {
             case .pedal:pedal
             case .compare:comparison
             case .library:library
-            case .practice:practice
             case .scene:scene
             case .tracks:tracks
             case .hands:hands
@@ -41,8 +40,6 @@ struct PanelView:View {
     var library:some View {
         Group {
             heading("曲库")
-            action("找歌曲与乐谱…","magnifyingglass"){lesson.findScore()}
-            action("导入乐谱、MIDI 或歌曲…","folder.badge.plus"){lesson.browse()}
             Picker("歌曲导入",selection:$lesson.songMode) {
                 ForEach(SongMode.allCases,id:\.self){Text($0.rawValue).tag($0)}
             }
@@ -60,7 +57,6 @@ struct PanelView:View {
             if lesson.song.isCover {
                 action("导出钢琴改编 MIDI…","square.and.arrow.up"){lesson.exportCover()}
             }
-            action("从中央 C 开始 · 课程","book"){lesson.pause();lesson.curriculum=true}
             if FileManager.default.fileExists(atPath:PianoStems.vocalSong.path) {
                 action("夜的第七章 · 从有人声原曲提取","waveform"){lesson.open(PianoStems.vocalSong,separate:true)}
             }
@@ -136,49 +132,12 @@ struct PanelView:View {
             }
         }
     }
-    var practice:some View {
-        Group {
-            heading("练习方式")
-            ForEach(Mode.allCases,id:\.self){mode in
-                let explain=[Mode.show:"先看双手怎么弹",.wait:"弹对再继续，可以逐个按和弦",.tempo:"按节拍跟弹，记录提前和延迟",.memory:"仅听伴奏，隐藏手和音符"]
-                Button {close();lesson.changeMode(mode)}label:{
-                    HStack(spacing:12) {
-                        Image(systemName:lesson.mode==mode ? "checkmark.circle.fill":"circle").foregroundStyle(Color.champagne)
-                        Text(mode.rawValue).frame(width:46,alignment:.leading)
-                        note(explain[mode] ?? "")
-                        Spacer(minLength:0)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }
-            Divider()
-            if lesson.song.study==nil && !lesson.song.isPianoLine {
-            Picker("编排",selection:Binding(get:{lesson.version},set:lesson.selectVersion)){
-                ForEach(Arrangement.allCases.filter{(!lesson.song.isAudio && !lesson.song.isCover) || $0 != .original},id:\.self){Text($0.rawValue).tag($0)}
-            }
-            }
-            if let study=lesson.song.study {note(study.guide)}
-            Toggle("每连续弹对 8 个音，减少一层提示",isOn:$lesson.fade)
-            if lesson.song.isAudio {
-                Divider()
-                action(lesson.song.isCover ? "练第一句":"从五音短句开始","play.circle"){lesson.firstPhrase()}
-            }
-            if lesson.song.isNight {
-                Divider()
-                action("第一课 · 前奏的五个音","play.circle"){lesson.beginner()}
-                action("钢琴进入  00:43","pianokeys"){lesson.pianoLesson(high:false)}
-                action("高音回应  00:45","music.note"){lesson.pianoLesson(high:true)}
-            }
-            if lesson.song.isCover {note("钢琴主线只保留旋律，入门旋律还会减少密集落键。双手改编加上低音与和声。")}
-            else if lesson.song.isPianoLine {note("只练分离出的钢琴主线。分离与指法均有误差，建议先对照试听。")}
-            else if lesson.song.study==nil {note("钢琴主线只奏选中音轨的一条旋律。请在音轨里选钢琴。双手改编删减宽和弦，原始分轨保留全部音符。")}
-        }
-    }
     var scene:some View {
         Group {
             heading("琴台视角")
             Picker("镜头",selection:$lesson.camera){ForEach(CameraMode.allCases,id:\.self){Text($0.rawValue).tag($0)}}.pickerStyle(.segmented).labelsHidden()
             Toggle("跟随声部，提前调整左右视野",isOn:$lesson.follow)
-            Toggle("88 键全景",isOn:$lesson.overview)
+            Toggle("连续弹对 8 个音，减少一层提示",isOn:$lesson.fade)
             HStack{Text("远近");Slider(value:$lesson.zoom,in:0.55...1.35);Button("复位"){lesson.pan=0;lesson.zoom=1;lesson.follow=true;lesson.overview=false}}
             HStack{Text("横移");Slider(value:$lesson.pan,in:-23...28).onChange(of:lesson.pan){lesson.follow=false;lesson.overview=false}}
             Picker("空间",selection:$lesson.room) {ForEach(Room.allCases,id:\.self){Text($0.rawValue).tag($0)}}
@@ -198,7 +157,17 @@ struct PanelView:View {
     }
     var tracks:some View {
         Group{
-            heading("音轨")
+            heading("音轨与编排")
+            if !lesson.song.isPianoLine {
+                Picker("编排",selection:Binding(get:{lesson.version},set:lesson.selectVersion)){
+                    ForEach(Arrangement.allCases.filter{(!lesson.song.isAudio && !lesson.song.isCover) || $0 != .original},id:\.self){Text($0.rawValue).tag($0)}
+                }.pickerStyle(.segmented).labelsHidden()
+            }
+            if lesson.song.isNight {
+                action("第一课 · 前奏的五个音","play.circle"){lesson.beginner()}
+                action("钢琴进入  00:43","pianokeys"){lesson.pianoLesson(high:false)}
+                action("高音回应  00:45","music.note"){lesson.pianoLesson(high:true)}
+            }
             if let sheet=lesson.song.printed {
                 if lesson.version == .line,let lane=sheet.order.first(where:lesson.focus.contains) {
                     note("主线来自「"+lesson.song.tracks[lane].name+"」。点其他声部的「独奏」可切换。")
@@ -233,7 +202,7 @@ struct PanelView:View {
                         }
                     }
                 }.padding(.trailing,9)
-            }.frame(height:min(375,CGFloat(lesson.song.tracks.count)*44))
+            }.frame(height:min(lesson.song.isNight ? 190:292,CGFloat(lesson.song.tracks.count)*44))
             HStack {
                 Button("恢复默认"){lesson.defaultTracks()}
                 Spacer()
@@ -246,11 +215,8 @@ struct PanelView:View {
     }
     var hands:some View {
         Group{
-            heading("分手练习")
-            Picker("",selection:Binding(get:{lesson.part},set:lesson.changePart)) {
-                ForEach(Part.allCases,id:\.self){Text($0.rawValue).tag($0)}
-            }.pickerStyle(.segmented).labelsHidden()
-            note("蓝色是左手，金色是右手。拇指为 1，小指为 5。跟弹时，另一只手由 Ivory 演奏。")
+            heading("指法与手型")
+            note("左手蓝，右手金。拇指为 1，小指为 5。")
             Divider()
             if let study=lesson.song.study {
                 Text("本课固定指法").bold()

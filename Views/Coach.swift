@@ -77,17 +77,17 @@ struct Curriculum:View {
                         }.menuStyle(.borderlessButton)
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
-            }.frame(height:310)
+            }.frame(height:338)
         }.padding(25).frame(width:650)
     }
 }
 
 extension CourseLevel {
     var transfer:String {
-        ["","","先分手，再合回第一句","听低音，连好换踏","突出主声部，听见另一条线","分句练完，撤掉提示整曲演奏"][rawValue]
+        ["","","先分手，再合回第一句","听低音，连好换踏","","突出主声部，听见另一条线","分句练完，撤掉提示整曲演奏"][rawValue]
     }
     var repertoire:[HostedScore] {
-        let ids=[[],[],["2062"],["202","468"],["203","504","550"],["295","1778","569"]][rawValue]
+        let ids=[[],[],["2062"],["202","468"],[],["203","504","550"],["295","1778","569"]][rawValue]
         return ids.compactMap{id in HostedScore.mutopia.first{$0.id=="mutopia/"+id}}
     }
 }
@@ -112,12 +112,19 @@ struct StudyCoach:View {
     @Bindable var lesson:Lesson
     var study:Study
     @State private var showingGuide=false
+    private var selectedBar:BassStudy? {
+        guard var exercise=lesson.bassStudy else {return nil}
+        if lesson.barPreview==nil {
+            exercise.bar=min(3,max(0,Int((lesson.song.beat(at:lesson.time)+0.0001)/4)))
+        }
+        return exercise
+    }
     var body:some View {
         VStack(spacing:10) {
-            if !lesson.playing {
+            if !lesson.playing || lesson.barPreview != nil {
                 let reminder=lesson.nextReview(for:study)
                 HStack(spacing:8) {
-                    Text(reminder?.topic ?? study.aim).font(.system(size:14,weight:.medium))
+                    Text(reminder?.topic ?? study.aim).font(.system(size:14,weight:.medium)).lineLimit(1).minimumScaleFactor(0.87)
                     Button {showingGuide.toggle()} label:{Image(systemName:"info.circle")}
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                         .accessibilityLabel("练习要点与按键")
@@ -125,30 +132,19 @@ struct StudyCoach:View {
                             VStack(alignment:.leading,spacing:10) {
                                 Text(study.guide).lineSpacing(4)
                                 if study.usesPedal {Text("按住 ⇧ 踩踏板，松开抬脚。")}
-                                if study.splitKeys {Text("左手  A S D F G H J K\n右手  Q W E R T Y U I")}
+                                if study.splitKeys {Text("左手  A S D F G H J K"+(study.teachesBass ? " L":"")+"\n右手  Q W E R T Y U I")}
                                 else {Text("A S D F G H J K   ·   C\(lesson.oct) – C\(lesson.oct+1)")}
                             }.fixedSize(horizontal:false,vertical:true).padding(16).frame(width:282)
                         }
                 }
-                HStack(spacing:16) {
-                    Button("看示范"){lesson.studyRun(.show)}
-                    let passed=lesson.completed.contains(study.id)
-                    let independent=study.isCheckpoint && (lesson.steady[String(study.id)] ?? 0)>=1 && !lesson.independentStudies.contains(study.id)
-                    let revisit=reminder?.passed != nil
-                    Button(revisit ? "隔天复测":independent ? "独奏检验":passed ? "跟节拍":study == .echo ? "听后模仿":"等我弹"){
-                        if let reminder,revisit {lesson.rate=reminder.speed;lesson.studyRun(.tempo)}
-                        else if independent {lesson.rate=1;lesson.studyRun(.memory)}
-                        else if study == .echo && !passed {lesson.listenThenPlay()}
-                        else {lesson.studyRun(passed ? .tempo:.wait)}
-                    }.buttonStyle(.borderedProminent)
-                    Menu {
-                        Button("等我弹"){lesson.studyRun(.wait)}
-                        Button("跟节拍"){lesson.studyRun(.tempo)}
-                        Button("听后模仿"){lesson.listenThenPlay()}
-                        Button("撤掉提示独奏"){lesson.studyRun(.memory)}
-                    }label:{Image(systemName:"ellipsis.circle")}
-                        .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("练习方式")
-                }.disabled(!lesson.ready)
+                if let practice=selectedBar {
+                    BassBench(lesson:lesson,practice:practice)
+                }
+                if let reminder,reminder.passed != nil {
+                    Button("隔天复测"){lesson.rate=reminder.speed;lesson.studyRun(.tempo)}
+                } else if study.isCheckpoint && (lesson.steady[String(study.id)] ?? 0)>=1 && !lesson.independentStudies.contains(study.id) {
+                    Button("独奏检验"){lesson.rate=1;lesson.studyRun(.memory)}
+                }
             } else if lesson.mode == .show {
                 if lesson.earPreview {Text("先听，预备拍后再弹")}
                 else if let cue=lesson.next {
@@ -162,7 +158,7 @@ struct StudyCoach:View {
                 } else {Text("听余音")}
             }
         }.font(.callout).padding(.horizontal,21).padding(.vertical,12)
-            .frame(maxWidth:456).background(.black.opacity(0.68),in:RoundedRectangle(cornerRadius:16))
+            .frame(maxWidth:study.teachesBass ? 476:424).background(.black.opacity(0.72),in:RoundedRectangle(cornerRadius:16))
     }
 }
 

@@ -6,7 +6,7 @@ extension Color {
     static let milk=Color(red:1,green:0.956,blue:0.893)
 }
 enum Panel: String,Identifiable {
-    case library,tracks,practice,scene,keyboard,speed,loop,sound,hands,pedal,compare
+    case library,tracks,scene,keyboard,speed,loop,sound,hands,pedal,compare
     var id:String{rawValue}
 }
 struct Tool:View {
@@ -117,6 +117,9 @@ struct ContentView:View {
                 PanelView(lesson:lesson,panel:p,close:{panel=nil}).preferredColorScheme(.dark)
             }
     }
+    private var divider:some View {
+        Rectangle().fill(.white.opacity(0.18)).frame(width:1,height:17).padding(.horizontal,5)
+    }
     private var header:some View {
         HStack(alignment:.center,spacing:12) {
             Button{panel = .library}label:{
@@ -134,7 +137,7 @@ struct ContentView:View {
                             Text("♩ \(lesson.song.tempo(at:lesson.time).bpm, specifier:"%.1f")")
                             Text("·")
                             Text(lesson.song.study != nil ? "固定指法":lesson.version.rawValue+((lesson.song.printed?.fingers.isEmpty==false && lesson.version != .line) ? " · 谱面与建议指法":" · 建议指法"))
-                        }.font(.system(size:11,weight:.medium)).monospacedDigit().foregroundStyle(.white.opacity(0.72))
+                        }.font(.system(size:11,weight:.medium)).lineLimit(1).monospacedDigit().foregroundStyle(.white.opacity(0.72))
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).help("曲库与最近打开的歌曲")
@@ -142,28 +145,23 @@ struct ContentView:View {
                     PanelView(lesson:lesson,panel:.library,close:{panel=nil}).preferredColorScheme(.dark)
                 }
             Spacer(minLength:4)
-            HStack(spacing:6) {
-                Tool("music.note.list","读谱","听辨、读谱与分步练习",lit:lesson.route != nil){lesson.openDesk()}.disabled(!lesson.ready)
-                Tool("book","课程","打开钢琴课程",lit:lesson.song.study != nil){lesson.pause();lesson.curriculum=true}
-                if lesson.micEnabled || !lesson.devices.isEmpty {
-                    panelTool(.keyboard,lesson.micEnabled ? "mic.fill":"pianokeys",lesson.micLive ? (lesson.micNote.map(Keys.name) ?? "听琴"):"MIDI","麦克风、电钢琴与电脑键盘",lit:true)
-                }
-                Tool("magnifyingglass","找谱","搜索歌曲与乐谱  ⌘F",lit:lesson.song.isAudio){lesson.findScore()}
+            HStack(spacing:3) {
+                Tool("magnifyingglass","找谱","搜索歌曲与乐谱  ⌘F"){lesson.findScore()}
                 Tool("folder.badge.plus","导入","导入乐谱、MIDI 或歌曲  ⌘O"){lesson.browse()}
-                Menu {
-                    Button("琴键与输入",systemImage:"pianokeys"){panel = .keyboard}
-                    Button("音轨与伴奏",systemImage:"slider.horizontal.3"){panel = .tracks}
-                    Button("视角与提示",systemImage:"camera.viewfinder"){panel = .scene}
-                    Divider()
-                    Toggle("88 键全景",isOn:$lesson.overview)
-                    Button("专注模式",systemImage:"arrow.up.left.and.arrow.down.right"){lesson.immersive=true}
-                    Button("练习记录",systemImage:"chart.bar.xaxis"){lesson.openReport()}
-                } label:{Image(systemName:"ellipsis.circle").font(.system(size:18)).frame(width:34,height:32)}
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("更多设置")
-                    .popover(isPresented:Binding(get:{panel == .tracks || panel == .scene ||
-                        (panel == .keyboard && !lesson.micEnabled && lesson.devices.isEmpty)},set:{if !$0 {panel=nil}})){
-                        if let panel {PanelView(lesson:lesson,panel:panel,close:{self.panel=nil}).preferredColorScheme(.dark)}
-                    }
+                divider
+                Tool("book","课程","打开钢琴课程",lit:lesson.song.study != nil){lesson.pause();lesson.curriculum=true}
+                Tool("music.note.list","读谱","听辨、读谱与分步练习",lit:lesson.route != nil){lesson.openDesk()}.disabled(!lesson.ready)
+                Tool("chart.bar.xaxis","练习记录  ⌘R"){lesson.openReport()}
+                divider
+                panelTool(.keyboard,lesson.micEnabled ? "mic.fill":"pianokeys",
+                          lesson.micLive ? (lesson.micNote.map(Keys.name) ?? "听琴"):lesson.devices.isEmpty ? "":"MIDI",
+                          "琴键与输入",lit:lesson.micEnabled || !lesson.devices.isEmpty)
+                if lesson.song.study==nil {
+                    panelTool(.tracks,"slider.horizontal.3","","音轨与编排")
+                }
+                panelTool(.scene,"camera.viewfinder","","视角与提示")
+                Tool("rectangle.split.3x1","","88 键全景",lit:lesson.overview){lesson.overview.toggle()}
+                Tool("arrow.up.left.and.arrow.down.right","专注模式  ⌘I"){lesson.immersive=true}
             }.fixedSize()
         }.padding(.horizontal,32).padding(.top,35)
     }
@@ -186,7 +184,7 @@ struct ContentView:View {
     }
     private var transport:some View {
         VStack(spacing:9) {
-            HStack(spacing:14) {
+            HStack(spacing:6) {
                 if lesson.song.study?.usesPedal != false || lesson.pedalMode != .off || !lesson.pedalPlan.events.isEmpty {
                     PedalStrip(lesson:lesson){panel = .pedal}
                         .popover(isPresented:Binding(get:{panel == .pedal},set:{if !$0 {panel=nil}})) {
@@ -208,58 +206,46 @@ struct ContentView:View {
                     .accessibilityLabel("伴奏和弦 "+chord.symbol+"  "+chord.tones)
                 }
                 Spacer(minLength:0)
-            if lesson.segment != nil {
-                HStack(spacing:12) {
-                    Text(lesson.segmentName ?? "").monospacedDigit().foregroundStyle(Color.champagne)
+                if lesson.canExploreChords {ChordExplorer(lesson:lesson)}
+                if lesson.hasTwoHands && lesson.route==nil {
+                    HandSwitch(lesson:lesson)
+                }
+                panelTool(.hands,"hand.raised.fingers.spread","","指法与手型")
+                if lesson.song.isPianoLine {
+                    panelTool(.compare,"waveform",lesson.original ? lesson.playerName:"对照","原曲、分离钢琴与教学钢琴",lit:lesson.original)
+                } else if lesson.song.isAudio {
+                    Tool("waveform","原曲",lesson.original ? "切回钢琴改编":"对照原曲",lit:lesson.original){lesson.compare()}
+                } else if lesson.song.study==nil && lesson.version != .line && lesson.song.tracks.count>lesson.focus.count {
+                    Tool("pianokeys.inverse","独奏","只听教学音轨",lit:lesson.pianoOnly){lesson.togglePiano()}
+                }
+                if lesson.segment != nil {
                     if lesson.segmentNeedsCheck && !lesson.memory {
-                        Button{panel = .compare} label:{Image(systemName:"ear").foregroundStyle(Color.champagne)}.help("本句有不确定的音，先听分离钢琴")
+                        Tool("ear","核听本句"){panel = .compare}
+                            .popover(isPresented:Binding(get:{panel == .compare && !lesson.song.isPianoLine},set:{if !$0 {panel=nil}})){
+                                PanelView(lesson:lesson,panel:.compare,close:{panel=nil}).preferredColorScheme(.dark)
+                            }
                     }
                     if let route=lesson.route {
-                        Button("重新开始"){lesson.rehearse(route.current)}
-                    } else {
-                        Button("听示范"){lesson.retry(.show)}
-                        Button("跟节拍"){lesson.retry(.tempo)}
-                    }
-                    Button("退出"){lesson.exitSegment()}
-                }.buttonStyle(.plain).font(.callout)
-                    .padding(.horizontal,14).padding(.vertical,6).background(.black.opacity(0.72),in:Capsule())
-            } else if lesson.loop || lesson.choosingEnd {
-                HStack(spacing:13){
-                    Image(systemName:"repeat")
-                    Text(lesson.choosingEnd ? "已定起点，移到结尾后设置 B":"\(Keys.position(lesson.a)) – \(Keys.position(lesson.b))").monospacedDigit()
-                    Button("取消"){lesson.cancelLoop()}
-                }.font(.caption).foregroundStyle(Color.champagne).buttonStyle(.plain)
-                    .padding(.horizontal,14).padding(.vertical,6).background(.black.opacity(0.72),in:Capsule())
-            }
-                if !lesson.phrases.isEmpty {
-                    if lesson.segment==nil {
-                        let pickup=lesson.phrases.first?.recommended==false
-                        Tool("music.note",lesson.song.isPianoLine ? "练五音":pickup ? "练推荐句":"练第一句",lesson.song.isPianoLine ? "从五音短句开始等我弹":pickup ? "从推荐乐句开始等我弹":"从乐谱第一句开始等我弹",lit:true){lesson.firstPhrase()}
-                    }
+                        Tool("arrow.counterclockwise",route.current.rawValue,"重新开始这一步"){lesson.rehearse(route.current)}
+                    } else if lesson.segment?.phrase != nil {
+                        PhraseMenu(lesson:lesson)
+                    } else {Text(lesson.segmentName ?? "").font(.callout).foregroundStyle(Color.champagne)}
+                    Tool("xmark","退出分句练习"){lesson.exitSegment()}
+                } else if lesson.loop || lesson.choosingEnd {
+                    Text(lesson.choosingEnd ? "移到结尾设置 B":"\(Keys.position(lesson.a)) – \(Keys.position(lesson.b))")
+                        .font(.caption.monospacedDigit()).foregroundStyle(Color.champagne)
+                    Tool("xmark","取消循环"){lesson.cancelLoop()}
+                } else if !lesson.phrases.isEmpty {
+                    let pickup=lesson.phrases.first?.recommended==false
+                    Tool("music.note",lesson.song.isPianoLine ? "练五音":pickup ? "练推荐句":"练第一句","从推荐乐句开始等我弹",lit:true){lesson.firstPhrase()}
                     PhraseMenu(lesson:lesson)
-                    if lesson.segment==nil && (!lesson.song.isAudio || lesson.song.isCover) {
-                        let melody=lesson.version == .line || (lesson.song.isCover && lesson.version == .easy)
-                        Tool("waveform.path",melody ? "还原双手":lesson.song.isCover ? "只练旋律":"钢琴主线","在单旋律和双手弹奏间切换",lit:melody){
-                            lesson.selectVersion(melody ? (lesson.song.printed==nil ? .playable:.original):.line)
-                        }
-                    }
+                } else if lesson.song.study != nil {
+                    Tool("ear","听后模仿","先听，再撤掉提示背奏"){lesson.listenThenPlay()}.disabled(!lesson.ready)
                 }
             }.frame(height:48)
             TimelineBar(lesson:lesson)
             HStack(spacing:0) {
-                HStack(spacing:5) {
-                    panelTool(.practice,"graduationcap",lesson.mode.rawValue,"学习模式与编排",lit:lesson.mode != .show)
-                    panelTool(.hands,"hand.raised.fingers.spread",lesson.handTitle,"左右手与建议指法")
-                    if lesson.song.isPianoLine {
-                        panelTool(.compare,"waveform",lesson.original ? lesson.playerName:"对照","原曲、分离钢琴与教学钢琴",lit:lesson.original)
-                    } else if lesson.song.isAudio {
-                        Tool("waveform","原曲",lesson.original ? "切回钢琴改编":"对照原曲",lit:lesson.original){lesson.compare()}
-                    } else if lesson.song.study != nil && lesson.playing {
-                        Tool("arrow.counterclockwise","重练","重新练这一课"){lesson.studyRun(.wait)}
-                    } else if lesson.version != .line {
-                        Tool("pianokeys.inverse","独奏","只听教学音轨",lit:lesson.pianoOnly){lesson.togglePiano()}
-                    }
-                }.frame(maxWidth:.infinity,alignment:.leading)
+                ActivitySwitch(lesson:lesson).frame(maxWidth:.infinity,alignment:.leading)
                 HStack(spacing:18) {
                     Tool("backward.end.fill","上一个音  ←"){lesson.step(-1)}
                     Button{lesson.toggle()}label:{
