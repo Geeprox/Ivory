@@ -330,10 +330,17 @@ import Metal
             throw ImportError.bad("Practice did not wait for the first chord")
         }
         let keys=first.pitches.sorted()
+        let firstHint=app.keyboardHint(first)
+        guard firstHint?.components(separatedBy:" + ").count==keys.count else {
+            throw ImportError.bad("Keyboard prompt omitted notes in a chord")
+        }
         app.key(23,80);app.key(23,0)
         guard app.waiting?.pitches==first.pitches,app.mistake==23 else {throw ImportError.bad("Wrong key advanced the music")}
         app.key(keys[0],78);app.key(keys[0],0)
-        guard app.waiting?.pitches==Set(keys.dropFirst()) else {throw ImportError.bad("First key was missed while sound was starting")}
+        guard let rest=app.waiting,rest.pitches==Set(keys.dropFirst()) else {throw ImportError.bad("First key was missed while sound was starting")}
+        guard app.keyboardHint(rest)==firstHint?.components(separatedBy:" + ").dropFirst().joined(separator:" + ") else {
+            throw ImportError.bad("Partial answer left stale or remapped keys")
+        }
         for key in keys.dropFirst() {app.key(key,75);app.key(key,0)}
         guard app.waiting==nil,app.results.answered.isSuperset(of:first.notes.map(\.id)),app.playing else {
             throw ImportError.bad("Correct chord did not advance the practice")
@@ -351,6 +358,19 @@ import Metal
         }
         app.findScore(in:.pop)
         guard !app.playing,app.waiting==nil else {throw ImportError.bad("Opening search left practice active")}
+        func chord(_ pitches:[Int])->Cue {
+            Cue(time:0,notes:pitches.enumerated().map {i,p in
+                Note(id:i,track:0,pitch:p,velocity:70,start:0,end:0.5,release:0.5)
+            })
+        }
+        let test=Lesson(store:nil)
+        test.oct=4
+        guard test.keyboardHint(chord([64,55,55]))=="Z → G + ;",
+              test.keyboardHint(chord([60,64,67]))=="A + D + G",
+              test.keyboardHint(chord([60,84]))=="A …" else {throw ImportError.bad("Chord position and octave hints")}
+        test.oct=3
+        guard test.keyboardHint(chord([55,64]))=="G + ;" else {throw ImportError.bad("Missing second hand")}
+        print("PASS keyboard hints: simultaneous keys, partial answer, octave shift, unison and wide chords")
         print("PASS direct practice: open, first chord, wrong key, partial chord, advance, resume, stale bookmark and song change")
     }
     @MainActor static func checkSourceStage(_ root:URL)throws {

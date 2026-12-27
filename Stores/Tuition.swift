@@ -140,13 +140,22 @@ extension Lesson {
     /// Suggest one position for a run when possible. The learner still
     /// changes octave explicitly, so physical keys never move under a finger.
     func keyboardHint(_ cue:Cue)->String? {
-        guard let first=cue.notes.first else {return nil}
-        let pitches=cues.lazy.drop{$0.time<cue.time}.prefix(while:{$0.time<self.upper}).prefix(5).flatMap(\.notes).map(\.pitch)
+        let pending=cue.pitches.sorted()
+        guard let first=pending.first else {return nil}
+        let pitches=cues.lazy.drop{$0.time<=cue.time}.prefix(while:{$0.time<self.upper}).prefix(4).flatMap(\.notes).map(\.pitch)
         func fits(_ pitch:Int,_ octave:Int)->Bool {Self.keyNames.indices.contains(pitch-12*(octave+1))}
-        let valid=(0...7).filter{fits(first.pitch,$0)}
-        let desired=valid.filter{o in pitches.allSatisfy{fits($0,o)}}.min{abs($0-oct)<abs($1-oct)}
-        guard let octave=desired ?? valid.min(by:{abs($0-oct)<abs($1-oct)}) else {return nil}
-        let name=Self.keyNames[first.pitch-12*(octave+1)].uppercased()
+        // Cover the current chord before optimizing for the next few attacks.
+        // After a partial answer keep the same keys for all remaining notes.
+        let valid=(0...7).filter{fits(first,$0)}
+        let partial=waiting?.time==cue.time && cues.first(where:{$0.time==cue.time})?.pitches != cue.pitches
+        func priority(_ o:Int)->(Int,Int,Int) {
+            let count=pending.filter{fits($0,o)}.count
+            let run = !partial && pitches.allSatisfy{fits($0,o)}
+            return (count,run ? 1:0,-abs(o-oct))
+        }
+        guard let octave=valid.max(by:{priority($0)<priority($1)}) else {return nil}
+        let keys=pending.filter{fits($0,octave)}.map{Self.keyNames[$0-12*(octave+1)].uppercased()}
+        let name=keys.joined(separator:" + ")+(keys.count<pending.count ? " …":"")
         let steps=abs(octave-oct)
         if steps==0 {return name}
         let key=octave>oct ? "X":"Z"
