@@ -80,7 +80,7 @@ GarageBand 的 `.band` 可以拖到琴台直接打开，或拖到「找谱」关
 
 正常示范始终随乐句演奏，保留谱面写明的短音和休止。「指法与提示」只保存舒适跨度和初学指法等个人偏好。到「课程 → 读谱与触键 → 同一手位，连与断」可以听整句对比，也可以点「练连奏」或「练断奏」单练四拍。退出或切换曲目后，练习方式不会沿用。
 
-Ivory 的双手编配会根据前后的旋律与伴奏，调整每个音的力度、音尾衔接和和弦内各音的轻重。两手沿同一条力度曲线渐强、回落，跨过短句边界仍能延续。分手听时保留双手示范的处理，无需额外设置。触键模型学习了专业音乐人编配的流行歌曲分轨，尚未用钢琴家的现场独奏检验。见[模型来源、留出验证和盲听方法](Resources/PopTouch-Source.md)。
+Ivory 的双手编配会根据前后的旋律与伴奏，调整每个音的力度、音尾衔接和和弦内各音的轻重。两手沿同一条力度曲线渐强、回落，分手听时仍保留双手示范的处理。逐音模型学习了专业音乐人编配的流行歌曲分轨，另用三位钢琴家的 83 条独奏录音统计校准相邻拍的强弱。见[模型来源、留出验证和盲听方法](Resources/PopTouch-Source.md)。
 
 双手示范会参考真实演奏的逐拍强弱和速度变化。已有力度的曲谱保留自己的乐句走向，跟弹时仍按原谱评估。详见[乐句模型、验证结果和复现步骤](Resources/Phrasing-Source.md)。派生参数采用 CC BY-NC-SA 4.0 许可。
 
@@ -99,7 +99,9 @@ IVORY_COACH_DEBUG=1 ./script/build_and_run.sh --coach
 
 去掉 `IVORY_COACH_DEBUG=1` 可做优化构建下的完整教学验证。用 `--projection hands` 后接本机练习 MIDI 路径，可输出同一视角下原速和半速的宽和弦、移位、延音与休止画面。只在任务缓存里保存检查帧。
 
-在有旧版 Git 历史的本机，用不同的 `IVORY_TASK` 分别运行 `./script/build_and_run.sh --piano-render 8cd9d51 modelB` 和 `./script/build_and_run.sh --piano-render live modelB`，两次都在命令末尾追加同一组 MIDI 路径。再用带 NumPy 和 SciPy 的 Python 执行 `python3 -IB Tests/ComparePhrasing.py 旧任务目录/work 新任务目录/work`。
+用 `IVORY_MODEL_B=1 ./script/build_and_run.sh --release-test` 离线检查录音统计拟合、重弹相位、余响、踏板和节拍控制。无需个人曲谱。
+
+在有旧版 Git 历史的本机，用不同的 `IVORY_TASK` 分别运行 `./script/build_and_run.sh --piano-render ed3088a modelB --paired` 和 `./script/build_and_run.sh --piano-render live modelB --paired`，两次都在命令末尾追加同一组 MIDI 路径。再用带 NumPy 和 SciPy 的 Python 执行 `python3 -IB Tests/ComparePhrasing.py --guard 旧任务目录/work 新任务目录/work`，两个路径末尾分别追加 `/right` 后再检查右手。
 
 脚本检查音符、按键时长与踏板次序。对相距 120 至 650 毫秒的旋律起音，比较起音后 10 至 105 毫秒的双声道电平差。长段落按 8 秒分块，用各块电平的第 90 与第 10 百分位之差衡量强弱对比。这些指标包含同时发声的伴奏和余音，不能替代实际试听。
 

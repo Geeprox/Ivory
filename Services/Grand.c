@@ -15,7 +15,7 @@ typedef struct {
     float first,second;
     double position,step;
     float gain, damping, cutoff, filter, lpL,lpR;
-    float hammer, bloom, connection, carry, late;
+    float hammer, bloom, connection, carry, late, power, transfer;
     int id, pitch, lifted, age, stopped, releaseAgeFrames, returnFrames, restruck, resumed;
 } Voice;
 typedef struct { int kind,id,pitch,velocity,elapsed,keyReleased,attackPedal; float connection; int ticket,returnFrames; } Event;
@@ -127,7 +127,7 @@ int ivorySample(IvoryPiano *p,int root,int layer,int pedalled,const int16_t *ste
             body+=x*x;
         }
         body=sqrt(body/(2*(24255-11025)));
-        if(body>.0005) fall=fmin(1.,fmax(0.,(20*log10(rms/body)-6.0)/11.0));
+        if(body>.0005) fall=fmin(1.,fmax(0.,(20*log10(rms/body)-5.0)/11.0));
     }
     // A second measurement catches a different failure: a healthy attack
     // and middle, but a rapidly vanishing upper string on a sustained key.
@@ -141,12 +141,12 @@ int ivorySample(IvoryPiano *p,int root,int layer,int pedalled,const int16_t *ste
         double tail=sqrt(energy/(2*(41895-28665)));
         if(tail>.001) {
             double loss=20*log10(rms/tail);
-            late=fmin(1.,fmax(0.,(loss-10.)/8.));
+            late=fmin(1.14,fmax(0.,(loss-9.)/8.));
             // A pedal take can lose over 22 dB in 800 ms. A fixed
             // ceiling masked the difference between these notes and
             // ordinary treble decay. Recover at most another 3 dB of
             // the recorded tail, smoothly, only while it still rings.
-            late+=0.80*fmin(1.,fmax(0.,(loss-18.)/5.));
+            late+=0.86*fmin(1.,fmax(0.,(loss-18.)/5.));
         }
     }
     *added=(Sample){root,layer,pedalled,frames,copy,trim,0,fall,late};
@@ -323,7 +323,12 @@ static void damping(Voice *v,int pedal) {
     // Dampers touch the strings after key release. Partial travel shortens
     // the decay and progressively absorbs the upper harmonics.
     if(v->stopped) {v->damping=0.992f;return;}
-    if(v->restruck) {v->damping=0.99979f;v->cutoff=0.32f;return;}
+    // On the same string the new hammer takes over the residual vibration.
+    // A second full-length copy beats against the first, so a few samples
+    // of timing drift turn into several dB of spurious accent. Transfer the
+    // old attack over ~11 ms (one time constant); the new take, other keys
+    // and soundboard keep ringing. Pedal changes cannot undo this transfer.
+    if(v->restruck) {v->damping=0.998f;v->cutoff=0.32f;return;}
     if(!v->lifted || v->pitch>=90) {v->damping=1;v->cutoff=1;return;}
     if(pedal>=64) {
         // A quick catch can still sustain a ringing note. Once the damper
@@ -388,7 +393,7 @@ static void dispatch(IvoryPiano *p,Event e) {
         p->damperNoise=fminf(0.012f,p->damperNoise+(e.velocity>=64?0.0024f:0.0052f));
     if(e.kind==3 || e.kind==4) p->damper=e.kind==4 ? 0:e.velocity;
     Voice *slot=NULL;
-    float quietest=INFINITY;
+    float quietest=INFINITY,residual=0;
     for(int i=0;i<voices;i++) {
         Voice *v=p->active+i;
         if(!v->sample) {slot=v;quietest=-1;continue;}
@@ -402,8 +407,9 @@ static void dispatch(IvoryPiano *p,Event e) {
         if(lift && e.returnFrames>0 && !p->damper && !v->stopped && v->pitch<90)
             v->returnFrames=(int)round(fmin(0.081*44100,e.returnFrames/p->speed));
         if(e.kind==1 && v->pitch==e.pitch && v->lifted && !v->stopped) {
-            // Let a repeated strike overlap the old string before it decays.
-            v->restruck=1;damping(v,p->damper);
+            if(!v->restruck && !e.elapsed)residual=fmaxf(residual,v->power);
+            // A key still travelling back cannot defer a new hammer strike.
+            v->returnFrames=0;v->restruck=1;damping(v,p->damper);
         }
         float importance=(v->lifted ? 1.0f:8.0f)*v->gain/(1+v->age/44100.f);
         if(importance<quietest){slot=v;quietest=importance;}
@@ -453,7 +459,7 @@ static void dispatch(IvoryPiano *p,Event e) {
     float second=sinf(mix*1.57079633f)*best[1]->trim*align;
     *slot=(Voice){.sample=best[0],.other=best[1],.id=e.id,.pitch=e.pitch,.gain=0.69f*strength,
                   .connection=connected,.carry=carry,.late=late,.hammer=0.10f+0.18f*gentle+0.15f*connected,
-                  .bloom=0.05f+upper*(0.19f+0.10f*gentle)+0.094f*connected,
+                  .bloom=0.05f+upper*(0.19f+0.10f*gentle)+0.12f*connected,
                   .first=first,.second=second,.increment=p->tuning*exp2((e.pitch-best[1]->root)/12.0),
                   .step=p->tuning*exp2((e.pitch-best[0]->root)/12.0),.damping=1,.cutoff=1,.filter=1};
     if(c5){
@@ -465,6 +471,13 @@ static void dispatch(IvoryPiano *p,Event e) {
         slot->bloom=.046f+.168f*upper+.212f*connected;
         slot->carry*=1.08f;
         slot->late*=.83f;
+    }
+    // Carry some measured string energy into the new attack, without
+    // copying its phase. Limit reinforcement to 1.6 dB even if a soft
+    // note follows a loud one. Never feed a transfer back into itself.
+    if(residual>0){
+        float rms=.165f*slot->gain*(1-slot->hammer);
+        slot->transfer=sqrtf(1+fminf(.44f,.60f*residual/(rms*rms+1e-9f)))-1;
     }
     if(e.elapsed>0){
         double samples=e.elapsed/p->speed;
@@ -524,7 +537,16 @@ static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
                 gain*=1+v->late*rise*rise*(3-2*rise)*fade*fade*(3-2*fade);
             }
             gain*=fminf(1,v->age/(v->resumed?352.f:48.f))/32768.f;
-            l[f]+=v->lpL*gain;r[f]+=v->lpR*gain;
+            float left=v->lpL*gain,right=v->lpR*gain;
+            // Stereo power, smoothed over roughly 30 ms. Keep this on
+            // the voice so the result is independent of render block size.
+            v->power+=.00075f*(.5f*(left*left+right*right)-v->power);
+            if(v->transfer>0 && samples<11025.f){
+                float t=samples/11025.f;
+                float gainTransfer=1+v->transfer*(1-t*t*(3-2*t));
+                left*=gainTransfer;right*=gainTransfer;
+            }
+            l[f]+=left;r[f]+=right;
             // A returning damper takes time to seat. Limit this to
             // ordinary key/pedal releases. A stop must always be fast.
             float loss=1-v->damping;

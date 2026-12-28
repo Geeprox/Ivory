@@ -284,6 +284,89 @@ struct PopContour {
     }
 }
 
+/// A separate beat-scale estimate from recorded solo performances. The
+/// input is an energy proxy, not MIDI velocity or a new metronome grid.
+struct BeatDynamics:Decodable {
+    let version:Int,neighbour:Double
+    static let shared:Self? = {
+        let url=Bundle.main.url(forResource:"BeatDynamics",withExtension:"json") ??
+                URL(fileURLWithPath:"Resources/BeatDynamics.json")
+        guard let data=try? Data(contentsOf:url),
+              let model=try? JSONDecoder().decode(Self.self,from:data),
+              model.version==1,model.neighbour>0,model.neighbour<0.5 else {return nil}
+        return model
+    }()
+
+    func corrections(_ notes:[Note],score:Score)->[Int:Double] {
+        // Split off-beat onsets between their neighbours. Use total power:
+        // a melody note with three backing voices is not a solo attack.
+        var energy=[Int:Double]()
+        var tempo=0
+        for n in notes {
+            while tempo+1<score.tempos.count && score.tempos[tempo+1].time<=n.start {tempo+=1}
+            let p=score.tempos[tempo]
+            let t=p.beat+(n.start-p.time)*p.bpm/60,b=Int(floor(t)),u=t-Double(b)
+            let power=pow(Double(n.velocity)/80,2.56) // square of Grand's gain
+            energy[b,default:0]+=power*(1-u)
+            if u>0 {energy[b+1,default:0]+=power*u}
+        }
+        var shifts=[Int:Double]()
+        for (b,level) in energy where level>0.01 {
+            guard let left=energy[b-1],let right=energy[b+1],
+                  min(left,right)>0.01 else {continue}
+            // A symmetric two-neighbour prediction around the local mean.
+            // Reduce its influence on accents, rests and large texture changes.
+            let mean=(left+level+right)/3
+            let target=mean+neighbour*(left+right-2*mean)
+            let logGain=log(target/level)/2.56
+            shifts[b]=0.036*tanh(logGain/0.15)
+        }
+        return shifts
+    }
+
+    // Keep the short-scale balance separate from the learned beat model.
+    // Count the accompanying keys at the actual attack, not in the entire
+    // beat. A rolled chord or a bass during a rest should stay independent.
+    static func balance(_ notes:[Note],melody:Set<Int>)->[Int:Double] {
+        let attacks=Cue.group(notes).filter{$0.notes.contains{melody.contains($0.id)}}
+        let power=attacks.indices.map { i -> Double in
+            let cue=attacks[i]
+            let sum=cue.notes.reduce(0.0){$0+pow(Double($1.velocity)/80,2.56)}
+            // At an exposed entrance the soundboard and sustained voices
+            // have yet to build up. Discount the estimated level, not the
+            // performed velocity, so a full opening chord isn't suppressed
+            // while its resonance is credited to the following note.
+            // A melody with a single bass has no inner voices. Reserve
+            // the extra adjustment for fuller chords and bound clusters.
+            let innerVoices=min(2,max(0,cue.notes.count-2))
+            let buildup=0.40+0.12*Double(innerVoices)
+            if i==0 {return (1-buildup)*sum}
+            let previous=attacks[i-1]
+            let end=previous.notes.filter{melody.contains($0.id)}
+                .map{$0.end+$0.earlyLift}.max() ?? previous.time
+            let rest=max(0,min(1,(cue.time-end-0.125)/0.38))
+            return sum*(1-buildup*rest)
+        }
+        var answer=[Int:Double]()
+        for i in attacks.indices {
+            let cue=attacks[i]
+            var sum=0.0,count=0.0
+            for j in [i-1,i+1] where attacks.indices.contains(j) {
+                let a=attacks[min(i,j)],b=attacks[max(i,j)]
+                guard b.time-a.time<0.68,
+                      let top=a.notes.first(where:{melody.contains($0.id)}),
+                      b.time-top.end-top.earlyLift<0.125 else {continue}
+                let difference=log(power[j]/power[i])/2.56
+                sum+=difference;count+=1
+            }
+            guard count>0 else {continue}
+            let offset=0.08*tanh(sum/(0.19*count))
+            for n in cue.notes {answer[n.id]=offset}
+        }
+        return answer
+    }
+}
+
 /// Trained offline on instrumental tracks of pop arrangements.
 struct PopTouch:Decodable {
     let version:Int,width:Int
@@ -355,6 +438,8 @@ struct PopTouch:Decodable {
         let melody=Set(line.map(\.id))
         let other=notes.filter{!melody.contains($0.id)}
         let (treble,contour)=upper(line,other:other,score:score)
+        let shifts=BeatDynamics.shared?.corrections(notes,score:score) ?? [:]
+        let balance=BeatDynamics.balance(notes,melody:melody)
         // The reduction already contains a dynamic contour. Earlier hand
         // planning can create discontinuities by rebalancing isolated grips.
         // Re-anchor the backing to the written contour at its practice level.
@@ -380,6 +465,8 @@ struct PopTouch:Decodable {
                     let k=i-phrase.lowerBound
                     let next=i+1<phrase.upperBound ? groups[i+1]:nil
                     let arc=contour.at(groups[i].time).level
+                    let beat=Int(floor(lane.beats[i])),f=lane.beats[i]-Double(beat)
+                    let shift=(1-f)*(shifts[beat] ?? 0)+f*(shifts[beat+1] ?? 0)
                     let swell=(envelope[k]-neutral)*0.45
                     // Center inner-voice predictions within the chord so
                     // adding notes does not turn a voicing into a new accent.
@@ -407,7 +494,13 @@ struct PopTouch:Decodable {
                             delta=0.69*(Double(mark)+trim-v)+0.74*delta
                         }
                         delta+=max(-2.5,min(2.5,0.34*relative))
-                        delta+=lead ? arc:0.48*arc
+                        delta+=lead ? 1.24*arc:0.66*arc
+                        if !marked {
+                            // The melody keeps its own line. Most of a
+                            // change in texture belongs to the accompaniment.
+                            delta+=v*shift*(lead ? 0.32:1)
+                            delta+=v*(balance[n.id] ?? 0)*(lead ? 0.42:1.12)
+                        }
                         let limit=lead ? 9.0:7.0
                         result[j].velocity=min(127,max(1,Int((v+max(-limit,min(limit,delta))).rounded())))
                         // A statistical key gate informs the hammer and damper

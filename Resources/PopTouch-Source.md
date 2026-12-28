@@ -41,12 +41,57 @@ Ivory 的和声版、校订和声版及分轨谱演奏版在双手示范中自�
 
 当伴奏的踏板从第一个低音附近才开始时，示范根据谱面判断开头是否为连续的单手大、小三和弦分解。只有一组相邻同向、没有明显休止的分解音，且新和弦能保持到再踏时，才补一次短踏。新低音落下后 12 毫秒松踏，110 毫秒时重新踩下。原始曲谱和原有的按键、离键时刻保持不变。重复后落在长音上时，保留新的起音。音源加载时测量各采样在 650 至 950 毫秒间的能量，对于损失超过 18 dB 的高音，平滑补偿最多约 3 dB，仍由正常制音器控制收尾。
 
+## 职业钢琴家独奏的节拍力度
+
+[BeatDynamics.json](BeatDynamics.json) 是一个独立的小型回归模型。它依据相邻两拍的能量，估计中间一拍的能量。示范仍由逐音模型处理重音、持键倾向和和弦层次。录音只提供每首的能量统计，不能从中得知哪根手指按了哪个键、按键力度、实际离键或踏板时间。
+
+### 录音与统计来源
+
+用钢琴家本人发布的专辑说明核对曲目。在 MusicBrainz 按发行版和录音编号对齐，用 [AcousticBrainz API](https://acousticbrainz.readthedocs.io/api.html) 的低层分析数据，选每条录音的首份提交。保留分析时长与发行版曲目时长相差不超过 4 秒的记录。另查的一张混合曲目专辑中，唯一匹配的时长差 46 秒，已排除。
+
+| 钢琴家 | 选取范围 | 录音数 |
+|---|---|---:|
+| George Winston | [The Doors 独奏改编](https://www.georgewinston.com/mediafiles/recording_records/pdf/DoorsNIGHTDIVIDES-updated-liner-notes-3-25-21-12.pdf) | 13 |
+| Christopher O’Riley | [True Love Waits](https://christopheroriley.com/shop/true-love-waits-christopher-oriley-plays-radiohead/)、[Hold Me to This](https://christopheroriley.com/shop/hold-me-to-this-christopher-oriley-plays-radiohead/)、[Elliott Smith](https://christopheroriley.com/shop/home-to-oblivion-a-tribute-to-elliott-smith/)、[Nick Drake](https://christopheroriley.com/shop/second-grace-the-music-of-nick-drake/) 四张独奏改编专辑 | 61 |
+| Brad Mehldau | [东京](https://www.bradmehldaumusic.com/live-in-tokyo)与[马尔西亚克](https://www.bradmehldaumusic.com/live-in-marciac)两场独奏中的流行、摇滚与民谣改编选曲 | 9 |
+
+83 条录音含 79 首不同作品，分析时长合计约 392 分钟。样本含录音室与现场录音，部分演奏带爵士即兴。母带处理、节拍检测和编配都会影响测量。三位演奏者的样本不足以代表所有流行曲风，更无法单独验证华语流行钢琴。
+
+[训练表](../Tests/BeatDynamics.csv) 只含分组、公开编号与五个统计量。特征取自 [AcousticBrainz](https://acousticbrainz.org/) 的 CC0 数据，发行和录音编号来自 [MusicBrainz 核心数据](https://musicbrainz.org/doc/About/Data_License)。work 栏以同作品中一条录音的编号作为分组标识。未引入音频、MIDI、旋律、节拍序列或演奏者模型。无需联网获取数据。
+
+### 估计与验证
+
+[Essentia 的拍能量](https://essentia.upf.edu/reference/std_SingleBeatLoudness.html)记录的是频谱能量。[汇总算法](https://essentia.upf.edu/reference/std_PoolAggregator.html)对一阶和二阶差分取绝对值再统计均值和方差。把其方差加上均值平方，得到差分平方均值。记 v 为能量方差，D₁、D₂ 为两阶差分平方均值。在短期平稳、忽略首尾项的近似下，相隔一拍与两拍的相关系数分别为 1 − D₁/(2v) 和 4r₁ − 3 + D₂/(2v)。
+
+[离线拟合](../Tests/BeatDynamics.py)先在每位演奏家内部平均各曲的相关系数，再按演奏家等权汇总。用前后各一拍的标准化能量之和作为特征，最小二乘系数为 r₁/(1+r₂)。轮流留出一位演奏家，训练时也排除其他人弹过的同名曲。用留出组的统计量估计标准化均方误差。
+
+| 留出对象 | 直接取前后拍平均 | 拟合模型 |
+|---|---:|---:|
+| Winston | 1.021 | 0.884 |
+| O’Riley | 0.581 | 0.582 |
+| Mehldau | 0.769 | 0.686 |
+| 演奏家等权 | 0.790 | 0.717 |
+
+常数均值预测的误差为 1。O’Riley 这一组略逊于简单平均。这里只评价录音的二阶统计，不能解读为听感改善比例。用全部样本重新拟合得到 0.32356583。模型在应用中以示范力度估算每拍的合计能量，用局部均值作中心。只给连续拍有限修正，主要调节伴奏，保留原谱强调和长乐句。具体音色、触键和声部的处理仍须另做渲染对比。
+
+用 `python3 -IB Tests/BeatDynamics.py` 可复算。运行 `--release-test` 会先检查参数与训练表一致，再以合成输入检查同键重弹、其他键余响、踏板、定位和变速。重弹测试在固定力度下移动第二次击弦时间，覆盖五个音区、踩踏和无踏板两种状态。
+
+### 从录音统计到实际触键
+
+应用另在相邻旋律落键间估算同时发声的总能量。第一个和弦刚落下时缺少前一组旋律的余响，后续一拍却会叠加和弦的音尾。为避免把开头压得过轻，根据休止长度和同起音的琴键数量降低对首音电平的估计，随后在小范围内重新分配力度。相邻音的强弱修正主要由伴奏承担。这些限制是工程参数，未从录音中拟合。
+
+同键重弹时，旧采样曾以约 108 毫秒的时间常数衰减。两次相同波形的相位差会随落键微调而变，干涉足以抵消原定的强弱关系。现在按 44.1 kHz 将旧声部的该时间常数缩短到约 11 毫秒，按旧声部近 30 毫秒的平滑功率补偿新触键，增益上限约 1.6 dB，250 毫秒内平滑退出。不同音高、音板与踏板单独演进。
+
 ## 本机对照
 
 用不同的 IVORY_TASK 分别运行 `--piano-render 8cd9d51 steinway` 和 `--piano-render live steinway`，两次都追加同一批本机 MIDI 路径。前者在独立目录中使用旧版代码和同版本模型，需要本地有对应 Git 历史。也可以用随附的 modelB 代替 steinway。可选的第三次使用 `--piano-render live steinway --piano-track` 后接个人库中对应的三位编号。它只回放未重新编排的 PIANO 分轨，保留原有力度、时值和踏板。
 
 运行 `python3 -IB Tests/ComparePhrasing.py 旧版/work 新版/work 参考/work` 需要 NumPy 和 SciPy。参考路径可以省略。对照会先估计全曲起点偏移，再按 28 毫秒内同音级的事件一一配对，允许八度移位。仅对编配中保留的伴奏音计算力度相关系数。编配本身已参考同一来源，因此这里检验的是保真度。试听曲参与了版本选择，不作为独立模型验证集。
 
-在 MIDI 路径前加 `--right-hand`，可在完成双手力度分配、指法和踏板规划后，单独渲染右手。可用它检查被低音掩盖的音尾。
+对比本轮改动时，用 `ed3088a` 对照 `live`。在 MIDI 路径前加 `--right-hand`，可在完成双手力度分配、指法和踏板规划后，单独渲染右手。也可使用 `--paired` 在同一任务下输出双手与右手，后者在 `work/right` 中。用 `Tests/ComparePhrasing.py --guard` 分别比较两对目录。少于 40 组相邻起音时不做整曲验收。
+
+对间隔 120 至 650 毫秒的旋律音对，检查相邻起音的平均电平差和第 90 百分位，单独检查同键重弹。对原持键覆盖至少 56% 间隔、空隙不到 125 毫秒的音对，在下一音前 45 至 10 毫秒测音尾，同时记录从起音到音尾的衰减和下一音进入时的电平变化。后两项及 8 秒分段的强弱对比允许 0.1 dB 的波动。起音差和同键重弹不允许上升。触发阈值时脚本返回非零退出码。这些是工程回归条件，不能代替听评。
+
+第 98 百分位也单独检查，容差 0.1 dB。对电平差增加超过 0.1 dB 的音对，`largerJumps` 给出数量，`review` 列出新版起音差最大的五处时间点，便于回到原位置听辨。这能帮助发现被全曲平均数掩盖的变化，刻意的重音也可能出现在这里。
 
 使用 `python3 -IB Tests/BlindListening.py 目录` 可生成本机盲听页，需要 NumPy 和 FFmpeg。在同一目录放入响度、时长对齐的「曲名-A.mp3」和「曲名-B.mp3」，分别代表前后两版。另存 `audio.json`，例如 `[{"title":"曲名","startSeconds":0}]`。可选的「曲名-参考伴奏.mp3」与「曲名-AB.mp3」只在揭晓后显示。后者应为先旧后新的 41 秒连续选段。每首的盲听顺序单独随机，选择仅在当前页面有效。

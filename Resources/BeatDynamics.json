@@ -1,0 +1,12 @@
+{
+  "heldOutRisk": {
+    "Mehldau": 0.68608,
+    "ORiley": 0.582119,
+    "Winston": 0.883624
+  },
+  "meanRisk": 0.717274,
+  "neighbour": 0.32356583,
+  "recordings": 83,
+  "version": 1,
+  "works": 79
+}

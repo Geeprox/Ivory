@@ -121,6 +121,29 @@ import AVFoundation
         }
         let take=Voicing.plan(score.notes,score)
         guard let contour=take.contour else {fatalError("Missing shared direction")}
+        guard let recorded=BeatDynamics.shared else {fatalError("Missing performance statistics")}
+        var even=score.notes.filter{$0.track==0}
+        for i in even.indices {even[i].velocity=74}
+        let flat=recorded.corrections(even,score:score)
+        precondition(flat.count==54 && flat.values.allSatisfy{abs($0)<1e-9})
+        var extra=even[30]
+        extra.id=999;extra.pitch=48;extra.left=true;extra.track=1
+        let backing=recorded.corrections(even+[extra],score:score)
+        precondition(backing[30]! < 0 && backing[29]! > 0 && backing[31]! > 0)
+        even.remove(at:29)
+        precondition(recorded.corrections(even+[extra],score:score)[30]==nil)
+        // The first chord has no previous melody ringing under it. The
+        // same voicing in the middle of a phrase has more accumulated power.
+        extra.velocity=58
+        let melody=Set(even.map(\.id))
+        let opening=BeatDynamics.balance([even[28],even[29],extra,even[30]],melody:melody)
+        let alone=BeatDynamics.balance([even[29],extra,even[30]],melody:melody)
+        precondition(opening[extra.id] == alone[extra.id] && opening[extra.id]! > 0)
+        precondition(opening[extra.id] == opening[even[29].id] && opening[even[28].id] == nil)
+        extra.start+=1;extra.end+=1;extra.release+=1
+        let middle=BeatDynamics.balance([even[29],even[30],even[31],extra,even[32]],melody:melody)
+        precondition(middle[extra.id]! < 0 && middle[even[31].id] == middle[extra.id])
+        print("PASS recorded beat dynamics, joint energy, no correction across empty beats")
         let points=contour.points
         precondition(points.count==56 && points[30].level>points[3].level+3 &&
                      points[30].level>points[54].level+3)
@@ -678,6 +701,32 @@ import AVFoundation
         let repeated=rms(render(0.12))
         g.play(82,64,0);_=render(0.98)
         precondition(repeated>0.001 && rms(render(0.12))<repeated*0.01)
+        // Keep velocity fixed and move only the restrike by one string
+        // period. A small change of rubato must not turn into a new accent
+        // when two copies of the same recorded key happen to be in phase.
+        var spreads=[Double]()
+        for key in [52,60,67,72,79] {
+            let period=1/(440*exp2(Double(key-69)/12))
+            for down in [0,127] {
+                var levels=[Double]()
+                for step in 0...10 {
+                    g.reset();_=render(0.04)
+                    g.pedal(down);g.play(81,key,75)
+                    _=render(0.29+period*Double(step)/10)
+                    g.play(81,key,0);_=render(0.01)
+                    g.play(82,key,75);_=render(0.01)
+                    let signal=rms(render(0.095))
+                    precondition(signal.isFinite && signal>0.001)
+                    levels.append(signal)
+                }
+                spreads.append(20*log10(levels.max()!/levels.min()!))
+            }
+        }
+        print("Repeated key timing sweep, attack spread dB",spreads)
+        guard spreads.max()! < 1.5 else {
+            print("FAIL: equal-velocity restrikes depend on the phase of the previous sample")
+            exit(1)
+        }
         for boundary in [53,73,93] {
             let a=stroke(boundary-1,0),b=stroke(boundary,0)
             let step=rms(zip(a,b).map(-))/rms(a)

@@ -1,4 +1,4 @@
-"""Compare aligned PianoRender directories. Only aggregate metrics go to stdout."""
+"""Compare aligned PianoRender directories. --guard also checks acoustic transitions."""
 import json
 from pathlib import Path
 import sys
@@ -28,12 +28,25 @@ def leaders(notes, track):
     return picked
 
 
-def metrics(melody, pcm, selected):
+def attacks(melody, pcm):
     def attack(t):
         lo, hi = round(44100*(t+0.010)), round(44100*(t+0.105))
         return 10*np.log10(1e-12+np.mean(np.square(pcm[lo:hi],dtype=np.float64)))
-    levels = [attack(t) for t in melody[:,5]]
+    return np.array([attack(t) for t in melody[:,5]])
+
+
+def metrics(melody, pcm, selected, levels):
     movement = np.abs(np.diff(levels)[selected])
+    dt = np.diff(melody[:,4])
+    written = melody[:-1,6]+melody[:-1,11]-melody[:-1,4]
+    joined = selected & (written >= .56*dt) & (dt-written < .125)
+    repeat = selected & (np.diff(melody[:,1]) == 0)
+    def tail(t):
+        start, stop = round(44100*(t-.045)),round(44100*(t-.010))
+        return 10*np.log10(1e-12+np.mean(np.square(pcm[start:stop],dtype=np.float64)))
+    tails = np.array([tail(t) for t in melody[1:,5][joined]])
+    def p90(d):
+        return round(float(np.percentile(d,90)),5) if len(d) else None
     velocity = np.abs(np.diff(melody[:,9])[selected])
     phrases = np.array_split(melody[:,9], max(1,len(melody)//12))
     # Use fixed seconds, not a fixed note count. A fast run and a sparse
@@ -44,6 +57,10 @@ def metrics(melody, pcm, selected):
              for i in range(blocks)]
     contrast=float(np.ptp(np.percentile(levels8,[10,90]))) if blocks>=5 else None
     return dict(meanAttackChangeDB=round(float(movement.mean()),5),
+                repeatPairs=int(repeat.sum()), joinedPairs=int(joined.sum()),
+                p90RepeatChangeDB=p90(np.abs(np.diff(levels))[repeat]),
+                p90DropDB=p90(np.asarray(levels[:-1])[joined]-tails),
+                p90ArrivalDB=p90(np.asarray(levels[1:])[joined]-tails),
                 p90AttackChangeDB=round(float(np.percentile(movement,90)),5),
                 p98AttackChangeDB=round(float(np.percentile(movement,98)),5),
                 eightSecondContrastDB=round(contrast,5) if contrast is not None else None,
@@ -109,20 +126,64 @@ def compare(a,b,name,reference=None):
         raise ValueError("No close melody attacks in "+name)
     timing = np.abs(raw[:,[5,7]]-test[:,[5,7]])
     deviation = np.abs(test[:,[4,6]]-test[:,[5,7]])
+    old = attacks(raw[chosen],left)
+    new_levels = attacks(test[chosen],right)
+    # A falling percentile can hide local regressions. Return seekable
+    # timestamps for the worst remaining increases without copying the score.
+    jumps = np.abs(np.diff(old)), np.abs(np.diff(new_levels))
+    delta = jumps[1] - jumps[0]
+    worse = np.flatnonzero(pairs & (delta > .1))
+    review = [dict(start=round(float(raw[chosen[j],4]),3),
+                   end=round(float(raw[chosen[j+1],4]),3),
+                   beforeDB=round(float(jumps[0][j]),4),afterDB=round(float(jumps[1][j]),4))
+              for j in sorted(worse,key=lambda j: -jumps[1][j])[:5]]
     result=dict(notes=len(raw),pedalChanges=len(ref["pedal"]),pedalAfter=len(new["pedal"]),pairs=int(pairs.sum()),
                 maximumTimeShiftMS=round(1000*float(timing.max()),3),
                 maximumDeviationFromScoreMS=round(1000*float(deviation.max()),3),
                 identicalPCM=bool(np.array_equal(left,right)),
-                before=metrics(raw[chosen],left,pairs),after=metrics(test[chosen],right,pairs))
+                largerJumps=len(worse),review=review,
+                before=metrics(raw[chosen],left,pairs,old),
+                after=metrics(test[chosen],right,pairs,new_levels))
     if reference is not None:
         _,backing,_=load(reference,name)
         result["backing"]=compare_backing(raw,test,ref["melody"],backing)
     return result
 
 
+def regressions(row):
+    # A quieter entire take cannot improve dB differences. Keep a second
+    # guard against making the whole phrase flat to meet the attack gate.
+    left,right = row["before"],row["after"]
+    if row["pairs"]<40:
+        return ["not enough adjacent attacks"]
+    checks = {"p90AttackChangeDB":0, "meanAttackChangeDB":0, "p98AttackChangeDB":.1}
+    if left["repeatPairs"]>=20:
+        checks["p90RepeatChangeDB"]=0
+    if left["joinedPairs"]>=40:
+        checks.update(p90ArrivalDB=.1, p90DropDB=.1)
+    failed = [k for k,tolerance in checks.items() if right[k]>left[k]+tolerance]
+    if left["eightSecondContrastDB"] is not None and right["eightSecondContrastDB"]<left["eightSecondContrastDB"]-.1:
+        failed.append("eightSecondContrastDB")
+    if right["peak"]>=1 or row["maximumDeviationFromScoreMS"]>10.02:
+        failed.append("peak or clock")
+    return failed
+
+
 if __name__ == "__main__":
-    a,b = map(Path,sys.argv[1:3])
-    reference = Path(sys.argv[3]) if len(sys.argv)==4 else None
+    args = sys.argv[1:]
+    guard = "--guard" in args
+    if guard:
+        args.remove("--guard")
+    if len(args) not in (2,3):
+        sys.exit("ComparePhrasing.py [--guard] BEFORE AFTER [REFERENCE]")
+    a,b = map(Path,args[:2])
+    reference = Path(args[2]) if len(args)==3 else None
     paths = sorted(f.name for f in a.glob("take-*.json"))
     assert paths and paths == sorted(f.name for f in b.glob("take-*.json"))
-    print(json.dumps([compare(a,b,name,reference) for name in paths],indent=2))
+    results = [compare(a,b,name,reference) for name in paths]
+    print(json.dumps(results,indent=2,allow_nan=False))
+    if guard:
+        failed = [f"{path}: {', '.join(issues)}" for path,row in zip(paths,results)
+                  if (issues:=regressions(row))]
+        if failed:
+            sys.exit("Regression in " + " / ".join(failed))
