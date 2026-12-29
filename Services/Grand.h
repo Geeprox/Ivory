@@ -22,6 +22,8 @@ typedef struct {
     int32_t singingFrames;
     int32_t bassOverlapFrame;
     float attackTrim;
+    // Private scheduling outputs, initialized from the recorded voices.
+    float partialPole,bassDepth;
 } IvoryStep;
 int ivorySchedule(IvoryPiano *,const IvoryStep *,int count,double speed,int automatic);
 int ivoryRetime(IvoryPiano *,const IvoryStep *,int count,double speed);

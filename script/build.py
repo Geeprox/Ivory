@@ -212,7 +212,8 @@ def inputs():
     # opening an unchanged build. Hash sources as well as optional bank files.
     h=hashlib.sha256()
     files=[Path("script")/s for s in ("build.py","Icon.swift","PersonalScores.py")]
-    files.extend(Path("Tests")/s for s in ("Release.swift","Movement.swift","PracticeFiles.swift","BeatDynamics.py","BeatDynamics.csv"))
+    files.extend(Path("Tests")/s for s in ("Release.swift","Movement.swift","PracticeFiles.swift","BeatDynamics.py","BeatDynamics.csv",
+                                         "ComparePhrasing.py","TestPhrasingGate.py"))
     for folder in ("App","Services","Stage","Stores","Views","Models","Resources"):
         for f in Path(folder).rglob("*"):
             if f.name.startswith(".") or f.name=="Hand.glb":continue
@@ -301,7 +302,7 @@ def cleanup():
     # Reopening a signed app or reusing a build produces no compiler files.
     last=max((p.stat().st_mtime for p in work.rglob("*") if p.exists()),default=work.stat().st_mtime)
     entry.update(lastRun=prior.get("command"),lastStatus=prior.get("status"),lastWrite=last)
-    for name in ("launchSeconds","reuse","privateScores"):
+    for name in ("launchSeconds","reuse","privateScores","coreChecks","spectralChecks"):
         if name in prior:entry[name]=prior[name]
     shutil.rmtree(work)
     assert not work.exists()
@@ -311,7 +312,8 @@ def render(compiler):
     if len(sys.argv)<5 or (len(sys.argv)==5 and sys.argv[4] in ("--unshaped","--right-hand","--paired","--piano-track")):
         sys.exit("Usage: --piano-render REVISION BANK ([--unshaped | --right-hand | --paired] MIDI... | --piano-track LOCAL_ID...)")
     tag=sys.argv[2]
-    revisions={"3fd5f53":"3fd5f538ba1301d4240a118e91302344f0175abd",
+    revisions={"e057893":"e057893cf4a8893c9d651f735932e877427feff4",
+               "3fd5f53":"3fd5f538ba1301d4240a118e91302344f0175abd",
                "c66d9eb":"c66d9eb21e1a8d6e41a4b85fc606468df8c43ba1",
                "ed3088a":"ed3088af811fc845fb5d72be15c0b98fa78c8faf",
                "8cd9d51":"8cd9d51929bb5c59dae5fa0bb65a28f6a0a1bdec",
@@ -329,18 +331,19 @@ def render(compiler):
            "Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift",
            "Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift"]
     if tag!="77fa9b6":names.append("Services/GarageProject.swift")
-    if tag in ("live","3fd5f53","c66d9eb","ed3088a","8cd9d51"):names.append("Models/PopTouch.swift")
+    contextual=("e057893","3fd5f53","c66d9eb","ed3088a","8cd9d51")
+    if tag=="live" or tag in contextual:names.append("Models/PopTouch.swift")
     obj=work/"Grand.o"
     flags=["-DLEGACY"] if tag=="77fa9b6" else []
     probe=work/"PianoRender"
-    if tag in ("3fd5f53","c66d9eb","ed3088a","8cd9d51"):
+    if tag in contextual:
         # Resolve the matching checkpoint next to this CLI, without changing
         # the app's resources or leaving a v1 model next to the live probe.
         probe=work/tag/"PianoRender"
         probe.parent.mkdir(exist_ok=True)
         (probe.parent/"PopTouch.json").write_bytes(subprocess.check_output(
             ["git","show",revisions[tag]+":Resources/PopTouch.json"]))
-        if tag in ("3fd5f53","c66d9eb"):
+        if tag in ("e057893","3fd5f53","c66d9eb"):
             (probe.parent/"BeatDynamics.json").write_bytes(subprocess.check_output(
                 ["git","show",revisions[tag]+":Resources/BeatDynamics.json"]))
         flags=["-DPOP_V1" if tag=="8cd9d51" else "-DPOP_CURRENT"]
@@ -597,6 +600,15 @@ def main():
         # bank, even on a development machine with optional instruments.
         run(work/"ReleaseTest",work,env=dict(os.environ,IVORY_MODEL_B="1",IVORY_C5="0"))
         entry["coreChecks"]="passed"
+        # Exercise the offline comparator when the optional analysis runtime
+        # is installed. Core playback and hand checks never depend on it.
+        analysis=pop/"python/bin/python"
+        probe="import importlib.util as u,sys; sys.exit(int(not all(u.find_spec(m) for m in ('numpy','scipy'))))"
+        if os.access(analysis,os.X_OK) and subprocess.run([analysis,"-IB","-c",probe]).returncode==0:
+            run(analysis,"-IB","-c","import runpy,sys; sys.path.insert(0,'Tests'); runpy.run_path('Tests/TestPhrasingGate.py',run_name='__main__')")
+            entry["spectralChecks"]="passed"
+        else:
+            entry["spectralChecks"]="skipped: optional analysis runtime unavailable"
         if mode=="--core-test":return
     sources.extend(bridge)
     if mode=="--edition-preview":

@@ -178,8 +178,8 @@ def compare(a,b,name,reference=None):
     return result
 
 
-def ringing(pcm):
-    """Narrow peaks sustained for a second, independent of master gain."""
+def spectrum(pcm):
+    """Level-matched power and one-second local peaks, in stereo."""
     n, hop = 11025, 4410
     if len(pcm)<n+8*hop:
         raise ValueError("Need a full second of audio to measure ringing")
@@ -189,18 +189,64 @@ def ringing(pcm):
     if not np.isfinite(power) or power<1e-12:
         raise ValueError("Silent or non-finite comparison audio")
     hz=rfftfreq(n,1/44100)
-    bands=[(35,360),(360,1300),(1300,5000)]
     # Nine windows, 100 ms apart, span 1.05 s. Carry eight across
-    # blocks so a tone on the boundary is tested exactly once.
-    peaks=np.zeros(3)
+    # blocks for the absolute peak test below.
+    peaks=[]
+    regions=[]
+    active=(hz[1:-1]>=35)&(hz[1:-1]<5000)
+    energy=np.zeros(2)
+    body=(hz>=35)&(hz<360)
+    edge=(hz>=2400)&(hz<6500)
     for start in range(0,len(frames)-8,128):
         spectrum=rfft(frames[start:start+136]*window,axis=-1)
         bins=np.square(np.abs(spectrum)).sum(axis=1)
         local=bins[:,:-2]+bins[:,1:-1]+bins[:,2:]
         sustained=minimum_filter1d(local,9,axis=0)[4:-4]
-        for i,(lo,hi) in enumerate(bands):
-            peaks[i]=max(peaks[i],sustained[:,(hz[1:-1]>=lo)&(hz[1:-1]<hi)].max())
-    return 10*np.log10(np.maximum(1e-15,peaks/(power*n*np.sum(window**2))))
+        # The next chunk starts with the eight context frames. Count
+        # them just once in the long-term energy ratio.
+        size=len(bins) if start+136>=len(frames) else 128
+        counted=bins[:size]
+        regions.append(local[:size,active])
+        energy+=[counted[:,mask].sum(dtype=np.float64) for mask in (body,edge)]
+        peaks.append(np.column_stack([
+            sustained[:,(hz[1:-1]>=lo)&(hz[1:-1]<hi)].max(axis=1)
+            for lo,hi in BANDS]))
+    scale=power*n*np.sum(window**2)
+    levels=10*np.log10(np.maximum(1e-15,np.vstack(peaks)/scale))
+    colour=10*np.log10(np.maximum(1e-15,energy/(scale*len(frames))))
+    return levels,colour,10*np.log10(np.maximum(1e-15,np.vstack(regions)/scale)),hz[1:-1][active]
+
+
+BANDS=((35,360),(360,1300),(1300,5000))
+
+
+def ringing(pcm):
+    return spectrum(pcm)[0].max(axis=0)
+
+
+def tonal_change(left,right):
+    # A louder peak elsewhere in the song can mask a new whistle or
+    # a fading bass. Compare each aligned second as well as the maxima.
+    before,a,old,hz=spectrum(left)
+    after,b,new,_=spectrum(right)
+    if before.shape!=after.shape:
+        raise ValueError("Expected identical playback clocks")
+    names=("bass","middle","treble")
+    delta=after.max(axis=0)-before.max(axis=0)
+    local={}
+    # Compare the very same partial in every frame BEFORE taking the
+    # minimum. Subtracting two minima mistakes a single dip at the end
+    # of a decaying note for one second of extra energy.
+    change=minimum_filter1d(np.where(new>-15,new-old,0.),9,axis=0)[4:-4]
+    for name,(lo,hi) in zip(names,BANDS):
+        indices=(hz>=lo)&(hz<hi)
+        region=change[:,indices]
+        index,key=np.unravel_index(region.argmax(),region.shape)
+        local[name]=dict(increaseDB=float(max(0,region[index,key])),start=float(index/10),
+                         frequencyHz=int(hz[indices][key]))
+    return dict(sustainedPeakChangeDB=dict(zip(names,delta.tolist())),
+                localPeakChange=local,bodyChangeDB=float(b[0]-a[0]),
+                brightnessChangeDB=float((b[1]-b[0])-(a[1]-a[0])))
 
 
 def regressions(row, same_take=False):
@@ -221,6 +267,13 @@ def regressions(row, same_take=False):
         for band,increase in row.get("sustainedPeakChangeDB",{}).items():
             if increase>1.0:
                 failed.append(f"{band} sustained peak +{increase:.2f} dB")
+        for band,peak in row.get("localPeakChange",{}).items():
+            if peak["increaseDB"]>1.5:
+                failed.append(f"{band} local peak +{peak['increaseDB']:.2f} dB at {peak['start']:.1f}s")
+        if row.get("bodyChangeDB",0)<-.5:
+            failed.append("reduced low-register body")
+        if not -1.5 <= row.get("brightnessChangeDB",0) <= .5:
+            failed.append("changed treble to body balance")
         if not row["samePerformance"]:
             failed.append("changed notes, timing, dynamics or pedal")
         if row["newLargeJumps"]:
@@ -254,8 +307,7 @@ if __name__ == "__main__":
     for name in paths:
         row=compare(a,b,name,None if name.startswith("right/") else reference)
         if paired:
-            delta=ringing(load(b,name)[2])-ringing(load(a,name)[2])
-            row["sustainedPeakChangeDB"]=dict(zip(("bass","middle","treble"),delta.tolist()))
+            row.update(tonal_change(load(a,name)[2],load(b,name)[2]))
         results.append(row)
     print(json.dumps(results,indent=2,allow_nan=False))
     if guard:

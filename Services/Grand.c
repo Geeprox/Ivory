@@ -16,7 +16,7 @@ typedef struct {
     double position,step;
     float gain, damping, cutoff, filter, lpL,lpR;
     float hammer, bloom, connection, carry, late, power, transfer, attackTrim;
-    float bassOverlap, bassDepth;
+    float bassOverlap, bassDepth, partialPole, partial[4], felt;
     int id, pitch, lifted, age, stopped, releaseAgeFrames, returnFrames, restruck, resumed;
     int previewStep;
 } Voice;
@@ -24,7 +24,7 @@ typedef struct {
     int kind,id,pitch,velocity,elapsed,keyReleased,attackPedal;
     float connection;
     int ticket,returnFrames,singingFrames,bassOverlapFrame;
-    float attackTrim;
+    float attackTrim, partialPole, bassDepth;
 } Event;
 struct IvoryPiano {
     Sample bank[bankSize];
@@ -504,10 +504,16 @@ static void dispatch(IvoryPiano *p,Event e) {
         float treble=fminf(1,fmaxf(0,(e.pitch-81)/8.f));
         float projection=fminf(1,fmaxf(0,(e.velocity-64)/24.f));
         slot->gain*=1-.18f*treble*projection;
+        // Projected legato on the four-layer bank can select a much
+        // brighter hammer sample. Ease that transient only. Keep player
+        // strikes, written accents and the recorded decay unchanged.
+        if(p->automatic && p->dryLayers==4 && e.connection>0)
+            slot->felt=.54f*fminf(1,fmaxf(0,(e.velocity-56)/24.f));
     }
     if(e.bassOverlapFrame>0 && p->automatic){
         slot->bassOverlap=e.bassOverlapFrame/p->speed;
-        slot->bassDepth=.50f*fminf(1,fmaxf(0,(56-e.pitch)/8.f));
+        slot->bassDepth=e.bassDepth;
+        slot->partialPole=e.partialPole;
     }
     if(e.elapsed>0){
         double samples=e.elapsed/p->speed;
@@ -524,7 +530,8 @@ static void playStep(IvoryPiano *p,IvoryStep step){
                               step.elapsed,step.keyReleased,step.attackPedal,step.connection,
                               .returnFrames=step.returnFrames,.singingFrames=step.singingFrames,
                               .bassOverlapFrame=step.bassOverlapFrame,
-                              .attackTrim=step.attackTrim});
+                              .attackTrim=step.attackTrim,.partialPole=step.partialPole,
+                              .bassDepth=step.bassDepth});
     } else if(p->automatic)dispatch(p,(Event){3,0,0,step.velocity});
 }
 // Four-point interpolation keeps the attack spectrum stable as keys are
@@ -570,7 +577,7 @@ static inline float envelope(const Voice *v,float samples){
     // Keep the held string and isolated pedal tails intact. After another
     // bass enters, ease only the released layer back into the room. Using
     // sample age keeps playback, sparse attack preview and seeks in sync.
-    if(v->bassDepth>0 && v->lifted && samples>v->bassOverlap){
+    if(v->bassDepth>0 && !v->partialPole && v->lifted && samples>v->bassOverlap){
         float t=(samples-v->bassOverlap)*(1.f/4410.f);
         gain*=1-v->bassDepth*(t*t/(1+t*t));
     }
@@ -652,38 +659,82 @@ static float residualPower(const Voice *v){
     }
     return count?sum/(2*count):0;
 }
-// Two low notes under pedal can reinforce a common partial, or cancel
-// it. Measure both stereo takes at their actual phases before treating
-// an overlap. This runs only on the scheduling queue.
-static int reinforces(const Voice *a,const Voice *b){
-    float aa=0,bb=0,ab=0;
-    for(int i=0;i<256;i++){
-        int f=2205+i*39+(i*13%37);
-        float x,y,u,v;
-        if(!signalAt(a,a->position+f*a->step,a->phase+f*a->increment,&x,&y) ||
-           !signalAt(b,b->position+f*b->step,b->phase+f*b->increment,&u,&v))break;
-        aa+=x*x+y*y;bb+=u*u+v*v;ab+=x*u+y*v;
+// At 44.1 kHz this gives a bandwidth of about 12 Hz. Use the same
+// coefficient to place the pole and to normalize the pass band.
+static const float partialWidth=.00085f;
+// Only the component shared by two strings can add coherently. Estimate
+// that component in stereo from the recorded takes, on the producer queue.
+// Integrate four short windows separately to account for tuning drift.
+static void sharedPartial(const Voice *a,const Voice *b,IvoryStep *s){
+    float root=440*exp2f((a->pitch-69)/12.f),other=440*exp2f((b->pitch-69)/12.f);
+    float hz=0;
+    for(int h=2;h<=6 && h*root<360;h++){
+        float f=h*root,g=roundf(f/other)*other;
+        if(fabsf(f-g)<1.5f){hz=.5f*(f+g);break;}
     }
-    return ab>.25f*sqrtf(aa*bb);
+    if(!hz)return;
+    float lag=fmaxf(0,(float)(a->position/a->step)-a->bassOverlap);
+    if(b->position/b->step+1<lag)return;
+    float aa=0,bb=0,ab=0,total=0;
+    float omega=6.283185307f*hz/44100;
+    float cs=cosf(omega*27),sn=sinf(omega*27);
+    for(int j=0;j<4;j++){
+        float ar=0,ai=0,br=0,bi=0,cr=0,ci=0,dr=0,di=0;
+        float re=1,im=0;
+        for(int i=0;i<128;i++){
+            float x,y,u,v,t=2205+j*4410+i*27-lag;
+            if(!signalAt(a,a->position+t*a->step,a->phase+t*a->increment,&x,&y) ||
+               !signalAt(b,b->position+t*b->step,b->phase+t*b->increment,&u,&v))return;
+            float ga=envelope(a,(float)(a->position/a->step)+t);
+            float gb=envelope(b,(float)(b->position/b->step)+t);
+            x*=ga;y*=ga;u*=gb;v*=gb;
+            ar+=x*re;ai+=x*im;br+=y*re;bi+=y*im;
+            cr+=u*re;ci+=u*im;dr+=v*re;di+=v*im;
+            total+=x*x+y*y+u*u+v*v;
+            float next=re*cs-im*sn;im=im*cs+re*sn;re=next;
+        }
+        aa+=ar*ar+ai*ai+br*br+bi*bi;
+        bb+=cr*cr+ci*ci+dr*dr+di*di;
+        ab+=ar*cr+ai*ci+br*dr+bi*di;
+    }
+    // Skip unrelated, quiet, or out-of-phase pairs. For two pressures A
+    // and B, solve |gA+B|² = |A|² + |B|². Leave the new strike intact.
+    if(ab<=0 || ab<.04f*64*total)return;
+    float k=ab/aa;
+    // An octave doubles a fundamental. Other coincidences between
+    // upper partials are less exposed and need a firmer threshold.
+    float threshold=b->pitch-a->pitch==12 ? 0:.095f;
+    float weight=fminf(1,fmaxf(0,(ab/(aa+bb)-threshold)/(.195f-threshold)));
+    // A repeat already damped the earlier take of the same key. Discount
+    // the inherited power (1 + transfer)^2 - 1 before treating another tail.
+    weight*=1-b->transfer*(2+b->transfer);
+    float depth=weight*fminf(.55f,1+k-sqrtf(1+k*k));
+    if(depth>s->bassDepth){
+        s->bassDepth=depth;
+        s->partialPole=2*cosf(omega)*(1-partialWidth);
+    }
 }
 static void checkBass(IvoryPiano *p,IvoryStep *steps){
     for(int i=0;i<voices;i++){
         Voice *v=p->active+i;
         if(!v->sample || !v->previewStep || !v->lifted || v->position/v->step+1<v->bassOverlap)continue;
-        int count=0,reinforced=0;
+        IvoryStep *s=&steps[v->previewStep-1];
+        int count=0;
+        v->previewStep=0;
+        if(p->damper<64 || v->restruck || v->stopped || v->damping<1)continue;
         for(int j=0;j<voices;j++){
             Voice *b=p->active+j;
-            if(!b->sample || b->pitch>=60 || b->pitch==v->pitch || b->restruck || b->stopped || b->damping<1)continue;
-            count++;
-            if(!b->lifted && reinforces(v,b))reinforced=1;
+            if(!b->sample || b->pitch==v->pitch || b->restruck || b->stopped || b->damping<1)continue;
+            // Near-silent background keys must not turn a sparse pedal
+            // into a dense one. Ignore tails already below -62 dBFS.
+            if(b->pitch<60 && b->gain>.04f && (b->age<2205 || residualPower(b)>6.31e-7f))count++;
+            if(!b->lifted && b->pitch>v->pitch && b->pitch<=65)sharedPartial(v,b,s);
         }
-        // Leave ordinary broken chords alone. A large accumulation of
-        // undamped bass strings also needs room even without a strong pair.
-        if(count<6 && !reinforced){
-            steps[v->previewStep-1].bassOverlapFrame=0;
-            v->bassDepth=0;
+        if(count>=6){
+            s->partialPole=0;
+            s->bassDepth=.50f*fminf(1,fmaxf(0,(56-v->pitch)/8.f));
+            v->bassDepth=s->bassDepth;
         }
-        v->previewStep=0;
     }
 }
 typedef struct {int begin,end,lead;float level,db;int heldByPedal;} AttackGroup;
@@ -694,11 +745,16 @@ static int connectedPair(IvoryStep x,IvoryStep y,const AttackGroup *a,const Atta
     // pedal still carries the old key. Keep genuinely short strokes short.
     return x.singingFrames>=.42f*gap && (gap-x.singingFrames<6615 || a->heldByPedal);
 }
+// Keep soft responses intact. Apply the stronger compensation gradually
+// as the touch enters the brighter velocity layers.
+static float projectedTouch(int velocity){
+    return fminf(1,fmaxf(0,(velocity-48)/24.f));
+}
 static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count,double rate,int automatic){
     int any=0;
     for(int i=0;i<count;i++){
         if(steps[i].singingFrames>0 || steps[i].bassOverlapFrame>0)any=1;
-        steps[i].attackTrim=0;
+        steps[i].attackTrim=steps[i].partialPole=steps[i].bassDepth=0;
     }
     if(!any || !instrument->count)return;
     IvoryPiano *p=calloc(1,sizeof *p+count*sizeof(AttackGroup));
@@ -731,7 +787,7 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
             if(s.bassOverlapFrame>0){
                 for(int j=0;j<voices;j++){
                     Voice *v=p->active+j;
-                    if(v->sample && v->id==s.id && v->bassDepth>0)v->previewStep=k+1;
+                    if(v->sample && v->id==s.id && v->pitch<56 && automatic)v->previewStep=k+1;
                 }
             }
         }
@@ -746,10 +802,12 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         // Correct local excess in opposite directions. Leave room
         // for a written accent and never bridge a rest or staccato.
         if(x.connection<=.35f || !connectedPair(x,y,a,b))continue;
-        float margin=.78f+.034f*abs(y.velocity-x.velocity);
+        float loud=projectedTouch((x.velocity+y.velocity)/2);
+        float margin=.78f-.06f*loud+.034f*abs(y.velocity-x.velocity);
         float jump=b->level-a->level;
         float excess=fmaxf(0,fabsf(jump)-margin);
-        float db=copysignf(fminf(1.4f,.44f*excess+.15f*fmaxf(0,excess-1)),jump);
+        float correction=(.44f+.05f*loud)*excess+(.15f+.02f*loud)*fmaxf(0,excess-1);
+        float db=copysignf(fminf(1.4f,correction),jump);
         a->db+=db;b->db-=db;
     }
     // A correction against one chord can make its other neighbour worse.
@@ -759,10 +817,16 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         int i=pass?size-j:j;
         AttackGroup *a=groups+i-1,*b=groups+i;
         IvoryStep x=steps[a->lead],y=steps[b->lead];
-        if(!connectedPair(x,y,a,b))continue;
+        int connected=connectedPair(x,y,a,b);
+        // A chord's trim must not add an accent on a repeated key across
+        // a short gap. Preserve the original contrast when the pedal is up.
+        int repeat=y.pitch==x.pitch && x.connection>.35f && y.frame-x.frame<29988 &&
+                   y.frame-x.frame>=4851 && abs(x.velocity-y.velocity)<=6;
+        if(!connected && !repeat)continue;
         float d=b->level-a->level;
         float limit=fabsf(d);
-        if(y.pitch==x.pitch)limit-=.53f*fmaxf(0,limit-.55f);
+        if(y.pitch==x.pitch && (connected || a->heldByPedal))
+            limit-=(.53f+.06f*projectedTouch(x.velocity))*fmaxf(0,limit-.55f);
         float target=d+b->db-a->db;
         float adjustment=copysignf(.5f*fmaxf(0,fabsf(target)-limit),target);
         a->db+=adjustment;b->db-=adjustment;
@@ -783,6 +847,14 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
     }
     free(p); // the PCM is borrowed from the prepared, immutable bank
 }
+// A narrow bandpass with unity gain at the shared partial. Per-string
+// state keeps the fundamental, the rest of the chord and the room intact.
+static inline float relieve(float in,float *z,float pole,float amount){
+    float band=partialWidth*in+z[0];
+    z[0]=pole*band+z[1];
+    z[1]=-partialWidth*in-(1-2*partialWidth)*band;
+    return in-amount*band;
+}
 static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
     memset(l,0,frames*sizeof(float));memset(r,0,frames*sizeof(float));
     for(int i=0;i<voices;i++) {
@@ -795,13 +867,23 @@ static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
             v->phase+=v->increment;
             int contact=v->releaseAgeFrames-v->returnFrames;
             if(contact>=0) v->filter+=0.005f*(v->cutoff-v->filter);
-            v->lpL+=v->filter*(x-v->lpL);
-            v->lpR+=v->filter*(y-v->lpR);
-            // Evaluate on absolute sample age so a seek into a held
-            // key has exactly the same envelope as continuous playback.
+            // Absolute string time keeps a resumed key past its hammer attack.
             float samples=(float)(v->position/v->step);
+            float touch=v->filter;
+            if(v->felt>0 && samples<22050){
+                float t=fminf(1,(22050-samples)*(1.f/11025.f));
+                touch*=1-v->felt*t*t*(3-2*t);
+            }
+            v->lpL+=touch*(x-v->lpL);
+            v->lpR+=touch*(y-v->lpR);
             float gain=envelope(v,samples)*fminf(1,v->age/(v->resumed?352.f:48.f));
             float left=v->lpL*gain,right=v->lpR*gain;
+            if(v->partialPole && v->lifted && samples>v->bassOverlap){
+                float t=(samples-v->bassOverlap)*(1.f/2205.f);
+                float amount=v->bassDepth*(t*t/(1+t*t));
+                left=relieve(left,v->partial,v->partialPole,amount);
+                right=relieve(right,v->partial+2,v->partialPole,amount);
+            }
             // Stereo power, smoothed over roughly 30 ms. Keep this on
             // the voice so the result is independent of render block size.
             v->power+=.00075f*(.5f*(left*left+right*right)-v->power);

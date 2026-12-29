@@ -395,6 +395,112 @@ import AVFoundation
         g.reset()
         ivoryAcoustics(g.piano,1)
     }
+    // Isolate one overlapping partial. The fundamental is a separate witness:
+    // turning down the old key, the entire bass register or the mixer fails it.
+    static func checkSharedPartial() {
+        let hz=440*pow(2.0,-9.0/12),start=15435
+        func pressure(_ pcm:[Float],_ frequency:Double)->Double {
+            var re=0.0,im=0.0
+            for i in 24255..<41895 {
+                let phase=2 * Double.pi*frequency*Double(i)/44100
+                let value=Double(pcm[i])*(1-cos(2 * Double.pi*Double(i-24255)/17640))
+                re+=value*cos(phase)
+                im+=value*sin(phase)
+            }
+            return hypot(re,im)/8820
+        }
+        for polarity in [1.0,-1.0] {
+            let piano=ivoryCreate()!
+            defer {ivoryDestroy(piano)}
+            ivoryAcoustics(piano,0)
+            for key:Int32 in [48,60] {
+                var pcm=[Int16]()
+                for i in 0..<44100 {
+                    let phase=2 * Double.pi*hz*Double(key==48 ? i:i+start)/44100
+                    let value=key==48 ? sin(phase/2)+sin(phase):polarity*sin(phase)
+                    let sample=Int16(4096*value)
+                    pcm.append(sample)
+                    pcm.append(-sample) // a mono analysis would see silence
+                }
+                precondition(ivorySample(piano,key,0,1,pcm,44100)==1)
+            }
+            func render(_ protect:Bool,_ block:Int)->[Float] {
+                var l=[Float](repeating:0,count:44100),r=l
+                ivoryReset(piano)
+                ivoryRender(piano,&l,&r,4096)
+                var queue=[IvoryStep(frame:0,id:-1,pitch:0,velocity:127),
+                           IvoryStep(frame:0,id:0,pitch:48,velocity:58),
+                           IvoryStep(frame:8820,id:0,pitch:48,velocity:0),
+                           IvoryStep(frame:Int32(start),id:1,pitch:60,velocity:58)]
+                if protect {queue[1].bassOverlapFrame=Int32(start)}
+                precondition(ivorySchedule(piano,queue,4,1,1)==1)
+                for i in stride(from:0,to:44100,by:block) {
+                    let n=min(44100-i,block)
+                    l.withUnsafeMutableBufferPointer { a in
+                        r.withUnsafeMutableBufferPointer { b in
+                            ivoryRender(piano,a.baseAddress!+i,b.baseAddress!+i,Int32(n))
+                        }
+                    }
+                }
+                precondition(zip(l,r).allSatisfy{$0 == -$1})
+                return l
+            }
+            let ref=render(false,512),out=render(true,127)
+            precondition(out==render(true,4096) && ref.prefix(start)==out.prefix(start))
+            let fundamental=20*log10(pressure(out,hz/2)/pressure(ref,hz/2))
+            let partial=20*log10(pressure(out,hz)/pressure(ref,hz))
+            print("Stereo partial test",polarity,"fundamental dB",fundamental,"shared dB",partial)
+            precondition(abs(fundamental)<0.05)
+            if polarity>0 {precondition((-3.6 ... -1.0).contains(partial))}
+            else {precondition(ref==out)}
+        }
+    }
+    // A four-layer fixture keeps the bright bank test available even
+    // on a clean checkout. Only the projected attack should change.
+    static func checkHammerColour() {
+        let piano=ivoryCreate()!
+        defer {ivoryDestroy(piano)}
+        ivoryAcoustics(piano,0)
+        var pcm=[Int16]()
+        for i in 0..<44100 {
+            let t=2 * Double.pi*Double(i)/44100
+            let s=Int16(3600*(sin(440*t)+sin(4400*t)))
+            pcm.append(s);pcm.append(s)
+        }
+        for layer:Int32 in 0..<4 {
+            precondition(ivorySample(piano,69,layer,0,pcm,44100)==1)
+        }
+        func take(_ automatic:Int32,_ velocity:Int32,_ connection:Float)->[Float] {
+            var l=[Float](repeating:0,count:39690),r=l
+            ivoryReset(piano)
+            ivoryRender(piano,&l,&r,4096)
+            var key=IvoryStep(frame:0,id:1,pitch:69,velocity:velocity)
+            key.singingFrames=39690
+            key.connection=connection
+            precondition(ivorySchedule(piano,[key],1,1,automatic)==1)
+            ivoryRender(piano,&l,&r,39690)
+            return l
+        }
+        precondition(take(0,85,0)==take(1,85,0))
+        precondition(take(0,55,1)==take(1,55,1))
+        let original=take(0,85,1),played=take(1,85,1)
+        precondition(original.suffix(11025)==played.suffix(11025))
+        func db(_ hz:Double)->Double {
+            func energy(_ data:[Float])->Double {
+                var a=0.0,b=0.0
+                for i in 2205..<11025 {
+                    let t=2 * Double.pi*Double(i)*hz/44100
+                    a+=Double(data[i])*sin(t)
+                    b+=Double(data[i])*cos(t)
+                }
+                return a*a+b*b
+            }
+            return 10*log10(energy(played)/energy(original))
+        }
+        let body=db(440),edge=db(4400)
+        print("Connected attack dB",body,edge,"unchanged tail")
+        precondition(abs(body)<0.1 && (-4 ... -1).contains(edge))
+    }
     static func main() throws {
         setbuf(stdout,nil)
         #if CORE_TEST
@@ -404,6 +510,8 @@ import AVFoundation
         Movement.checkCamera()
         #endif
         checkPhrasing()
+        checkSharedPartial()
+        checkHammerColour()
         let c5=ProcessInfo.processInfo.environment["IVORY_C5"]=="1"
         let modelB=ProcessInfo.processInfo.environment["IVORY_MODEL_B"]=="1"
         let loadStart=ProcessInfo.processInfo.systemUptime
@@ -595,15 +703,15 @@ import AVFoundation
             precondition(Grand.sequence([low,line],plan:wetPlan,from:0).allSatisfy{$0.bassOverlapFrame==0})
             precondition(Grand.sequence([low,lead,next],plan:wetPlan,from:0).allSatisfy{$0.bassOverlapFrame==0})
             precondition(Grand.sequence(duet,plan:PedalPlan(),from:0).allSatisfy{$0.bassOverlapFrame==0})
-            // Quiet background strings let us measure just the bass tail
-            // with and without a crowded pedal. They are already released
-            // at the point of the new attack.
+            // Six nearly silent keys cannot justify suppressing the whole
+            // bass tail. Check a real accumulation separately.
             let background=(0..<6).map { i in
                 Note(id:100+i,track:1,pitch:30+i,velocity:1,start:0.12+Double(i)*0.03,
                      end:0.14+Double(i)*0.03,release:1)
             }
-            func layers(_ start:Double)->[IvoryStep] {
-                Grand.sequence([low,line]+background+[next],plan:wetPlan,from:start)
+            func layers(_ start:Double,_ strength:Int=1)->[IvoryStep] {
+                let pad=background.map { n in var n=n;n.velocity=strength;return n }
+                return Grand.sequence([low,line]+pad+[next],plan:wetPlan,from:start)
                     .filter{$0.id != 1}
             }
             for rate in [0.5,1.0] {
@@ -617,8 +725,14 @@ import AVFoundation
                 let seek=renderQueue(layers(0.6),rate,0.3/rate)
                 let clean=Int(0.4*44100/rate)
                 precondition(rms(zip(ref.prefix(clean),mix.prefix(clean)).map(-))<0.00001)
-                let tail=rms(Array(mix.suffix(4410)))/rms(Array(ref.suffix(4410)))
-                precondition(tail>0.15 && tail<0.7)
+                precondition(ref==mix)
+                var dense=layers(0,35)
+                let guarded=renderQueue(dense,rate,0.9/rate)
+                for i in dense.indices {dense[i].bassOverlapFrame=0}
+                let full=renderQueue(dense,rate,0.9/rate)
+                precondition(full.prefix(clean)==guarded.prefix(clean))
+                precondition(rms(zip(full,guarded).map(-))>0.0001)
+                precondition(rms(Array(guarded.suffix(4410)))>0.35*rms(Array(full.suffix(4410))))
                 let error=rms(zip(seek.dropFirst(600),mix.suffix(seek.count).dropFirst(600)).map(-))
                 precondition(error<0.00001)
             }

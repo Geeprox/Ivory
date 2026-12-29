@@ -24,7 +24,11 @@ def pedals(ref, shift, end):
         if not down and start is not None:
             spans.append((start,t))
             start=None
-    if start is not None:
+    # Some sources contain only pedal-down messages near the start.
+    # Closing that at EOF would sustain a whole performance. With no
+    # complete cycle, let PedalPlan infer changes from the two hands.
+    # Keep an ordinary final pedal and any explicitly recorded long hold.
+    if start is not None and (spans or end-start<=8):
         spans.append((start,end))
     kept=[]
     for a,b in spans:

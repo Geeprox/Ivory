@@ -34,9 +34,9 @@ extension Grand {
         // interval, even when seeking into the tail of the previous chord.
         var overlaps=[Int:Int32]()
         if !plan.events.isEmpty,notes.contains(where:\.singing) {
-            let bass=notes.filter{$0.left && !$0.singing && $0.pitch<60 && interval.contains($0.start)}
+            let bass=notes.filter{$0.left && !$0.singing && $0.pitch<=65 && interval.contains($0.start)}
             var next=0
-            for n in bass {
+            for n in bass where n.pitch<56 {
                 while next<bass.count,bass[next].start<=n.start+0.045 {next+=1}
                 guard next<bass.count else {break}
                 let change=max(n.end,bass[next].start)
@@ -79,7 +79,7 @@ extension Grand {
                                     attackPedal:plan.down(n.start) ? 1:0,connection:n.connection,returnFrames:0,
                                     singingFrames:n.singing ? Int32(clamping:Int(sample(min(n.end+n.earlyLift,end),from:timing.play(n.start)))):0,
                                     bassOverlapFrame:overlaps[n.id] ?? 0,
-                                    attackTrim:0))
+                                    attackTrim:0,partialPole:0,bassDepth:0))
             if n.end>start {release(n)}
         }
         events.sort {
