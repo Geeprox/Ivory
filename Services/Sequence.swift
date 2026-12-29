@@ -4,13 +4,17 @@ extension Grand {
     static func sequence(_ notes:[Note],plan:PedalPlan,from start:Double,within interval:Range<Double> = 0 ..< .infinity,timing:PhraseClock=PhraseClock())->[IvoryStep] {
         guard interval.contains(start) else {return []}
         var events=[IvoryStep]()
-        let origin=timing.play(start)
         let end=interval.upperBound
-        func sample(_ time:Double,from base:Double)->Double {
-            ((timing.play(time)-base)*44100).rounded()
+        // Quantize once relative to the song or loop's fixed origin.
+        // Rounding intervals relative to each new seek shifts some strikes
+        // by a sample and can separate a pedal catch from its release.
+        let phraseOrigin=timing.play(interval.lowerBound)
+        func sample(_ time:Double)->Double {
+            ((timing.play(time)-phraseOrigin)*44100).rounded()
         }
+        let origin=sample(start)
         func frame(_ time:Double)->Int32 {
-            Int32(max(0,min(Double(Int32.max),sample(time,from:origin))))
+            Int32(max(0,min(Double(Int32.max),sample(time)-origin)))
         }
         func step(_ time:Double,_ id:Int,_ pitch:Int,_ velocity:Int,_ connection:Float=0) {
             events.append(IvoryStep(frame:frame(time),id:Int32(id),pitch:Int32(pitch),velocity:Int32(velocity)))
@@ -29,7 +33,6 @@ extension Grand {
         if down {step(start,-1,0,127)}
         for event in plan.events where event.time>start && event.time<end {step(event.time,-1,0,event.down ? 127:0)}
         if end.isFinite && plan.down(end.nextDown) {step(end,-1,0,0)}
-        let phraseOrigin=timing.play(interval.lowerBound)
         // Predict a change of bass under one continuous pedal. Use the full
         // interval, even when seeking into the tail of the previous chord.
         var overlaps=[Int:Int32]()
@@ -43,13 +46,13 @@ extension Grand {
                 let lift=plan.nextIndex(n.end)
                 guard lift>0,plan.events[lift-1].down,change<end,
                       lift==plan.events.count || plan.events[lift].time>change else {continue}
-                overlaps[n.id]=Int32(clamping:Int(sample(change,from:timing.play(n.start))))
+                overlaps[n.id]=Int32(clamping:Int(sample(change)-sample(n.start)))
             }
         }
-        let pedalDownFrame=down ? sample(plan.events[plan.nextIndex(start)-1].time,from:phraseOrigin):nil
+        let pedalDownFrame=down ? sample(plan.events[plan.nextIndex(start)-1].time):nil
         func sustainedAtSeek(_ n:Note)->Bool {
             guard let pedalDownFrame else {return false}
-            return sample(n.end,from:phraseOrigin)>=pedalDownFrame
+            return sample(n.end)>=pedalDownFrame
         }
         var ringing=[Int:Note]()
         for n in notes where interval.contains(n.start) {
@@ -72,12 +75,12 @@ extension Grand {
             }
         }
         for n in ringing.values {
-            let elapsed=(origin-timing.play(n.start))*44100
+            let elapsed=origin-sample(n.start)
             guard elapsed<60*44100*5 else {continue}
             events.append(IvoryStep(frame:0,id:Int32(n.id),pitch:Int32(n.pitch),velocity:Int32(n.velocity),
-                                    elapsed:Int32(elapsed.rounded()),keyReleased:n.end<=start ? 1:0,
+                                    elapsed:Int32(elapsed),keyReleased:n.end<=start ? 1:0,
                                     attackPedal:plan.down(n.start) ? 1:0,connection:n.connection,returnFrames:0,
-                                    singingFrames:n.singing ? Int32(clamping:Int(sample(min(n.end+n.earlyLift,end),from:timing.play(n.start)))):0,
+                                    singingFrames:n.singing ? Int32(clamping:Int(sample(min(n.end+n.earlyLift,end))-sample(n.start))):0,
                                     bassOverlapFrame:overlaps[n.id] ?? 0,
                                     attackTrim:0,partialPole:0,bassDepth:0))
             if n.end>start {release(n)}

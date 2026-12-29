@@ -662,10 +662,27 @@ static float residualPower(const Voice *v){
 // At 44.1 kHz this gives a bandwidth of about 12 Hz. Use the same
 // coefficient to place the pole and to normalize the pass band.
 static const float partialWidth=.00085f;
-// Only the component shared by two strings can add coherently. Estimate
-// that component in stereo from the recorded takes, on the producer queue.
-// Integrate four short windows separately to account for tuning drift.
-static void sharedPartial(const Voice *a,const Voice *b,IvoryStep *s){
+// Measure the same partial in four windows, separately for each channel.
+// Keep the complex amplitudes so opposite phases cancel before deciding
+// whether any intervention is warranted. Producer queue only.
+typedef struct {float lr,li,rr,ri;} Pressure;
+static float cross(Pressure a,Pressure b){
+    return a.lr*b.lr+a.li*b.li+a.rr*b.rr+a.ri*b.ri;
+}
+static int project(const Voice *v,float offset,float cs,float sn,Pressure *p,float *total){
+    float re=1,im=0;
+    for(int i=0;i<128;i++){
+        float x,y,t=offset+i*27;
+        if(!signalAt(v,v->position+t*v->step,v->phase+t*v->increment,&x,&y))return 0;
+        float g=envelope(v,(float)(v->position/v->step)+t);
+        x*=g;y*=g;
+        p->lr+=x*re;p->li+=x*im;p->rr+=y*re;p->ri+=y*im;
+        if(total)*total+=x*x+y*y;
+        float next=re*cs-im*sn;im=im*cs+re*sn;re=next;
+    }
+    return 1;
+}
+static void sharedPartial(const IvoryPiano *p,const Voice *a,const Voice *b,IvoryStep *s){
     float root=440*exp2f((a->pitch-69)/12.f),other=440*exp2f((b->pitch-69)/12.f);
     float hz=0;
     for(int h=2;h<=6 && h*root<360;h++){
@@ -678,28 +695,38 @@ static void sharedPartial(const Voice *a,const Voice *b,IvoryStep *s){
     float aa=0,bb=0,ab=0,total=0;
     float omega=6.283185307f*hz/44100;
     float cs=cosf(omega*27),sn=sinf(omega*27);
+    Pressure old[4]={0},fresh[4]={0};
     for(int j=0;j<4;j++){
-        float ar=0,ai=0,br=0,bi=0,cr=0,ci=0,dr=0,di=0;
-        float re=1,im=0;
-        for(int i=0;i<128;i++){
-            float x,y,u,v,t=2205+j*4410+i*27-lag;
-            if(!signalAt(a,a->position+t*a->step,a->phase+t*a->increment,&x,&y) ||
-               !signalAt(b,b->position+t*b->step,b->phase+t*b->increment,&u,&v))return;
-            float ga=envelope(a,(float)(a->position/a->step)+t);
-            float gb=envelope(b,(float)(b->position/b->step)+t);
-            x*=ga;y*=ga;u*=gb;v*=gb;
-            ar+=x*re;ai+=x*im;br+=y*re;bi+=y*im;
-            cr+=u*re;ci+=u*im;dr+=v*re;di+=v*im;
-            total+=x*x+y*y+u*u+v*v;
-            float next=re*cs-im*sn;im=im*cs+re*sn;re=next;
-        }
-        aa+=ar*ar+ai*ai+br*br+bi*bi;
-        bb+=cr*cr+ci*ci+dr*dr+di*di;
-        ab+=ar*cr+ai*ci+br*dr+bi*di;
+        float t=2205+j*4410-lag;
+        if(!project(a,t,cs,sn,old+j,&total) || !project(b,t,cs,sn,fresh+j,&total))return;
+        aa+=cross(old[j],old[j]);
+        bb+=cross(fresh[j],fresh[j]);
+        ab+=cross(old[j],fresh[j]);
     }
     // Skip unrelated, quiet, or out-of-phase pairs. For two pressures A
     // and B, solve |gA+B|² = |A|² + |B|². Leave the new strike intact.
     if(ab<=0 || ab<.04f*64*total)return;
+    // An octave can complete an arpeggio whose first bass string is
+    // still sounding under the pedal. Include its *remaining* pressure,
+    // without applying another filter to that string or to the new key.
+    float earlier=0,otherCoupling=0;
+    if(b->pitch-a->pitch==12){
+        for(int i=0;i<voices;i++){
+            const Voice *v=p->active+i;
+            if(!v->sample || !v->lifted || v->pitch>=a->pitch || v->restruck ||
+               v->stopped || v->damping<1 || v->position/v->step<=a->position/a->step)continue;
+            float fundamental=440*exp2f((v->pitch-69)/12.f),n=roundf(hz/fundamental);
+            if(n>6 || fabsf(hz-n*fundamental)>=1.5f)continue;
+            float scale=v->partialPole ? 1-v->bassDepth:1;
+            for(int j=0;j<4;j++){
+                Pressure tail={0};
+                if(project(v,2205+j*4410-lag,cs,sn,&tail,NULL)){
+                    earlier+=scale*cross(old[j],tail);
+                    otherCoupling+=scale*cross(fresh[j],tail);
+                }
+            }
+        }
+    }
     float k=ab/aa;
     // An octave doubles a fundamental. Other coincidences between
     // upper partials are less exposed and need a firmer threshold.
@@ -709,6 +736,16 @@ static void sharedPartial(const Voice *a,const Voice *b,IvoryStep *s){
     // the inherited power (1 + transfer)^2 - 1 before treating another tail.
     weight*=1-b->transfer*(2+b->transfer);
     float depth=weight*fminf(.55f,1+k-sqrtf(1+k*k));
+    if(earlier>0){
+        // For a third pressure C, solve |gA+B+C|² = |A|²+|B|²+|C|².
+        // Cap B·C by A·C so the old key cannot absorb an unrelated
+        // pair's excess. Fade toward this estimate for a quiet tail.
+        float collision=fminf(earlier,fmaxf(0,otherCoupling));
+        float pressure=(ab+earlier)/aa;
+        float goal=1+pressure-sqrtf(fmaxf(0,1+pressure*pressure-2*collision/aa));
+        float confidence=fminf(1,earlier/(.04f*(aa+bb)));
+        depth+=confidence*fmaxf(0,fminf(.55f,goal)-depth);
+    }
     if(depth>s->bassDepth){
         s->bassDepth=depth;
         s->partialPole=2*cosf(omega)*(1-partialWidth);
@@ -728,16 +765,31 @@ static void checkBass(IvoryPiano *p,IvoryStep *steps){
             // Near-silent background keys must not turn a sparse pedal
             // into a dense one. Ignore tails already below -62 dBFS.
             if(b->pitch<60 && b->gain>.04f && (b->age<2205 || residualPower(b)>6.31e-7f))count++;
-            if(!b->lifted && b->pitch>v->pitch && b->pitch<=65)sharedPartial(v,b,s);
+            if(b->pitch<=v->pitch || b->pitch>65)continue;
+            // Seeking past both key-ups still restores the two pedalled
+            // strings. Match the original overlap, not any earlier tail.
+            if(b->lifted && !(v->resumed && b->resumed &&
+                fabs(v->position/v->step-v->bassOverlap-b->position/b->step)<=1))continue;
+            sharedPartial(p,v,b,s);
         }
         if(count>=6){
             s->partialPole=0;
             s->bassDepth=.50f*fminf(1,fmaxf(0,(56-v->pitch)/8.f));
-            v->bassDepth=s->bassDepth;
         }
+        v->partialPole=s->partialPole;
+        v->bassDepth=s->bassDepth;
     }
 }
-typedef struct {int begin,end,lead;float level,db;int heldByPedal;} AttackGroup;
+typedef struct {int begin,end,lead;float level,db;int heldByPedal,ringingBass;} AttackGroup;
+static int ringingBass(const IvoryPiano *p){
+    if(!p->automatic || p->damper<64)return 0;
+    for(int i=0;i<voices;i++){
+        const Voice *v=p->active+i;
+        if(v->sample && v->lifted && v->pitch<56 && v->damping==1 &&
+           !v->restruck && !v->stopped && residualPower(v)>6.31e-7f)return 1;
+    }
+    return 0;
+}
 static int connectedPair(IvoryStep x,IvoryStep y,const AttackGroup *a,const AttackGroup *b){
     int gap=y.frame-x.frame;
     if(gap<4851 || gap>=29988 || x.connection<=0 || a->level<=-54 || b->level<=-54)return 0;
@@ -751,9 +803,10 @@ static float projectedTouch(int velocity){
     return fminf(1,fmaxf(0,(velocity-48)/24.f));
 }
 static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count,double rate,int automatic){
-    int any=0;
+    int any=0,hasBassOverlap=0;
     for(int i=0;i<count;i++){
         if(steps[i].singingFrames>0 || steps[i].bassOverlapFrame>0)any=1;
+        if(steps[i].bassOverlapFrame>0)hasBassOverlap=1;
         steps[i].attackTrim=steps[i].partialPole=steps[i].bassDepth=0;
     }
     if(!any || !instrument->count)return;
@@ -794,7 +847,8 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         checkBass(p,steps);
         if(lead<0)continue;
         if(size)groups[size-1].heldByPedal=previousRinging;
-        groups[size++]=(AttackGroup){i,k,lead,previewLevel(p),0,0};
+        // A low melody on its own has no accompaniment to balance.
+        groups[size++]=(AttackGroup){i,k,lead,previewLevel(p),0,0,hasBassOverlap && ringingBass(p)};
     }
     for(int i=1;i<size;i++){
         AttackGroup *a=groups+i-1,*b=groups+i;
@@ -807,6 +861,9 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         float jump=b->level-a->level;
         float excess=fmaxf(0,fabsf(jump)-margin);
         float correction=(.44f+.05f*loud)*excess+(.15f+.02f*loud)*fmaxf(0,excess-1);
+        // A changing pedal tail can make a connected attack stand out.
+        // Ease only excess contrast, never compress the ringing bass.
+        if(a->ringingBass || b->ringingBass)correction+=.025f*excess;
         float db=copysignf(fminf(1.4f,correction),jump);
         a->db+=db;b->db-=db;
     }
@@ -825,8 +882,11 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         if(!connected && !repeat)continue;
         float d=b->level-a->level;
         float limit=fabsf(d);
-        if(y.pitch==x.pitch && (connected || a->heldByPedal))
-            limit-=(.53f+.06f*projectedTouch(x.velocity))*fmaxf(0,limit-.55f);
+        if(y.pitch==x.pitch && (connected || a->heldByPedal)){
+            float weight=.53f+.06f*projectedTouch(x.velocity);
+            if(a->ringingBass || b->ringingBass)weight+=.03f;
+            limit-=weight*fmaxf(0,limit-.55f);
+        }
         float target=d+b->db-a->db;
         float adjustment=copysignf(.5f*fmaxf(0,fabsf(target)-limit),target);
         a->db+=adjustment;b->db-=adjustment;

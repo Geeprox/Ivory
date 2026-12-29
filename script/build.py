@@ -269,7 +269,9 @@ def verified_launch():
             tokens[phase]=token
             lib.notify_check(token,ctypes.byref(changed))
         started=time.monotonic()
+        display=os.getenv("IVORY_VERIFY_DISPLAY") if mode=="--reopen" else None
         run("open","-n",app,"--args","--verify-window="+nonce,
+            *(["--verify-display="+display] if display else []),
             *(["--no-save"] if os.getenv("IVORY_VERIFY_EPHEMERAL")=="1" else []))
         # HAL can take a minute to hand an output device to a new process.
         # Keep verification attached to the same launch during that wait.

@@ -395,6 +395,34 @@ import AVFoundation
         g.reset()
         ivoryAcoustics(g.piano,1)
     }
+    static func checkSeekPhase() {
+        // A fractional seek must not round each subsequent event independently.
+        // Exercise both sides of a sample boundary, including the pedal and
+        // the elapsed age of a string that was already sounding.
+        let line=(0..<12).map { j -> Note in
+            let t=Double(j)*0.18437+0.010008
+            return Note(id:j,track:0,pitch:53+j,velocity:56,start:t,end:t+0.16073,release:t+0.16073)
+        }
+        let pedal=PedalPlan(events:[PedalEvent(time:0.04839,down:true),PedalEvent(time:2.0817,down:false)])
+        let whole=Grand.sequence(line,plan:pedal,from:0)
+        for t in [0.07368,0.53551,1.25919] {
+            let origin=Int32((t*44100).rounded())
+            let part=Grand.sequence(line,plan:pedal,from:t)
+            let expected=whole.filter{$0.frame>origin}
+            let actual=part.filter{$0.frame>0}
+            precondition(!actual.isEmpty && actual.count==expected.count)
+            for (a,b) in zip(expected,actual) {
+                precondition(a.id==b.id && a.velocity==b.velocity && a.frame==origin+b.frame)
+            }
+            let held=part.filter{$0.elapsed>0}
+            precondition(!held.isEmpty)
+            for key in held {
+                let first=whole.first{$0.id==key.id && $0.velocity>0}!
+                precondition(first.frame+key.elapsed==origin)
+            }
+        }
+        print("Sample-locked attacks, releases, pedal and string ages after seek passed")
+    }
     // Isolate one overlapping partial. The fundamental is a separate witness:
     // turning down the old key, the entire bass register or the mixer fails it.
     static func checkSharedPartial() {
@@ -424,7 +452,7 @@ import AVFoundation
                 }
                 precondition(ivorySample(piano,key,0,1,pcm,44100)==1)
             }
-            func render(_ protect:Bool,_ block:Int)->[Float] {
+            func render(_ protect:Bool,_ block:Int,seek:Int=0,tail:Int32?=nil)->[Float] {
                 var l=[Float](repeating:0,count:44100),r=l
                 ivoryReset(piano)
                 ivoryRender(piano,&l,&r,4096)
@@ -433,8 +461,25 @@ import AVFoundation
                            IvoryStep(frame:8820,id:0,pitch:48,velocity:0),
                            IvoryStep(frame:Int32(start),id:1,pitch:60,velocity:58)]
                 if protect {queue[1].bassOverlapFrame=Int32(start)}
-                precondition(ivorySchedule(piano,queue,4,1,1)==1)
-                for i in stride(from:0,to:44100,by:block) {
+                if seek>0 {
+                    queue.remove(at:2)
+                    for j in 1...2 {
+                        queue[j].elapsed=Int32(seek)-queue[j].frame
+                        queue[j].frame=0
+                        queue[j].keyReleased=1
+                        queue[j].attackPedal=1
+                    }
+                }
+                if let tail {
+                    queue[3].velocity=26
+                    var ringing=IvoryStep(frame:0,id:2,pitch:tail,velocity:40)
+                    ringing.elapsed=2205
+                    ringing.keyReleased=1
+                    ringing.attackPedal=1
+                    queue.insert(ringing,at:1)
+                }
+                precondition(ivorySchedule(piano,queue,Int32(queue.count),1,1)==1)
+                for i in stride(from:seek,to:44100,by:block) {
                     let n=min(44100-i,block)
                     l.withUnsafeMutableBufferPointer { a in
                         r.withUnsafeMutableBufferPointer { b in
@@ -447,12 +492,42 @@ import AVFoundation
             }
             let ref=render(false,512),out=render(true,127)
             precondition(out==render(true,4096) && ref.prefix(start)==out.prefix(start))
+            // After both hands lift, a seek must recover the overlap under
+            // the pedal. Allow the new filter to settle before comparing.
+            let resumed=render(true,251,seek:start+2205)
+            let error=zip(resumed[30870...],out[30870...]).map{abs($0-$1)}.max()!
+            precondition(error<0.0001)
             let fundamental=20*log10(pressure(out,hz/2)/pressure(ref,hz/2))
             let partial=20*log10(pressure(out,hz)/pressure(ref,hz))
             print("Stereo partial test",polarity,"fundamental dB",fundamental,"shared dB",partial)
             precondition(abs(fundamental)<0.05)
             if polarity>0 {precondition((-3.6 ... -1.0).contains(partial))}
             else {precondition(ref==out)}
+            guard polarity>0 else {continue}
+            // Each pair has identical PCM. Only the lower key in each
+            // pair is harmonically related to the octave. Its third
+            // partial reinforces the octave, or its fourth opposes it.
+            for root:Int32 in [41,36] {
+                var pcm=[Int16]()
+                for i in 0..<46305 {
+                    let phase=2 * Double.pi*hz*Double(i-2205)/44100
+                    let value=root==41 ? sin(phase/3)+sin(phase):sin(phase/4)-sin(phase)
+                    let sample=Int16(4096*value)
+                    pcm.append(sample)
+                    pcm.append(-sample)
+                }
+                for key in [root,root+1] {
+                    precondition(ivorySample(piano,key,0,1,pcm,46305)==1)
+                }
+                let control=render(true,512,tail:root+1)
+                let three=render(true,512,tail:root)
+                precondition(three.prefix(start)==control.prefix(start))
+                if root==36 {precondition(three==control);continue}
+                let change=20*log10(pressure(three,hz)/pressure(control,hz))
+                let body=20*log10(pressure(three,hz/2)/pressure(control,hz/2))
+                print("Third string shared dB",change,"fundamental dB",body)
+                precondition((-2.5 ... -0.4).contains(change) && abs(body)<0.05)
+            }
         }
     }
     // A four-layer fixture keeps the bright bank test available even
@@ -510,6 +585,7 @@ import AVFoundation
         Movement.checkCamera()
         #endif
         checkPhrasing()
+        checkSeekPhase()
         checkSharedPartial()
         checkHammerColour()
         let c5=ProcessInfo.processInfo.environment["IVORY_C5"]=="1"

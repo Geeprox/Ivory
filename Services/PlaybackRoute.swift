@@ -25,18 +25,31 @@ final class PlaybackRoute {
     }
     let target:AudioObjectID
     private(set) var aggregate=AudioObjectID(0)
+    private var verificationDisplay:CFString?
     private let uid=UUID().uuidString
     enum Failure:Error {case unavailable}
     init() throws {
         target=Self.current
         guard target != 0 else {throw Failure.unavailable}
         let type=Self.value(target,kAudioDevicePropertyTransportType)
+        // A system-wide recording can contain both a virtual output and
+        // its delayed HDMI relay. A verification launch can address the
+        // same display once. Never edit a HAL default or persist its ID.
+        let arguments=ProcessInfo.processInfo.arguments
+        let prefix="--verify-display="
+        if let option=arguments.first(where:{$0.hasPrefix(prefix)}),LaunchCheck.nonce != nil {
+            guard let display=AudioObjectID(option.dropFirst(prefix.count)),display != 0,
+                  type==kAudioDeviceTransportTypeVirtual,
+                  display==Self.value(Self.system,kAudioHardwarePropertyDefaultSystemOutputDevice),
+                  [kAudioDeviceTransportTypeHDMI,kAudioDeviceTransportTypeDisplayPort].contains(Self.value(display,kAudioDevicePropertyTransportType)),
+                  Self.streams(display,kAudioObjectPropertyScopeInput)==0,
+                  Self.streams(display,kAudioObjectPropertyScopeOutput)>0 else {throw Failure.unavailable}
+            verificationDisplay=try Self.deviceUID(display)
+            return
+        }
         guard type==kAudioDeviceTransportTypeVirtual || type==kAudioDeviceTransportTypeAggregate,
               Self.streams(target,kAudioObjectPropertyScopeInput) != 0 else {return}
-        var a=Self.address(kAudioDevicePropertyDeviceUID),n=UInt32(MemoryLayout<CFString>.size)
-        var key:Unmanaged<CFString>?
-        guard AudioObjectGetPropertyData(target,&a,0,nil,&n,&key)==noErr,
-              let output=key?.takeRetainedValue() else {throw Failure.unavailable}
+        let output=try Self.deviceUID(target)
         let spec:[String:Any]=[
             kAudioAggregateDeviceNameKey:"Ivory Playback",kAudioAggregateDeviceUIDKey:uid,
             kAudioAggregateDeviceIsPrivateKey:1,kAudioAggregateDeviceIsStackedKey:1,
@@ -58,9 +71,16 @@ final class PlaybackRoute {
         AudioHardwareDestroyAggregateDevice(id)
         throw Failure.unavailable
     }
+    private static func deviceUID(_ id:AudioObjectID)throws->CFString {
+        var a=address(kAudioDevicePropertyDeviceUID),n=UInt32(MemoryLayout<CFString>.size)
+        var key:Unmanaged<CFString>?
+        guard AudioObjectGetPropertyData(id,&a,0,nil,&n,&key)==noErr,
+              let output=key?.takeRetainedValue() else {throw Failure.unavailable}
+        return output
+    }
     func bind(_ queue:AudioQueueRef)throws {
-        guard aggregate != 0 else {return}
-        var selected=uid as CFString
+        guard aggregate != 0 || verificationDisplay != nil else {return}
+        var selected=verificationDisplay ?? (uid as CFString)
         let result=withUnsafePointer(to:&selected) {
             AudioQueueSetProperty(queue,kAudioQueueProperty_CurrentDevice,$0,UInt32(MemoryLayout<CFString>.size))
         }
