@@ -13,6 +13,32 @@ enum ComparisonSource:String,CaseIterable {
     case recording="原曲",stem="分离钢琴",piano="教学钢琴"
 }
 
+struct RecentScore:Codable,Identifiable,Equatable {
+    static let key="recent.scores.v2"
+    let id:String
+    let title:String
+    let file:URL?
+    init(file url:URL) {
+        id=url.standardizedFileURL.path
+        title=PianoEdition.recentTitle(url)
+        file=url
+    }
+    init?(_ score:Score,source:String?) {
+        if let url=score.url,!score.fromSongLibrary,source==nil || source==url.standardizedFileURL.path {
+            self.init(file:url)
+        } else if let source {
+            self.init(id:source,title:score.displayTitle)
+        } else {return nil}
+    }
+    private init(id:String,title:String) {
+        self.id=id;self.title=title;file=nil
+    }
+    var group:String {
+        if let file {return PianoEdition.recentKey(file)}
+        return id.hasPrefix("hands/pop/") ? String(id.dropFirst(6)):id
+    }
+}
+
 @Observable final class Lesson {
     var song=Score.demo
     var focus=Set<Int>()
@@ -181,6 +207,10 @@ enum ComparisonSource:String,CaseIterable {
     @ObservationIgnored let store:UserDefaults?
     init(store:UserDefaults?=ProcessInfo.processInfo.arguments.contains("--no-save") ? nil:.standard) {
         self.store=store
+        let files=store?.stringArray(forKey:"songs") ?? []
+        recent=files
+        opened=store?.data(forKey:RecentScore.key).flatMap{try? JSONDecoder().decode([RecentScore].self,from:$0)}
+            ?? files.map{RecentScore(file:URL(fileURLWithPath:$0))}
         firstTake=FirstTake.load(store?.data(forKey:FirstTake.key))
         teacher=TeachingPolicy(store?.data(forKey:TeachingPolicy.key))
         harmonyRecall=Array((store?.stringArray(forKey:"practice.harmony.v1") ?? []).prefix(32))
@@ -277,21 +307,48 @@ enum ComparisonSource:String,CaseIterable {
     var showsFingerNumbers:Bool {showsVisualAids && !reducingHints && hands == .numbered}
     var devices=[String]()
     var voices=[Int:String]()
-    var recent=[String]()
+    private(set) var recent=[String]()
+    private var opened=[RecentScore]()
+    private(set) var currentEntry:RecentScore?
+    @ObservationIgnored private var reopening:Task<Void,Never>?
     var message:String?
     var notice:String?
     var loading=false
     var analysis:Double?
     var waitingFile:URL?
-    // Show the last file actually opened per arrangement, without
-    // rewriting history or losing alternate files from the finder.
-    var recentSongs:[URL] {
+    // Keep actual file paths separate for indexing. Packed scores have no
+    // file URL, and their identifiers must never be passed to the filesystem.
+    var recentSongs:[RecentScore] {
         var seen=Set<String>()
-        if let current=song.url {seen.insert(PianoEdition.recentKey(current))}
-        return recent.compactMap{path in
-            let url=URL(fileURLWithPath:path)
-            guard seen.insert(PianoEdition.recentKey(url)).inserted else {return nil}
-            return url
+        return opened.filter{seen.insert($0.group).inserted}
+    }
+    func remember(_ score:Score,source:String?) {
+        currentEntry=RecentScore(score,source:source)
+        guard let entry=currentEntry else {return}
+        opened=Array(([entry]+opened.filter{$0.group != entry.group}).prefix(9))
+        if let data=try? JSONEncoder().encode(opened) {store?.set(data,forKey:RecentScore.key)}
+        if let url=entry.file {
+            recent=Array(([url.path]+recent.filter{$0 != url.path}).prefix(9))
+            store?.set(recent,forKey:"songs")
+        }
+    }
+    func reopen(_ entry:RecentScore) {
+        guard !loading else {return}
+        if let file=entry.file {open(file);return}
+        pause();findingScore=false;loading=true
+        revision+=1
+        let token=revision
+        reopening=Task { @MainActor [weak self,recent,scoreLinks,scoreHousehold] in
+            do {
+                let score=try await PerformanceLibrary.reopen(entry.id,recent:recent,linked:scoreLinks,household:scoreHousehold)
+                guard let self,!Task.isCancelled,revision==token else {return}
+                reopening=nil
+                load(score,from:entry.id)
+            } catch {
+                guard let self,!Task.isCancelled,revision==token else {return}
+                reopening=nil;loading=false
+                message=error.localizedDescription
+            }
         }
     }
     var recordedRegister=false
@@ -432,7 +489,6 @@ enum ComparisonSource:String,CaseIterable {
         let t=Timer(timeInterval:0.005,repeats:true){[weak self] _ in self?.tick()}
         RunLoop.main.add(t,forMode:.common)
         timer=t
-        recent=store?.stringArray(forKey:"songs") ?? []
         if let data=store?.data(forKey:"history"),let list=try? JSONDecoder().decode([Attempt].self,from:data) {sessions=list}
         monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp,.flagsChanged]) { [weak self] e in
             guard let self,self.guessingChord || NSApp.keyWindow?.identifier?.rawValue.hasPrefix("ivory") == true,
@@ -525,12 +581,14 @@ enum ComparisonSource:String,CaseIterable {
         } catch {message=error.localizedDescription}
     }
     func cancelImport() {
+        reopening?.cancel();reopening=nil
         pendingAudio=nil
         job?.cancel();job=nil;revision+=1;analysis=nil;loading=false;waitingFile=nil
         if notes.isEmpty {load(.demo)}
     }
     func open(_ url:URL,automatic:Bool=false) {
         guard url.isFileURL else {message="请先下载乐谱，再把本地文件拖进 Ivory。";return}
+        reopening?.cancel();reopening=nil
         findingScore=false
         pause();job?.cancel();waitingFile=nil
         let analysisJob=Progress(totalUnitCount:100)
@@ -589,6 +647,7 @@ enum ComparisonSource:String,CaseIterable {
     }
     enum Opening {case paused,demonstration,practice}
     func load(_ score:Score,start:Opening = .paused,from itemID:String?=nil) {
+        reopening?.cancel();reopening=nil
         testItem=nil;pendingTest=nil;freshTest=false
         guessingChord=false
         clearHarmonyQuestion()
@@ -618,13 +677,7 @@ enum ComparisonSource:String,CaseIterable {
         }
         bassStudy=score.study.flatMap{$0.teachesBass ? BassStudy($0):nil}
         song=score;ready=false;loading=false;focus=score.initialTracks;recordedRegister=false;preferRepeated=true
-        // Library recordings may simply be named original.wav. Do not
-        // reopen them as unnamed raw files through Recent.
-        if let url=score.url,!score.fromSongLibrary {
-            recent.removeAll{$0==url.path}
-            recent=Array(([url.path]+recent).prefix(9))
-            store?.set(recent,forKey:"songs")
-        }
+        remember(score,source:itemID)
         scoreIdentity=""
         if score.isPianoLine || score.isCover || score.printed != nil {
             // Identify the *unmodified* sequence. Re-extraction may keep

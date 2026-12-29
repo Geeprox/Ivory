@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 import sys
 import numpy as np
+from scipy.fft import rfft, rfftfreq
 from scipy.io import wavfile
+from scipy.ndimage import minimum_filter1d
 
 
 def load(root, name):
@@ -176,6 +178,31 @@ def compare(a,b,name,reference=None):
     return result
 
 
+def ringing(pcm):
+    """Narrow peaks sustained for a second, independent of master gain."""
+    n, hop = 11025, 4410
+    if len(pcm)<n+8*hop:
+        raise ValueError("Need a full second of audio to measure ringing")
+    frames=np.lib.stride_tricks.sliding_window_view(pcm,n,axis=0)[::hop]
+    window=np.hanning(n).astype("f")
+    power=np.mean(np.square(pcm,dtype=np.float64))
+    if not np.isfinite(power) or power<1e-12:
+        raise ValueError("Silent or non-finite comparison audio")
+    hz=rfftfreq(n,1/44100)
+    bands=[(35,360),(360,1300),(1300,5000)]
+    # Nine windows, 100 ms apart, span 1.05 s. Carry eight across
+    # blocks so a tone on the boundary is tested exactly once.
+    peaks=np.zeros(3)
+    for start in range(0,len(frames)-8,128):
+        spectrum=rfft(frames[start:start+136]*window,axis=-1)
+        bins=np.square(np.abs(spectrum)).sum(axis=1)
+        local=bins[:,:-2]+bins[:,1:-1]+bins[:,2:]
+        sustained=minimum_filter1d(local,9,axis=0)[4:-4]
+        for i,(lo,hi) in enumerate(bands):
+            peaks[i]=max(peaks[i],sustained[:,(hz[1:-1]>=lo)&(hz[1:-1]<hi)].max())
+    return 10*np.log10(np.maximum(1e-15,peaks/(power*n*np.sum(window**2))))
+
+
 def regressions(row, same_take=False):
     # A quieter entire take cannot improve dB differences. Keep a second
     # guard against making the whole phrase flat to meet the attack gate.
@@ -191,6 +218,9 @@ def regressions(row, same_take=False):
         checks.update(p90HeldDropDB=.1, meanHeldDropDB=.1)
     failed = [k for k,tolerance in checks.items() if right[k]>left[k]+tolerance]
     if same_take:
+        for band,increase in row.get("sustainedPeakChangeDB",{}).items():
+            if increase>1.0:
+                failed.append(f"{band} sustained peak +{increase:.2f} dB")
         if not row["samePerformance"]:
             failed.append("changed notes, timing, dynamics or pedal")
         if row["newLargeJumps"]:
@@ -206,16 +236,27 @@ def regressions(row, same_take=False):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    same_take = "--same-take" in args
+    paired = "--paired" in args
+    same_take = "--same-take" in args or paired
     guard = "--guard" in args or same_take
-    args = [arg for arg in args if arg not in ("--guard", "--same-take")]
+    args = [arg for arg in args if arg not in ("--guard", "--same-take", "--paired")]
     if len(args) not in (2,3):
-        sys.exit("ComparePhrasing.py [--guard] [--same-take] BEFORE AFTER [REFERENCE]")
+        sys.exit("ComparePhrasing.py [--guard] [--same-take] [--paired] BEFORE AFTER [REFERENCE]")
     a,b = map(Path,args[:2])
     reference = Path(args[2]) if len(args)==3 else None
     paths = sorted(f.name for f in a.glob("take-*.json"))
-    assert paths and paths == sorted(f.name for f in b.glob("take-*.json"))
-    results = [compare(a,b,name,reference) for name in paths]
+    for folder in ([a,b,a/"right",b/"right"] if paired else [a,b]):
+        if not paths or paths!=sorted(f.name for f in folder.glob("take-*.json")):
+            sys.exit(f"Missing or mismatched performances in {folder}")
+    if paired:
+        paths += ["right/"+name for name in paths]
+    results=[]
+    for name in paths:
+        row=compare(a,b,name,None if name.startswith("right/") else reference)
+        if paired:
+            delta=ringing(load(b,name)[2])-ringing(load(a,name)[2])
+            row["sustainedPeakChangeDB"]=dict(zip(("bass","middle","treble"),delta.tolist()))
+        results.append(row)
     print(json.dumps(results,indent=2,allow_nan=False))
     if guard:
         failed = [f"{path}: {', '.join(issues)}" for path,row in zip(paths,results)

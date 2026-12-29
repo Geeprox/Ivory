@@ -16,12 +16,14 @@ typedef struct {
     double position,step;
     float gain, damping, cutoff, filter, lpL,lpR;
     float hammer, bloom, connection, carry, late, power, transfer, attackTrim;
+    float bassOverlap, bassDepth;
     int id, pitch, lifted, age, stopped, releaseAgeFrames, returnFrames, restruck, resumed;
+    int previewStep;
 } Voice;
 typedef struct {
     int kind,id,pitch,velocity,elapsed,keyReleased,attackPedal;
     float connection;
-    int ticket,returnFrames,singingFrames;
+    int ticket,returnFrames,singingFrames,bassOverlapFrame;
     float attackTrim;
 } Event;
 struct IvoryPiano {
@@ -497,6 +499,15 @@ static void dispatch(IvoryPiano *p,Event e) {
         // A forte stroke needs its body too. A fixed boost here favours
         // soft pedal samples and reduces contrast across long phrases.
         slot->bloom+=(.024f+.041f*fminf(1,strength))*connected*fall;
+        // Let projecting high notes sit back without changing the ratio
+        // between the hammer and the singing tail of a sustained note.
+        float treble=fminf(1,fmaxf(0,(e.pitch-81)/8.f));
+        float projection=fminf(1,fmaxf(0,(e.velocity-64)/24.f));
+        slot->gain*=1-.18f*treble*projection;
+    }
+    if(e.bassOverlapFrame>0 && p->automatic){
+        slot->bassOverlap=e.bassOverlapFrame/p->speed;
+        slot->bassDepth=.50f*fminf(1,fmaxf(0,(56-e.pitch)/8.f));
     }
     if(e.elapsed>0){
         double samples=e.elapsed/p->speed;
@@ -512,6 +523,7 @@ static void playStep(IvoryPiano *p,IvoryStep step){
             dispatch(p,(Event){step.velocity?1:2,step.id,step.pitch,step.velocity,
                               step.elapsed,step.keyReleased,step.attackPedal,step.connection,
                               .returnFrames=step.returnFrames,.singingFrames=step.singingFrames,
+                              .bassOverlapFrame=step.bassOverlapFrame,
                               .attackTrim=step.attackTrim});
     } else if(p->automatic)dispatch(p,(Event){3,0,0,step.velocity});
 }
@@ -554,6 +566,13 @@ static inline float envelope(const Voice *v,float samples){
         float rise=fminf(1,(samples-14553.f)/20286.f);
         float fade=fminf(1,(88200.f-samples)/41454.f);
         gain*=1+v->late*rise*rise*(3-2*rise)*fade*fade*(3-2*fade);
+    }
+    // Keep the held string and isolated pedal tails intact. After another
+    // bass enters, ease only the released layer back into the room. Using
+    // sample age keeps playback, sparse attack preview and seeks in sync.
+    if(v->bassDepth>0 && v->lifted && samples>v->bassOverlap){
+        float t=(samples-v->bassOverlap)*(1.f/4410.f);
+        gain*=1-v->bassDepth*(t*t/(1+t*t));
     }
     return gain/32768.f;
 }
@@ -633,6 +652,40 @@ static float residualPower(const Voice *v){
     }
     return count?sum/(2*count):0;
 }
+// Two low notes under pedal can reinforce a common partial, or cancel
+// it. Measure both stereo takes at their actual phases before treating
+// an overlap. This runs only on the scheduling queue.
+static int reinforces(const Voice *a,const Voice *b){
+    float aa=0,bb=0,ab=0;
+    for(int i=0;i<256;i++){
+        int f=2205+i*39+(i*13%37);
+        float x,y,u,v;
+        if(!signalAt(a,a->position+f*a->step,a->phase+f*a->increment,&x,&y) ||
+           !signalAt(b,b->position+f*b->step,b->phase+f*b->increment,&u,&v))break;
+        aa+=x*x+y*y;bb+=u*u+v*v;ab+=x*u+y*v;
+    }
+    return ab>.25f*sqrtf(aa*bb);
+}
+static void checkBass(IvoryPiano *p,IvoryStep *steps){
+    for(int i=0;i<voices;i++){
+        Voice *v=p->active+i;
+        if(!v->sample || !v->previewStep || !v->lifted || v->position/v->step+1<v->bassOverlap)continue;
+        int count=0,reinforced=0;
+        for(int j=0;j<voices;j++){
+            Voice *b=p->active+j;
+            if(!b->sample || b->pitch>=60 || b->pitch==v->pitch || b->restruck || b->stopped || b->damping<1)continue;
+            count++;
+            if(!b->lifted && reinforces(v,b))reinforced=1;
+        }
+        // Leave ordinary broken chords alone. A large accumulation of
+        // undamped bass strings also needs room even without a strong pair.
+        if(count<6 && !reinforced){
+            steps[v->previewStep-1].bassOverlapFrame=0;
+            v->bassDepth=0;
+        }
+        v->previewStep=0;
+    }
+}
 typedef struct {int begin,end,lead;float level,db;int heldByPedal;} AttackGroup;
 static int connectedPair(IvoryStep x,IvoryStep y,const AttackGroup *a,const AttackGroup *b){
     int gap=y.frame-x.frame;
@@ -644,7 +697,7 @@ static int connectedPair(IvoryStep x,IvoryStep y,const AttackGroup *a,const Atta
 static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count,double rate,int automatic){
     int any=0;
     for(int i=0;i<count;i++){
-        if(steps[i].singingFrames>0)any=1;
+        if(steps[i].singingFrames>0 || steps[i].bassOverlapFrame>0)any=1;
         steps[i].attackTrim=0;
     }
     if(!any || !instrument->count)return;
@@ -675,7 +728,14 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
                 }
             }
             playStep(p,s);
+            if(s.bassOverlapFrame>0){
+                for(int j=0;j<voices;j++){
+                    Voice *v=p->active+j;
+                    if(v->sample && v->id==s.id && v->bassDepth>0)v->previewStep=k+1;
+                }
+            }
         }
+        checkBass(p,steps);
         if(lead<0)continue;
         if(size)groups[size-1].heldByPedal=previousRinging;
         groups[size++]=(AttackGroup){i,k,lead,previewLevel(p),0,0};
@@ -689,7 +749,7 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         float margin=.78f+.034f*abs(y.velocity-x.velocity);
         float jump=b->level-a->level;
         float excess=fmaxf(0,fabsf(jump)-margin);
-        float db=copysignf(fminf(1.4f,.40f*excess+.13f*fmaxf(0,excess-1)),jump);
+        float db=copysignf(fminf(1.4f,.44f*excess+.15f*fmaxf(0,excess-1)),jump);
         a->db+=db;b->db-=db;
     }
     // A correction against one chord can make its other neighbour worse.
@@ -702,7 +762,7 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         if(!connectedPair(x,y,a,b))continue;
         float d=b->level-a->level;
         float limit=fabsf(d);
-        if(y.pitch==x.pitch)limit-=.45f*fmaxf(0,limit-.55f);
+        if(y.pitch==x.pitch)limit-=.53f*fmaxf(0,limit-.55f);
         float target=d+b->db-a->db;
         float adjustment=copysignf(.5f*fmaxf(0,fabsf(target)-limit),target);
         a->db+=adjustment;b->db-=adjustment;

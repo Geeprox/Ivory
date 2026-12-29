@@ -5,6 +5,29 @@ import Metal
 import AVFoundation
 
 @main enum CoachTests {
+    @MainActor static func checkRecentScores() {
+        let suite="Ivory.history."+UUID().uuidString
+        let preferences=UserDefaults(suiteName:suite)!
+        defer {preferences.removePersistentDomain(forName:suite)}
+        let files=["/A/小曲-校订版.mid","/A/小曲-和声版.mid","/A/练习.musicxml","/B/小曲-和声版.mid"]
+        preferences.set(files,forKey:"songs")
+        let history=Lesson(store:preferences)
+        precondition(history.recentSongs.map(\.id)==[files[0],files[2],files[3]])
+        var piece=Score.demo
+        piece.title="练习曲 · POP909 001 · 双手版"
+        history.remember(piece,source:"hands/pop/001")
+        precondition(history.currentEntry?.title=="练习曲" && history.recentSongs.first==history.currentEntry)
+        history.remember(.demo,source:nil)
+        let restored=Lesson(store:preferences)
+        precondition(history.currentEntry==nil && restored.recentSongs==history.recentSongs)
+        precondition(restored.recentSongs.first?.id=="hands/pop/001" && restored.recent==files)
+        restored.remember(piece,source:"pop/001")
+        restored.remember(piece,source:"pop/001")
+        precondition(restored.recentSongs.map(\.id)==["pop/001",files[0],files[2],files[3]])
+        restored.remember(piece,source:"hands/pop/001")
+        precondition(Lesson(store:preferences).recentSongs.first?.id=="hands/pop/001")
+        print("PASS file history migration, search, current entry and exact edition after restart")
+    }
     @MainActor static func checkHandPreferences() throws {
         let suite="Ivory.tests."+UUID().uuidString
         let preferences=UserDefaults(suiteName:suite)!
@@ -1790,6 +1813,7 @@ import AVFoundation
     @MainActor static func main() throws {
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
+        checkRecentScores()
         do {
             try checkHandPreferences()
             try checkStageControls()
@@ -1911,12 +1935,6 @@ import AVFoundation
         print("Shared chord and fixed-finger protection passed")
         let covers=HostedScore.nearby(nil,recent:[],lessons:URL(fileURLWithPath:"Lessons"))
             .filter{$0.lastPathComponent.hasSuffix("-钢琴改编.mid") || $0.lastPathComponent.hasSuffix("-旋律版.mid") || $0.lastPathComponent.hasSuffix("-曲谱版.mid") || $0.lastPathComponent.hasSuffix("-演奏版.mid") || $0.lastPathComponent.hasSuffix("-和声版.mid") || $0.lastPathComponent.hasSuffix("-校订版.mid")}
-        let history=Lesson(store:nil)
-        history.recent=["/A/小曲-校订版.mid","/A/小曲-和声版.mid","/A/练习.musicxml","/B/小曲-和声版.mid"]
-        precondition(history.recentSongs.map(\.path)==[history.recent[0],history.recent[2],history.recent[3]])
-        history.song.url=URL(fileURLWithPath:history.recent[1])
-        precondition(history.recentSongs.map(\.path)==[history.recent[2],history.recent[3]] && history.recent.count==4)
-        print("PASS recent arrangements grouped by folder, current song excluded, history retained")
         precondition(HarmonyGuide.symbol([52,55,60])=="C/E")
         precondition(HarmonyGuide.symbol([48,55,60])==nil)
         precondition(HarmonyGuide.symbol([48,52,55,59])=="Cmaj7")

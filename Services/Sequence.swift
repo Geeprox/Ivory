@@ -30,6 +30,22 @@ extension Grand {
         for event in plan.events where event.time>start && event.time<end {step(event.time,-1,0,event.down ? 127:0)}
         if end.isFinite && plan.down(end.nextDown) {step(end,-1,0,0)}
         let phraseOrigin=timing.play(interval.lowerBound)
+        // Predict a change of bass under one continuous pedal. Use the full
+        // interval, even when seeking into the tail of the previous chord.
+        var overlaps=[Int:Int32]()
+        if !plan.events.isEmpty,notes.contains(where:\.singing) {
+            let bass=notes.filter{$0.left && !$0.singing && $0.pitch<60 && interval.contains($0.start)}
+            var next=0
+            for n in bass {
+                while next<bass.count,bass[next].start<=n.start+0.045 {next+=1}
+                guard next<bass.count else {break}
+                let change=max(n.end,bass[next].start)
+                let lift=plan.nextIndex(n.end)
+                guard lift>0,plan.events[lift-1].down,change<end,
+                      lift==plan.events.count || plan.events[lift].time>change else {continue}
+                overlaps[n.id]=Int32(clamping:Int(sample(change,from:timing.play(n.start))))
+            }
+        }
         let pedalDownFrame=down ? sample(plan.events[plan.nextIndex(start)-1].time,from:phraseOrigin):nil
         func sustainedAtSeek(_ n:Note)->Bool {
             guard let pedalDownFrame else {return false}
@@ -46,6 +62,7 @@ extension Grand {
             let lift=min(n.end,end)
             if lift>start && frame(lift)>frame(n.start) {
                 step(n.start,n.id,n.pitch,n.velocity,n.connection)
+                events[events.count-1].bassOverlapFrame=overlaps[n.id] ?? 0
                 if n.singing {
                     // Hand travel can shorten contact without shortening the
                     // intended line. The separate release still uses n.end.
@@ -61,6 +78,7 @@ extension Grand {
                                     elapsed:Int32(elapsed.rounded()),keyReleased:n.end<=start ? 1:0,
                                     attackPedal:plan.down(n.start) ? 1:0,connection:n.connection,returnFrames:0,
                                     singingFrames:n.singing ? Int32(clamping:Int(sample(min(n.end+n.earlyLift,end),from:timing.play(n.start)))):0,
+                                    bassOverlapFrame:overlaps[n.id] ?? 0,
                                     attackTrim:0))
             if n.end>start {release(n)}
         }

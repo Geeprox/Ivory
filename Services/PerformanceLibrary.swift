@@ -617,6 +617,51 @@ struct PerformanceLibrary {
                                subtitle:item.artist+" · "+detail+" · POP909 "+item.id,source:source,reduceTracks:hands)
     }
 
+    // Recents are references to editions, not queries. A different file with
+    // the same title must not silently replace the one the player opened.
+    func item(withID id:String)->PerformanceItem? {
+        if id.hasPrefix("hands/pop/") || id.hasPrefix("pop/") {
+            let hands=id.hasPrefix("hands/")
+            guard !hands || supportsReduction,
+                  let raw=pop.first(where:{(hands ? "hands/"+$0.id:$0.id)==id}) else {return nil}
+            switch raw.source {
+            case .pop(_,let entry),.member(_,_,let entry):return Self.popItem(entry,raw.source,hands:hands)
+            default:return nil
+            }
+        }
+        if id.hasPrefix("hosted/") {
+            guard let score=(HostedScore.catalog+discovered).first(where:{"hosted/"+$0.id==id}) else {return nil}
+            return PerformanceItem(id:id,title:score.title,subtitle:score.composer,
+                source:.classical(score,shelf),downloaded:downloads[score.id])
+        }
+        if let study=Study.path.first(where:{"study/\($0.id)"==id}) {
+            return PerformanceItem(id:id,title:study.title,subtitle:study.level.title,source:.study(study))
+        }
+        return local.first{$0.id==id} ?? recordings.first{$0.id==id}
+    }
+    static func reopen(_ id:String,recent:[String],linked:[URL],household:Bool)async throws->Score {
+        try Task.checkCancellation()
+        let index:Self
+        if id.hasPrefix("audio/") {
+            index=await Self().includingRecordings(linked:linked,household:household)
+        } else if id.hasPrefix("hosted/") || id.hasPrefix("study/") {
+            index=Self()
+        } else {
+            // Use the embedded pack without scanning other volumes. A user
+            // linked folder may contain an override of an embedded entry.
+            if linked.isEmpty,(id.hasPrefix("hands/pop/") || id.hasPrefix("pop/")),
+               let pack=privatePack,let entry=Self(personalPack:pack).item(withID:id) {
+                return try await entry.read()
+            }
+            index=await current(source:nil,recent:recent,linked:linked)
+        }
+        try Task.checkCancellation()
+        guard let entry=index.item(withID:id) else {
+            throw ImportError.bad("找不到上次打开的版本，请检查原曲库或重新找谱。")
+        }
+        return try await entry.read()
+    }
+
     func search(_ term:String,in selected:Scope,downloadedOnly:Bool=false,online:[HostedScore]=[])->Results {
         let text=PopScore.simplified(term).trimmingCharacters(in:.whitespacesAndNewlines)
         let scope=selected.resolved(for:text)

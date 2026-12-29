@@ -21,7 +21,7 @@ popmode=mode in ("--prepare-pop","--cover","--cover-test","--cover-preview","--p
 popmode=popmode or mode in ("--harmony-audit","--expression","--expression-preview","--expression-audit","--landmarks","--trajectory","--synergy","--flow-preview","--flow-audio","--cadence","--poise","--projection","--get-c5","--concert")
 popmode=popmode or mode in ("--model-b","--gesture-review","--pop-index","--active-audio","--prepare-songs")
 phrasing=mode in ("--beat-data","--train-phrasing","--train-pop-touch","--piano-render")
-assert phrasing or popmode or mode in ["--tone","--songs","--test","--scores","--hosted","--editions","--edition-preview","--build","--verify","--clean","run","--debug","--telemetry","--logs","--audio","--stage","--song","--prepare","--prepare-keys","--pianists","--profile","--hands","--motion","--pitch","--isolate","--benchmark","--check-song","--release-test","--coach","--rehearse","--reopen","--prepare-separator","--second","--mixtures","--agreement"]
+assert phrasing or popmode or mode in ["--tone","--songs","--test","--scores","--hosted","--editions","--edition-preview","--build","--verify","--clean","run","--debug","--telemetry","--logs","--audio","--stage","--song","--prepare","--prepare-keys","--pianists","--profile","--hands","--motion","--pitch","--isolate","--benchmark","--check-song","--core-test","--release-test","--coach","--rehearse","--reopen","--prepare-separator","--second","--mixtures","--agreement"]
 work=cache/"work"
 app=root/"Ivory.app"
 bin=app/"Contents/MacOS/Ivory"
@@ -183,6 +183,8 @@ if mode=="--projection":
     entry.update(purpose="Verify 88 keys and captions. Compare jumps, holds, chords and rests at two tempos",
                  command=subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:]),
                  outputs=[str(work/"Projection"),str(work/"*.png")])
+if mode=="--core-test":
+    entry.update(purpose="Offline release checks for piano sound and hand motion",outputs=[str(work/"ReleaseTest")])
 if mode=="--release-test" and not entry.get("steps"):
     flags=[k+"=1" for k in ("IVORY_C5","IVORY_MODEL_B","IVORY_TAILS") if os.getenv(k)=="1"]
     entry.update(command=" ".join(flags+[subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:])]),
@@ -210,6 +212,7 @@ def inputs():
     # opening an unchanged build. Hash sources as well as optional bank files.
     h=hashlib.sha256()
     files=[Path("script")/s for s in ("build.py","Icon.swift","PersonalScores.py")]
+    files.extend(Path("Tests")/s for s in ("Release.swift","Movement.swift","PracticeFiles.swift","BeatDynamics.py","BeatDynamics.csv"))
     for folder in ("App","Services","Stage","Stores","Views","Models","Resources"):
         for f in Path(folder).rglob("*"):
             if f.name.startswith(".") or f.name=="Hand.glb":continue
@@ -308,7 +311,8 @@ def render(compiler):
     if len(sys.argv)<5 or (len(sys.argv)==5 and sys.argv[4] in ("--unshaped","--right-hand","--paired","--piano-track")):
         sys.exit("Usage: --piano-render REVISION BANK ([--unshaped | --right-hand | --paired] MIDI... | --piano-track LOCAL_ID...)")
     tag=sys.argv[2]
-    revisions={"c66d9eb":"c66d9eb21e1a8d6e41a4b85fc606468df8c43ba1",
+    revisions={"3fd5f53":"3fd5f538ba1301d4240a118e91302344f0175abd",
+               "c66d9eb":"c66d9eb21e1a8d6e41a4b85fc606468df8c43ba1",
                "ed3088a":"ed3088af811fc845fb5d72be15c0b98fa78c8faf",
                "8cd9d51":"8cd9d51929bb5c59dae5fa0bb65a28f6a0a1bdec",
                "efb5284":"efb5284ef3101c278d8c6cc6fdbe718a155b30e0",
@@ -325,18 +329,18 @@ def render(compiler):
            "Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift",
            "Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift"]
     if tag!="77fa9b6":names.append("Services/GarageProject.swift")
-    if tag in ("live","c66d9eb","ed3088a","8cd9d51"):names.append("Models/PopTouch.swift")
+    if tag in ("live","3fd5f53","c66d9eb","ed3088a","8cd9d51"):names.append("Models/PopTouch.swift")
     obj=work/"Grand.o"
     flags=["-DLEGACY"] if tag=="77fa9b6" else []
     probe=work/"PianoRender"
-    if tag in ("c66d9eb","ed3088a","8cd9d51"):
+    if tag in ("3fd5f53","c66d9eb","ed3088a","8cd9d51"):
         # Resolve the matching checkpoint next to this CLI, without changing
         # the app's resources or leaving a v1 model next to the live probe.
         probe=work/tag/"PianoRender"
         probe.parent.mkdir(exist_ok=True)
         (probe.parent/"PopTouch.json").write_bytes(subprocess.check_output(
             ["git","show",revisions[tag]+":Resources/PopTouch.json"]))
-        if tag=="c66d9eb":
+        if tag in ("3fd5f53","c66d9eb"):
             (probe.parent/"BeatDynamics.json").write_bytes(subprocess.check_output(
                 ["git","show",revisions[tag]+":Resources/BeatDynamics.json"]))
         flags=["-DPOP_V1" if tag=="8cd9d51" else "-DPOP_CURRENT"]
@@ -577,15 +581,23 @@ def main():
             run(runtime/"python/bin/python","-IB","Tests/TrainListener.py",work)
         else:run(work/"Pitch",work)
         return
-    if mode=="--release-test":
+    if mode in ("--release-test","--core-test") or build_inputs is not None:
         # Check the public, pitch-free fit before starting the compiler.
         fit=json.loads(subprocess.check_output([sys.executable,"-IB","Tests/BeatDynamics.py"]))
         if fit!=json.loads((root/"Resources/BeatDynamics.json").read_bytes()):
             sys.exit("Beat dynamics do not match the checked recording statistics")
-        compiler.extend(["Services/Sequence.swift","Services/MIDIReader.swift","Services/GarageProject.swift"])
-        run(*compiler,"-O","-whole-module-optimization",*bridge,"Services/Grand.swift","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Pedal.swift","Models/PopTouch.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift","Tests/Release.swift","-o",work/"ReleaseTest")
-        run(work/"ReleaseTest",work,*sys.argv[2:])
-        return
+        checks=["Services/Sequence.swift","Services/MIDIReader.swift","Services/GarageProject.swift"]
+        if mode!="--release-test":
+            checks.extend(["-DMOVEMENT","-DCORE_TEST","Tests/Movement.swift","Tests/PracticeFiles.swift"])
+        run(*compiler,"-O","-whole-module-optimization",*bridge,*checks,"Services/Grand.swift","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Models/Pedal.swift","Models/PopTouch.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift","Tests/Release.swift","-o",work/"ReleaseTest")
+        if mode=="--release-test":
+            run(work/"ReleaseTest",work,*sys.argv[2:])
+            return
+        # Fail before stopping the installed app. Always exercise the public
+        # bank, even on a development machine with optional instruments.
+        run(work/"ReleaseTest",work,env=dict(os.environ,IVORY_MODEL_B="1",IVORY_C5="0"))
+        entry["coreChecks"]="passed"
+        if mode=="--core-test":return
     sources.extend(bridge)
     if mode=="--edition-preview":
         if len(sys.argv)!=3 or not sys.argv[2].isascii() or not sys.argv[2].isdigit():

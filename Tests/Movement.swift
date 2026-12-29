@@ -1,6 +1,6 @@
 import MetalKit
 
-#if MOVEMENT
+#if MOVEMENT && !CORE_TEST
 @main
 #endif
 enum Movement {
@@ -552,7 +552,17 @@ enum Movement {
                 if distance<0.01 {still[group]+=1}
                 travel[group].append(distance)
             }
-            if f.limited {unsupported+=1}
+            if f.limited {
+                if unsupported<24 {
+                    for n in notes where f.unavailable.contains(n.id) {
+                        let j=(n.left ? 0:22)+4*(n.finger-1)
+                        let tip=now[j+3]-now[j]
+                        print("Contact limit",t,n.left ? "L":"R",n.finger,"dx",now[j+3].x-n.x,
+                              "reach",simd_length(V3(tip.x,tip.y,tip.z))/HandRig.segments[n.finger-1].sum())
+                    }
+                }
+                unsupported+=1
+            }
             for h in 0...1 {
                 let w=22*h+20
                 if alpha[h+2]>0.5 {

@@ -101,6 +101,10 @@ IVORY_COACH_DEBUG=1 ./script/build_and_run.sh --coach
 
 用 `IVORY_MODEL_B=1 ./script/build_and_run.sh --release-test` 离线检查录音统计拟合、重弹相位、余响、踏板和节拍控制。无需个人曲谱。
 
+每次重新构建应用前，脚本先用内置 Model B 跑声音和手部测试，失败时保留当前应用。可用 `./script/build_and_run.sh --core-test` 单独运行。已签名且输入不变的应用仍可直接启动。检查覆盖踏板下的低音叠加、高音起音与余音、变速定位、手指接触、关节活动、换指、手腕转移与键盘两端。
+
+改动演奏引擎后，还应使用同一组本地 MIDI 验证整曲。分别指定不同的 `IVORY_TASK`，运行 `./script/build_and_run.sh --piano-render 3fd5f53 modelB --paired` 和 `./script/build_and_run.sh --piano-render live modelB --paired`，在末尾附加相同的文件路径。用 `python3 -IB Tests/ComparePhrasing.py --paired 旧任务目录/work 新任务目录/work` 一次比较合奏和独立右手。要求音符、力度、时序与踏板完全一致，并检查局部跳变、长音衰减和长乐句强弱。按全曲均方根电平对齐后，在低、中、高三个频段检查持续约一秒的窄带峰值，任一频段增加超过 1 dB 会报错。此阈值用于工程回归。用 `IVORY_TIMED=1 ./script/build_and_run.sh --motion --strict` 加相同的路径检查逐帧动作。整曲测试需要本机提供曲谱，构建不会自动扫描个人曲库。
+
 在有旧版 Git 历史的本机，用不同的 `IVORY_TASK` 分别运行 `./script/build_and_run.sh --piano-render ed3088a modelB --paired` 和 `./script/build_and_run.sh --piano-render live modelB --paired`，两次都在命令末尾追加同一组 MIDI 路径。再用带 NumPy 和 SciPy 的 Python 执行 `python3 -IB Tests/ComparePhrasing.py --guard 旧任务目录/work 新任务目录/work`，两个路径末尾分别追加 `/right` 后再检查右手。
 
 脚本检查音符、按键时长与踏板次序。对相距 120 至 650 毫秒的旋律起音，比较起音后 10 至 105 毫秒的双声道电平差。长段落按 8 秒分块，用各块电平的第 90 与第 10 百分位之差衡量强弱对比。这些指标包含同时发声的伴奏和余音，不能替代实际试听。

@@ -20,6 +20,7 @@ typedef struct {
     float connection;
     int32_t returnFrames;
     int32_t singingFrames;
+    int32_t bassOverlapFrame;
     float attackTrim;
 } IvoryStep;
 int ivorySchedule(IvoryPiano *,const IvoryStep *,int count,double speed,int automatic);

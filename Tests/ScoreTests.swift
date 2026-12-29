@@ -447,6 +447,13 @@ private actor EditionAudio {
         try check(inside.embeddedCount==909 && inside.pop.count==909 && full.embeddedCount==0,"offline pack count")
         let privateBank=root.appendingPathComponent("Ivory-Personal-POP909.zip")
         let auto=PerformanceLibrary(roots:[exported,packURL,collection],personalPack:privateBank,supportsReduction:false)
+        let historyPack=PerformanceLibrary(personalPack:privateBank,supportsReduction:true)
+        try check(historyPack.item(withID:"hands/pop/001")?.reduceTracks==true &&
+                  auto.item(withID:"hands/pop/001")==nil,"do not substitute another edition")
+        guard let saved=historyPack.item(withID:"pop/001"), !saved.reduceTracks,
+              try await saved.read().tracks.first?.sourceName=="Piano QA 001" else {
+            throw ImportError.bad("Reopen a packed edition by ID")
+        }
         for id in ["001","063","194"] {
             guard let choice=auto.search("#"+id,in:.pop).returnItem,
                   try await choice.read().tracks.first?.sourceName=="Piano QA "+id else {

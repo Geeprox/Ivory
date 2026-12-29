@@ -1028,6 +1028,17 @@ extension Pose {
             room=min(room,depth+min(0,available-depth)*contact[j])
         }
         origin.z+=room*0.975
+        // The anticipated palm rotation can exhaust a held thumb's reach
+        // even if translation alone was safe. Keep the base inside the
+        // thumb's reach as it loads, without stretching a bone.
+        if contact[0]>0 {
+            let root=origin+q[1].act(HandRig.bind[HandRig.roots[0]])*s
+            let d=tip(0)*mirror-root,span=HandRig.segments[0].sum()*0.997
+            let distance=simd_length(d)
+            if distance>span {
+                origin+=d*((distance-span)/distance*contact[0])
+            }
+        }
         // Aim toward a seated elbow. Do not flare both forearms out
         // toward opposite ends of the piano during wide passages.
         let arm=q[0].act(HandRig.bind[0]),back=q[1].act(V3(0,0,1))

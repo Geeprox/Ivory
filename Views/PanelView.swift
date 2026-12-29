@@ -37,7 +37,7 @@ struct PanelView:View {
     }
     var piece:some View {
         let score=lesson.song
-        let recent=lesson.recentSongs.prefix(4)
+        let recent=lesson.recentSongs.prefix(lesson.currentEntry==nil ? 4:5)
         return Group {
             heading(score.displayTitle).lineLimit(2)
             if let sheet=score.printed {
@@ -58,9 +58,17 @@ struct PanelView:View {
             if !recent.isEmpty {
                 Divider()
                 note("最近打开")
-                ForEach(recent,id:\.self){url in
-                    action(PianoEdition.recentTitle(url),"clock"){lesson.open(url)}
-                        .help(url.lastPathComponent)
+                ForEach(recent){entry in
+                    if entry.id==lesson.currentEntry?.id {
+                        HStack {
+                            Image(systemName:"waveform").frame(width:19)
+                            Text(entry.title).lineLimit(1).truncationMode(.middle)
+                        }.foregroundStyle(Color.champagne).accessibilityElement(children:.combine)
+                            .accessibilityValue("当前乐曲")
+                    } else {
+                        action(entry.title,"clock"){lesson.reopen(entry)}
+                            .help(entry.file?.lastPathComponent ?? entry.title)
+                    }
                 }
             }
         }

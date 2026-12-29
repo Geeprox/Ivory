@@ -397,6 +397,12 @@ import AVFoundation
     }
     static func main() throws {
         setbuf(stdout,nil)
+        #if CORE_TEST
+        try Movement.checkRig()
+        try Movement.checkTransition()
+        Movement.checkHandoffs()
+        Movement.checkCamera()
+        #endif
         checkPhrasing()
         let c5=ProcessInfo.processInfo.environment["IVORY_C5"]=="1"
         let modelB=ProcessInfo.processInfo.environment["IVORY_MODEL_B"]=="1"
@@ -575,6 +581,70 @@ import AVFoundation
         let crossing=[lead,Note(id:2,track:0,pitch:67,velocity:93,start:boundary,end:0.82,release:1),
                       Note(id:3,track:0,pitch:76,velocity:80,start:boundary+0.006,end:1,release:1)]
         let wetPlan=PedalPlan(events:[PedalEvent(time:0.1,down:true),PedalEvent(time:1,down:false)])
+        do {
+            let low=Note(id:41,track:1,pitch:41,velocity:64,start:0.1,end:0.26,release:1,left:true)
+            var next=low
+            next.id=48;next.pitch=50;next.velocity=1;next.start=0.4;next.end=0.8
+            var line=lead
+            line.singing=true
+            let duet=[low,line,next]
+            let steps=Grand.sequence(duet,plan:wetPlan,from:0)
+            let layer=steps.filter{$0.id != 1}
+            let alone=Grand.sequence([low,next],plan:wetPlan,from:0)
+            precondition(layer.first{$0.velocity>0 && $0.id==41}?.bassOverlapFrame==13230)
+            precondition(Grand.sequence([low,line],plan:wetPlan,from:0).allSatisfy{$0.bassOverlapFrame==0})
+            precondition(Grand.sequence([low,lead,next],plan:wetPlan,from:0).allSatisfy{$0.bassOverlapFrame==0})
+            precondition(Grand.sequence(duet,plan:PedalPlan(),from:0).allSatisfy{$0.bassOverlapFrame==0})
+            // Quiet background strings let us measure just the bass tail
+            // with and without a crowded pedal. They are already released
+            // at the point of the new attack.
+            let background=(0..<6).map { i in
+                Note(id:100+i,track:1,pitch:30+i,velocity:1,start:0.12+Double(i)*0.03,
+                     end:0.14+Double(i)*0.03,release:1)
+            }
+            func layers(_ start:Double)->[IvoryStep] {
+                Grand.sequence([low,line]+background+[next],plan:wetPlan,from:start)
+                    .filter{$0.id != 1}
+            }
+            for rate in [0.5,1.0] {
+                let isolated=renderQueue(alone,rate,0.9/rate)
+                let sparse=renderQueue(layer,rate,0.9/rate)
+                precondition(rms(zip(isolated,sparse).map(-))<0.00001)
+                var unmodified=layers(0)
+                for i in unmodified.indices {unmodified[i].bassOverlapFrame=0}
+                let ref=renderQueue(unmodified,rate,0.9/rate)
+                let mix=renderQueue(layers(0),rate,0.9/rate)
+                let seek=renderQueue(layers(0.6),rate,0.3/rate)
+                let clean=Int(0.4*44100/rate)
+                precondition(rms(zip(ref.prefix(clean),mix.prefix(clean)).map(-))<0.00001)
+                let tail=rms(Array(mix.suffix(4410)))/rms(Array(ref.suffix(4410)))
+                precondition(tail>0.15 && tail<0.7)
+                let error=rms(zip(seek.dropFirst(600),mix.suffix(seek.count).dropFirst(600)).map(-))
+                precondition(error<0.00001)
+            }
+            print("Overlapping bass, single pedal tail and seek passed")
+        }
+        // Hold an isolated note with identical timing and velocity. A
+        // register adjustment must not eat into the decay after the hammer.
+        for (pitch,velocity) in [(60,90),(89,50),(89,90)] {
+            let note=Note(id:0,track:0,pitch:pitch,velocity:velocity,start:0,end:1.1,release:1.1)
+            var singing=note
+            singing.singing=true
+            let raw=renderQueue(Grand.sequence([note],plan:PedalPlan(),from:0),1,1)
+            let voiced=renderQueue(Grand.sequence([singing],plan:PedalPlan(),from:0),1,1)
+            func ratio(_ range:Range<Int>)->Double {
+                let a=rms(Array(raw[range])),b=rms(Array(voiced[range]))
+                precondition(a>1e-7 && b>1e-7)
+                return 20*log10(b/a)
+            }
+            let onset=ratio(441..<4410),tail=ratio(17640..<35280)
+            if pitch==89 && velocity==90 {
+                precondition((-2.1 ... -1.0).contains(onset) && abs(onset-tail)<0.25)
+            } else {
+                precondition(abs(onset)<0.01 && abs(tail)<0.01)
+            }
+            print("Treble projection, onset and tail dB",pitch,velocity,onset,tail)
+        }
         let expected=[IvoryStep(frame:4410,id:-1,pitch:0,velocity:127),
                       IvoryStep(frame:4410,id:1,pitch:60,velocity:73),
                       IvoryStep(frame:22050,id:-1,pitch:0,velocity:0),
