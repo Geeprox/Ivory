@@ -46,6 +46,11 @@ extension Grand {
             let lift=min(n.end,end)
             if lift>start && frame(lift)>frame(n.start) {
                 step(n.start,n.id,n.pitch,n.velocity,n.connection)
+                if n.singing {
+                    // Hand travel can shorten contact without shortening the
+                    // intended line. The separate release still uses n.end.
+                    events[events.count-1].singingFrames=frame(min(n.end+n.earlyLift,end))-frame(n.start)
+                }
                 release(n)
             }
         }
@@ -54,7 +59,9 @@ extension Grand {
             guard elapsed<60*44100*5 else {continue}
             events.append(IvoryStep(frame:0,id:Int32(n.id),pitch:Int32(n.pitch),velocity:Int32(n.velocity),
                                     elapsed:Int32(elapsed.rounded()),keyReleased:n.end<=start ? 1:0,
-                                    attackPedal:plan.down(n.start) ? 1:0,connection:n.connection,returnFrames:0))
+                                    attackPedal:plan.down(n.start) ? 1:0,connection:n.connection,returnFrames:0,
+                                    singingFrames:n.singing ? Int32(clamping:Int(sample(min(n.end+n.earlyLift,end),from:timing.play(n.start)))):0,
+                                    attackTrim:0))
             if n.end>start {release(n)}
         }
         events.sort {

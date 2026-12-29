@@ -121,6 +121,16 @@ import AVFoundation
         }
         let take=Voicing.plan(score.notes,score)
         guard let contour=take.contour else {fatalError("Missing shared direction")}
+        let voiced=Grand.sequence(take.notes,plan:PedalPlan(),from:0)
+        let leaders=voiced.filter{$0.singingFrames>0}
+        precondition(leaders.count==56 && leaders.allSatisfy{$0.velocity>0 && $0.pitch==67})
+        precondition(score.notes.allSatisfy{!$0.singing})
+        let travel=Note(id:4,track:0,pitch:65,velocity:60,start:0,end:0.25,release:0.25,
+                        connection:1,singing:true,earlyLift:0.125)
+        let clipped=Grand.sequence([travel],plan:PedalPlan(),from:0,within:0..<0.30)
+        precondition(clipped[0].singingFrames==13230 && clipped[1].frame==11025)
+        let resumed=Grand.sequence([travel],plan:PedalPlan(),from:0.1,within:0..<0.30)
+        precondition(resumed[0].singingFrames==13230 && resumed[0].elapsed==4410)
         guard let recorded=BeatDynamics.shared else {fatalError("Missing performance statistics")}
         var even=score.notes.filter{$0.track==0}
         for i in even.indices {even[i].velocity=74}
@@ -457,14 +467,23 @@ import AVFoundation
             }
             ivoryAcoustics(g.piano,1)
         }
-        func sequence(_ chunks:[Int],_ scheduled:Bool)->[Float] {
+        func sequence(_ chunks:[Int],_ scheduled:Bool, singing:Bool=false, detached:Bool=false)->[Float] {
             g.reset();_=render(0.1)
-            let steps=[IvoryStep(frame:701,id:1,pitch:60,velocity:87),
+            var steps=[IvoryStep(frame:701,id:1,pitch:60,velocity:87),
                        IvoryStep(frame:1509,id:-1,pitch:0,velocity:127),
                        IvoryStep(frame:7023,id:1,pitch:60,velocity:0),
                        IvoryStep(frame:9821,id:2,pitch:64,velocity:90),
                        IvoryStep(frame:12134,id:-1,pitch:0,velocity:0),
                        IvoryStep(frame:16731,id:2,pitch:64,velocity:0)]
+            if singing {
+                steps[0].connection=1;steps[0].singingFrames=8100
+                steps[3].connection=1;steps[3].singingFrames=6910
+                steps[3].velocity=56
+            }
+            if detached {
+                steps[0].singingFrames=6322
+                steps[3].singingFrames=6910
+            }
             ivoryAcoustics(g.piano,0)
             var out=[Float]()
             if scheduled {
@@ -485,6 +504,33 @@ import AVFoundation
         }
         let ideal=sequence([],false)
         precondition(ideal==sequence([512],true) && ideal==sequence([127,4096,335,8192],true))
+        let shaped=sequence([512],true,singing:true)
+        precondition(shaped==sequence([127,4096,335,8192],true,singing:true))
+        precondition(ideal==sequence([256],true,detached:true))
+        precondition(ideal==sequence([512],true)) // no gain or pedal carry into a student's replay
+        print("PASS deterministic sample-aware playback and unmodified player replay")
+        // Fingers leave 190 ms before the next chord. Distinguish a held
+        // pedal from a pedal lifted in the gap or pressed again too late.
+        func pickup(_ foot:Int32,_ lead:Bool)->Double {
+            g.reset();_=render(0.12)
+            var pattern=[IvoryStep(frame:0,id:1,pitch:48,velocity:35),
+                         IvoryStep(frame:0,id:2,pitch:60,velocity:46),
+                         IvoryStep(frame:4410,id:-1,pitch:0,velocity:127),
+                         IvoryStep(frame:9261,id:1,pitch:48,velocity:0),
+                         IvoryStep(frame:9261,id:2,pitch:60,velocity:0),
+                         IvoryStep(frame:17640,id:3,pitch:64,velocity:83),
+                         IvoryStep(frame:26460,id:3,pitch:64,velocity:0)]
+            pattern[1].singingFrames=9261;pattern[1].connection=0.65
+            if lead {pattern[5].singingFrames=8820}
+            if foot<2 {pattern.insert(IvoryStep(frame:9720,id:-1,pitch:0,velocity:0),at:5)}
+            if foot==1 {pattern.insert(IvoryStep(frame:15600,id:-1,pitch:0,velocity:127),at:6)}
+            precondition(g.schedule(pattern,rate:1,automatic:true))
+            return rms(render(0.09))
+        }
+        let isolated=pickup(2,false)
+        precondition(isolated==pickup(0,true) && isolated==pickup(1,true))
+        precondition(pickup(2,true)>isolated*1.03)
+        print("PASS continuous pedal carries a released melody, a late pedal does not")
         g.reset();_=render(0.1)
         precondition(ivorySchedule(g.piano,[IvoryStep(frame:4410,id:77,pitch:63,velocity:80)],1,0.5,1)==1)
         precondition(rms(render(0.1))<0.00001)

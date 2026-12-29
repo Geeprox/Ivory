@@ -308,7 +308,8 @@ def render(compiler):
     if len(sys.argv)<5 or (len(sys.argv)==5 and sys.argv[4] in ("--unshaped","--right-hand","--paired","--piano-track")):
         sys.exit("Usage: --piano-render REVISION BANK ([--unshaped | --right-hand | --paired] MIDI... | --piano-track LOCAL_ID...)")
     tag=sys.argv[2]
-    revisions={"ed3088a":"ed3088af811fc845fb5d72be15c0b98fa78c8faf",
+    revisions={"c66d9eb":"c66d9eb21e1a8d6e41a4b85fc606468df8c43ba1",
+               "ed3088a":"ed3088af811fc845fb5d72be15c0b98fa78c8faf",
                "8cd9d51":"8cd9d51929bb5c59dae5fa0bb65a28f6a0a1bdec",
                "efb5284":"efb5284ef3101c278d8c6cc6fdbe718a155b30e0",
                "77fa9b6":"77fa9b626df34611e84d7bc41b322f694c5c72c5",
@@ -324,17 +325,20 @@ def render(compiler):
            "Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift",
            "Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift"]
     if tag!="77fa9b6":names.append("Services/GarageProject.swift")
-    if tag in ("live","ed3088a","8cd9d51"):names.append("Models/PopTouch.swift")
+    if tag in ("live","c66d9eb","ed3088a","8cd9d51"):names.append("Models/PopTouch.swift")
     obj=work/"Grand.o"
     flags=["-DLEGACY"] if tag=="77fa9b6" else []
     probe=work/"PianoRender"
-    if tag in ("ed3088a","8cd9d51"):
+    if tag in ("c66d9eb","ed3088a","8cd9d51"):
         # Resolve the matching checkpoint next to this CLI, without changing
         # the app's resources or leaving a v1 model next to the live probe.
         probe=work/tag/"PianoRender"
         probe.parent.mkdir(exist_ok=True)
         (probe.parent/"PopTouch.json").write_bytes(subprocess.check_output(
             ["git","show",revisions[tag]+":Resources/PopTouch.json"]))
+        if tag=="c66d9eb":
+            (probe.parent/"BeatDynamics.json").write_bytes(subprocess.check_output(
+                ["git","show",revisions[tag]+":Resources/BeatDynamics.json"]))
         flags=["-DPOP_V1" if tag=="8cd9d51" else "-DPOP_CURRENT"]
     if tag=="live":flags=["-DPOP_CURRENT"]
     header=source("Services/Grand.h")

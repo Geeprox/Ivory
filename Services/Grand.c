@@ -15,10 +15,15 @@ typedef struct {
     float first,second;
     double position,step;
     float gain, damping, cutoff, filter, lpL,lpR;
-    float hammer, bloom, connection, carry, late, power, transfer;
+    float hammer, bloom, connection, carry, late, power, transfer, attackTrim;
     int id, pitch, lifted, age, stopped, releaseAgeFrames, returnFrames, restruck, resumed;
 } Voice;
-typedef struct { int kind,id,pitch,velocity,elapsed,keyReleased,attackPedal; float connection; int ticket,returnFrames; } Event;
+typedef struct {
+    int kind,id,pitch,velocity,elapsed,keyReleased,attackPedal;
+    float connection;
+    int ticket,returnFrames,singingFrames;
+    float attackTrim;
+} Event;
 struct IvoryPiano {
     Sample bank[bankSize];
     int count,damper,click,dryLayers;
@@ -282,6 +287,7 @@ static int post(IvoryPiano *p,Event e) {
     atomic_store_explicit(&p->write,w+1,memory_order_release);
     return 1;
 }
+static void voiceAttacks(const IvoryPiano *,IvoryStep *,int,double,int);
 // Single producer. A positive ticket can be superseded until the renderer
 // claims it (-1). A ticket outlives every older event still in the ring.
 static int enqueueTimeline(IvoryPiano *p,const IvoryStep *steps,int count,double speed,int automatic,int retime) {
@@ -295,6 +301,7 @@ static int enqueueTimeline(IvoryPiano *p,const IvoryStep *steps,int count,double
         if(retime && prior>0)continue;
         if(prior<0 || !atomic_compare_exchange_strong(&p->owner[i],&prior,ticket))continue;
         memcpy(p->timeline[i],steps,count*sizeof(IvoryStep));
+        voiceAttacks(p,p->timeline[i],count,speed,automatic);
         Event replacement={.kind=retime?11:7,.id=i,.pitch=count,.velocity=(int)round(speed*100000)*(automatic?1:-1),.ticket=ticket};
         if(post(p,replacement))return 1;
         atomic_store(&p->owner[i],0);
@@ -479,6 +486,18 @@ static void dispatch(IvoryPiano *p,Event e) {
         float rms=.165f*slot->gain*(1-slot->hammer);
         slot->transfer=sqrtf(1+fminf(.44f,.60f*residual/(rms*rms+1e-9f)))-1;
     }
+    slot->attackTrim=e.attackTrim;
+    if(e.singingFrames>0){
+        // On a repeated, sustained melody note let residual vibration
+        // support the body instead of creating a second hammer accent.
+        float hold=fminf(1,fmaxf(0,(e.singingFrames-22050)/22050.f))*connected;
+        slot->transfer*=1-.31f*hold;
+        float fall=fminf(1,slot->late+carry);
+        slot->late+=.36f*hold*fall;
+        // A forte stroke needs its body too. A fixed boost here favours
+        // soft pedal samples and reduces contrast across long phrases.
+        slot->bloom+=(.024f+.041f*fminf(1,strength))*connected*fall;
+    }
     if(e.elapsed>0){
         double samples=e.elapsed/p->speed;
         slot->position=samples*slot->step;
@@ -487,12 +506,222 @@ static void dispatch(IvoryPiano *p,Event e) {
         slot->resumed=1;
     }
 }
+static void playStep(IvoryPiano *p,IvoryStep step){
+    if(step.id>=0){
+        if(!step.keyReleased || p->automatic)
+            dispatch(p,(Event){step.velocity?1:2,step.id,step.pitch,step.velocity,
+                              step.elapsed,step.keyReleased,step.attackPedal,step.connection,
+                              .returnFrames=step.returnFrames,.singingFrames=step.singingFrames,
+                              .attackTrim=step.attackTrim});
+    } else if(p->automatic)dispatch(p,(Event){3,0,0,step.velocity});
+}
 // Four-point interpolation keeps the attack spectrum stable as keys are
 // transposed across a sample zone. Replicate the two edge samples.
 static inline float sampleAt(const Sample *s,int i,float u,int channel) {
     const int16_t *a=s->pcm+2*i+channel;
     float y0=i?a[-2]:a[0],y1=a[0],y2=a[2],y3=i+2<s->frames?a[4]:a[2];
     return y1+0.5f*u*((y2-y0)+u*((2*y0-5*y1+4*y2-y3)+u*(3*(y1-y2)+y3-y0)));
+}
+static inline int signalAt(const Voice *v,double position,double phase,float *left,float *right){
+    const Sample *s=v->sample;
+    int j=(int)position;
+    int k=(int)phase;
+    int aLive=j+1<s->frames && v->first>0.00001f,bLive=k+1<v->other->frames && v->second>0.00001f;
+    if((!aLive && !bLive) || v->gain<0.000035f)return 0;
+    float x=0,y=0;
+    if(aLive){
+        float u=(float)(position-j);
+        x=sampleAt(s,j,u,0)*v->first;
+        y=sampleAt(s,j,u,1)*v->first;
+    }
+    if(bLive){
+        float u=(float)(phase-k);
+        x+=sampleAt(v->other,k,u,0)*v->second;
+        y+=sampleAt(v->other,k,u,1)*v->second;
+    }
+    *left=x;*right=y;
+    return 1;
+}
+static inline float envelope(const Voice *v,float samples){
+    float a=fminf(1,samples*(1.f/17640.f)*(1+0.34f*v->connection));
+    float body=a*a*(3-2*a);
+    float gain=v->gain*((1-v->hammer)+(v->hammer+v->bloom)*body);
+    if(v->carry>0 && samples<72765.f){
+        float ramp=fminf(1,(72765.f-samples)/41013.f);
+        gain*=1+0.67f*v->carry*body*ramp*ramp*(3-2*ramp);
+    }
+    if(v->late>0 && samples>14553.f && samples<88200.f){
+        float rise=fminf(1,(samples-14553.f)/20286.f);
+        float fade=fminf(1,(88200.f-samples)/41454.f);
+        gain*=1+v->late*rise*rise*(3-2*rise)*fade*fade*(3-2*fade);
+    }
+    return gain/32768.f;
+}
+// A trim only voices this attack. Return continuously to the original
+// sample body, keeping energy measurements for future restrikes independent.
+static inline float attack(const Voice *v,float samples){
+    float scale=1;
+    if(v->transfer>0 && samples<11025.f){
+        float t=samples/11025.f;
+        scale+=v->transfer*(1-t*t*(3-2*t));
+    }
+    if(v->attackTrim && samples<8379.f){
+        float t=fmaxf(0,(samples-3969.f)/4410.f);
+        scale*=1+v->attackTrim*(1-t*t*(3-2*t));
+    }
+    return scale;
+}
+// Producer only. Sparse preview of the actual selected layers and the
+// strings still ringing under the next chord. Share dispatch and envelopes
+// with playback, but never touch live voices or allocate on the audio thread.
+static float previewLoss(const Voice *v,int frames){
+    if(v->damping>=1 || !frames)return 1;
+    int contact=v->releaseAgeFrames-v->returnFrames;
+    int duration=frames+(contact<0?contact:0);
+    if(duration<=0)return 1;
+    // Approximate the moving felt by its midpoint during the seating ramp.
+    float travel=3175.f+1640.f*v->connection;
+    float start=fmaxf(0,contact),seat=fminf(duration,fmaxf(0,travel-start));
+    float phase=(start+.5f*seat)/travel;
+    if(v->returnFrames>0)phase*=1-.75f*v->connection*(1-phase);
+    float weighted=v->restruck || v->stopped ? duration:duration-.88f*seat*(1-phase);
+    return powf(v->damping,weighted);
+}
+static void previewAdvance(IvoryPiano *p,int frames){
+    for(int j=0;j<voices;j++){
+        Voice *v=p->active+j;
+        if(!v->sample)continue;
+        if(frames>3*44100-v->age){v->sample=NULL;continue;}
+        v->gain*=previewLoss(v,frames);
+        if(v->gain<.000035f){v->sample=NULL;continue;}
+        if(v->damping<1)v->releaseAgeFrames+=frames;
+        v->position+=frames*v->step;
+        v->phase+=frames*v->increment;
+        v->age+=frames;
+    }
+}
+static float previewLevel(const IvoryPiano *p){
+    // Stratified offsets avoid phase-locking to a particular piano key.
+    enum { n=144 };
+    float left[n]={0},right[n]={0};
+    for(int j=0;j<voices;j++){
+        const Voice *v=p->active+j;
+        if(!v->sample || v->gain<.003f)continue;
+        float loss=previewLoss(v,2570);
+        for(int i=0;i<n;i++){
+            int offset=640+28*i+(i*13%29);
+            float x,y;
+            if(!signalAt(v,v->position+v->step*offset,v->phase+v->increment*offset,&x,&y))break;
+            float age=(float)(v->position/v->step)+offset;
+            float gain=loss*envelope(v,age)*attack(v,age);
+            left[i]+=x*gain;right[i]+=y*gain;
+        }
+    }
+    float power=0;
+    for(int i=0;i<n;i++)power+=left[i]*left[i]+right[i]*right[i];
+    return 10*log10f(1.e-12f+power/(2*n));
+}
+static float residualPower(const Voice *v){
+    float sum=0;
+    int count=0;
+    for(int f=0;f<1764 && f<=v->age;f+=31){
+        float x,y;
+        if(!signalAt(v,v->position-v->step*f,v->phase-v->increment*f,&x,&y))continue;
+        float gain=envelope(v,(float)(v->position/v->step)-f);
+        sum+=(x*x+y*y)*gain*gain;
+        count++;
+    }
+    return count?sum/(2*count):0;
+}
+typedef struct {int begin,end,lead;float level,db;int heldByPedal;} AttackGroup;
+static int connectedPair(IvoryStep x,IvoryStep y,const AttackGroup *a,const AttackGroup *b){
+    int gap=y.frame-x.frame;
+    if(gap<4851 || gap>=29988 || x.connection<=0 || a->level<=-54 || b->level<=-54)return 0;
+    // A finger may already have moved to the next grip while the
+    // pedal still carries the old key. Keep genuinely short strokes short.
+    return x.singingFrames>=.42f*gap && (gap-x.singingFrames<6615 || a->heldByPedal);
+}
+static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count,double rate,int automatic){
+    int any=0;
+    for(int i=0;i<count;i++){
+        if(steps[i].singingFrames>0)any=1;
+        steps[i].attackTrim=0;
+    }
+    if(!any || !instrument->count)return;
+    IvoryPiano *p=calloc(1,sizeof *p+count*sizeof(AttackGroup));
+    if(!p)return;
+    p->count=instrument->count;
+    memcpy(p->bank,instrument->bank,sizeof(Sample)*p->count);
+    p->dryLayers=instrument->dryLayers;
+    p->tuning=instrument->tuning;
+    p->speed=rate;p->automatic=automatic;
+    AttackGroup *groups=(AttackGroup *)(p+1);
+    int size=0;
+    for(int i=0,k;i<count;i=k){
+        if(i)previewAdvance(p,(int)fmin(4*44100,round((steps[i].frame-steps[i-1].frame)/rate)));
+        int lead=-1;
+        int previousRinging=0;
+        for(k=i;k<count && steps[k].frame==steps[i].frame;k++){
+            IvoryStep s=steps[k];
+            if(s.id>=0 && s.velocity && !s.elapsed){
+                if(s.singingFrames>0)lead=k;
+                for(int j=0;j<voices;j++){
+                    Voice *v=p->active+j;
+                    if(size && s.singingFrames>0 && p->damper>=64 && v->sample &&
+                       v->id==steps[groups[size-1].lead].id && v->lifted && v->damping==1 &&
+                       !v->restruck && !v->stopped)previousRinging=1;
+                    if(v->sample && v->pitch==s.pitch && v->lifted && !v->restruck)
+                        v->power=residualPower(v);
+                }
+            }
+            playStep(p,s);
+        }
+        if(lead<0)continue;
+        if(size)groups[size-1].heldByPedal=previousRinging;
+        groups[size++]=(AttackGroup){i,k,lead,previewLevel(p),0,0};
+    }
+    for(int i=1;i<size;i++){
+        AttackGroup *a=groups+i-1,*b=groups+i;
+        IvoryStep x=steps[a->lead],y=steps[b->lead];
+        // Correct local excess in opposite directions. Leave room
+        // for a written accent and never bridge a rest or staccato.
+        if(x.connection<=.35f || !connectedPair(x,y,a,b))continue;
+        float margin=.78f+.034f*abs(y.velocity-x.velocity);
+        float jump=b->level-a->level;
+        float excess=fmaxf(0,fabsf(jump)-margin);
+        float db=copysignf(fminf(1.4f,.40f*excess+.13f*fmaxf(0,excess-1)),jump);
+        a->db+=db;b->db-=db;
+    }
+    // A correction against one chord can make its other neighbour worse.
+    // Project adjacent trims back inside the original contrast, working
+    // both ways so a repeated key cannot inherit an isolated accent.
+    for(int pass=0;pass<2;pass++)for(int j=1;j<size;j++){
+        int i=pass?size-j:j;
+        AttackGroup *a=groups+i-1,*b=groups+i;
+        IvoryStep x=steps[a->lead],y=steps[b->lead];
+        if(!connectedPair(x,y,a,b))continue;
+        float d=b->level-a->level;
+        float limit=fabsf(d);
+        if(y.pitch==x.pitch)limit-=.45f*fmaxf(0,limit-.55f);
+        float target=d+b->db-a->db;
+        float adjustment=copysignf(.5f*fmaxf(0,fabsf(target)-limit),target);
+        a->db+=adjustment;b->db-=adjustment;
+    }
+    for(int i=0;i<size;i++){
+        AttackGroup g=groups[i];
+        float db=fmaxf(-1.55f,fminf(1.55f,g.db));
+        // Preserve an exposed pickup from silence. A held destination
+        // must also not acquire a transient boost at the expense of its tail.
+        int keys=0;
+        for(int j=g.begin;j<g.end;j++)if(steps[j].id>=0 && steps[j].velocity)keys++;
+        int pickup=keys==1 && !i;
+        if(pickup || steps[g.lead].singingFrames>28665)db=fminf(0,db);
+        for(int j=g.begin;j<g.end;j++){
+            IvoryStep *s=steps+j;
+            if(s->id>=0 && s->velocity && !s->elapsed)s->attackTrim=exp2f(db/6.0206f)-1;
+        }
+    }
+    free(p); // the PCM is borrowed from the prepared, immutable bank
 }
 static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
     memset(l,0,frames*sizeof(float));memset(r,0,frames*sizeof(float));
@@ -501,21 +730,8 @@ static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
         const Sample *s=v->sample;
         if(!s)continue;
         for(int f=0;f<frames;f++) {
-            int j=(int)v->position;
-            int k=(int)v->phase;
-            int aLive=j+1<s->frames && v->first>0.00001f,bLive=k+1<v->other->frames && v->second>0.00001f;
-            if((!aLive && !bLive) || v->gain<0.000035f){v->sample=NULL;break;}
-            float x=0,y=0;
-            if(aLive){
-                float u=(float)(v->position-j);
-                x=sampleAt(s,j,u,0)*v->first;
-                y=sampleAt(s,j,u,1)*v->first;
-            }
-            if(bLive){
-                float u=(float)(v->phase-k);
-                x+=sampleAt(v->other,k,u,0)*v->second;
-                y+=sampleAt(v->other,k,u,1)*v->second;
-            }
+            float x,y;
+            if(!signalAt(v,v->position,v->phase,&x,&y)){v->sample=NULL;break;}
             v->phase+=v->increment;
             int contact=v->releaseAgeFrames-v->returnFrames;
             if(contact>=0) v->filter+=0.005f*(v->cutoff-v->filter);
@@ -524,29 +740,13 @@ static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
             // Evaluate on absolute sample age so a seek into a held
             // key has exactly the same envelope as continuous playback.
             float samples=(float)(v->position/v->step);
-            float a=fminf(1,samples*(1.f/17640.f)*(1+0.34f*v->connection));
-            float body=a*a*(3-2*a);
-            float gain=v->gain*((1-v->hammer)+(v->hammer+v->bloom)*body);
-            if(v->carry>0 && samples<72765.f){
-                float ramp=fminf(1,(72765.f-samples)/41013.f);
-                gain*=1+0.67f*v->carry*body*ramp*ramp*(3-2*ramp);
-            }
-            if(v->late>0 && samples>14553.f && samples<88200.f){
-                float rise=fminf(1,(samples-14553.f)/20286.f);
-                float fade=fminf(1,(88200.f-samples)/41454.f);
-                gain*=1+v->late*rise*rise*(3-2*rise)*fade*fade*(3-2*fade);
-            }
-            gain*=fminf(1,v->age/(v->resumed?352.f:48.f))/32768.f;
+            float gain=envelope(v,samples)*fminf(1,v->age/(v->resumed?352.f:48.f));
             float left=v->lpL*gain,right=v->lpR*gain;
             // Stereo power, smoothed over roughly 30 ms. Keep this on
             // the voice so the result is independent of render block size.
             v->power+=.00075f*(.5f*(left*left+right*right)-v->power);
-            if(v->transfer>0 && samples<11025.f){
-                float t=samples/11025.f;
-                float gainTransfer=1+v->transfer*(1-t*t*(3-2*t));
-                left*=gainTransfer;right*=gainTransfer;
-            }
-            l[f]+=left;r[f]+=right;
+            float onset=attack(v,samples);
+            l[f]+=left*onset;r[f]+=right*onset;
             // A returning damper takes time to seat. Limit this to
             // ordinary key/pedal releases. A stop must always be fast.
             float loss=1-v->damping;
@@ -596,13 +796,7 @@ void ivoryRender(IvoryPiano *p,float *l,float *r,int frames) {
             IvoryStep step=p->timeline[p->current][p->cursor];
             double remaining=(step.frame-p->clock)/p->speed;
             if(remaining<.5) {
-                if(step.id>=0){
-                    if(!step.keyReleased || p->automatic)
-                        dispatch(p,(Event){step.velocity?1:2,step.id,step.pitch,step.velocity,
-                                          step.elapsed,step.keyReleased,step.attackPedal,step.connection,
-                                          .returnFrames=step.returnFrames});
-                }
-                else if(p->automatic)dispatch(p,(Event){3,0,0,step.velocity});
+                playStep(p,step);
                 p->cursor++;
                 continue;
             }

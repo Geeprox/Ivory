@@ -79,7 +79,9 @@ import AVFoundation
             let base=root.appendingPathComponent("take-\(i)")
             try JSONSerialization.data(withJSONObject:report).write(to:base.appendingPathExtension("json"))
             g.reset();ivoryRender(g.piano,channels[0],channels[1],4096)
+            let started=ProcessInfo.processInfo.systemUptime
             guard g.schedule(events,rate:1,automatic:true) else {throw ImportError.bad("Timeline rejected")}
+            print("Schedule ms", (ProcessInfo.processInfo.systemUptime-started)*1000)
             let file=try AVAudioFile(forWriting:base.appendingPathExtension("wav"),settings:format.settings)
             var left=Int(ceil((score.duration+2)*44100))
             while left>0 {

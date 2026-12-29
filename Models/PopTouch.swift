@@ -502,6 +502,7 @@ struct PopTouch:Decodable {
                             delta+=v*(balance[n.id] ?? 0)*(lead ? 0.42:1.12)
                         }
                         let limit=lead ? 9.0:7.0
+                        result[j].singing=lead && !marked
                         result[j].velocity=min(127,max(1,Int((v+max(-limit,min(limit,delta))).rounded())))
                         // A statistical key gate informs the hammer and damper
                         // envelope only. The hand planner still owns release

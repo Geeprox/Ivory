@@ -19,6 +19,8 @@ typedef struct {
     int32_t elapsed, keyReleased, attackPedal;
     float connection;
     int32_t returnFrames;
+    int32_t singingFrames;
+    float attackTrim;
 } IvoryStep;
 int ivorySchedule(IvoryPiano *,const IvoryStep *,int count,double speed,int automatic);
 int ivoryRetime(IvoryPiano *,const IvoryStep *,int count,double speed);

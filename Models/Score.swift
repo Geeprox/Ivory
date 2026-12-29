@@ -16,6 +16,8 @@ struct Note: Identifiable {
     var reading:PianoReading?
     // Touch of a connected phrase. Zero keeps the native sample attack.
     var connection:Float=0
+    // Only the arranged demonstration has a predicted singing line.
+    var singing:Bool=false
     var earlyLift:Double=0
     var x: Float { Keys.x(pitch) }
     var label: String { Keys.name(pitch) }

@@ -1,4 +1,4 @@
-"""Compare aligned PianoRender directories. --guard also checks acoustic transitions."""
+"""Compare aligned PianoRender directories. --same-take isolates the sampler."""
 import json
 from pathlib import Path
 import sys
@@ -35,7 +35,7 @@ def attacks(melody, pcm):
     return np.array([attack(t) for t in melody[:,5]])
 
 
-def metrics(melody, pcm, selected, levels):
+def metrics(melody, pcm, selected, levels, sustained):
     movement = np.abs(np.diff(levels)[selected])
     dt = np.diff(melody[:,4])
     written = melody[:-1,6]+melody[:-1,11]-melody[:-1,4]
@@ -57,6 +57,9 @@ def metrics(melody, pcm, selected, levels):
              for i in range(blocks)]
     contrast=float(np.ptp(np.percentile(levels8,[10,90]))) if blocks>=5 else None
     return dict(meanAttackChangeDB=round(float(movement.mean()),5),
+                overThreeDB=int(np.sum(movement>3)),
+                heldPairs=len(sustained), p90HeldDropDB=p90(sustained),
+                meanHeldDropDB=round(float(sustained.mean()),5) if len(sustained) else None,
                 repeatPairs=int(repeat.sum()), joinedPairs=int(joined.sum()),
                 p90RepeatChangeDB=p90(np.abs(np.diff(levels))[repeat]),
                 p90DropDB=p90(np.asarray(levels[:-1])[joined]-tails),
@@ -67,6 +70,13 @@ def metrics(melody, pcm, selected, levels):
                 meanVelocityChange=round(float(velocity.mean()),5),
                 blockMeanVelocitySD=round(float(np.std([block.mean() for block in phrases])),5),
                 peak=round(float(np.max(np.abs(pcm))),5))
+
+
+def held_drop(pcm, start, end):
+    def power(lo, hi):
+        data=pcm[round(44100*lo):round(44100*hi)]
+        return 1e-12+np.mean(np.square(data,dtype=np.float64))
+    return 10*np.log10(power(start+.045,start+.135)/power(end-.035,end))
 
 
 def compare_backing(raw, test, track, reference):
@@ -128,6 +138,19 @@ def compare(a,b,name,reference=None):
     deviation = np.abs(test[:,[4,6]]-test[:,[5,7]])
     old = attacks(raw[chosen],left)
     new_levels = attacks(test[chosen],right)
+    # A held destination can lose its tail even when every short pair
+    # improved. Compare the same event IDs in each take's playback clock.
+    gap = raw[chosen[1:],4]-raw[chosen[:-1],6]-raw[chosen[:-1],11]
+    held = np.flatnonzero((ioi >= .650) & (ioi < 1.8) & (gap < .125))
+    def drops(events, audio):
+        times = events[chosen,5]
+        return np.array([held_drop(audio,times[j],times[j+1]) for j in held])
+    drop_a, drop_b = drops(raw,left), drops(test,right)
+    held_increases = np.flatnonzero(drop_b-drop_a > .1)
+    held_review = [dict(start=round(float(raw[chosen[held[j]],4]),3),
+                        end=round(float(raw[chosen[held[j]+1],4]),3),
+                        beforeDB=round(float(drop_a[j]),4),afterDB=round(float(drop_b[j]),4))
+                   for j in sorted(held_increases,key=lambda j:drop_a[j]-drop_b[j])[:5]]
     # A falling percentile can hide local regressions. Return seekable
     # timestamps for the worst remaining increases without copying the score.
     jumps = np.abs(np.diff(old)), np.abs(np.diff(new_levels))
@@ -141,16 +164,19 @@ def compare(a,b,name,reference=None):
                 maximumTimeShiftMS=round(1000*float(timing.max()),3),
                 maximumDeviationFromScoreMS=round(1000*float(deviation.max()),3),
                 identicalPCM=bool(np.array_equal(left,right)),
-                largerJumps=len(worse),review=review,
-                before=metrics(raw[chosen],left,pairs,old),
-                after=metrics(test[chosen],right,pairs,new_levels))
+                samePerformance=bool(np.array_equal(raw,test) and ref["pedal"]==new["pedal"]),
+                newLargeJumps=int(np.sum(pairs & (delta>.1) & (jumps[1]>3))),
+                smallerJumps=int(np.sum(pairs & (delta<-.1))),largerJumps=len(worse),review=review,
+                heldReview=held_review, lostTails=int(np.sum(drop_b-drop_a>.5)),
+                before=metrics(raw[chosen],left,pairs,old,drop_a),
+                after=metrics(test[chosen],right,pairs,new_levels,drop_b))
     if reference is not None:
         _,backing,_=load(reference,name)
         result["backing"]=compare_backing(raw,test,ref["melody"],backing)
     return result
 
 
-def regressions(row):
+def regressions(row, same_take=False):
     # A quieter entire take cannot improve dB differences. Keep a second
     # guard against making the whole phrase flat to meet the attack gate.
     left,right = row["before"],row["after"]
@@ -161,7 +187,16 @@ def regressions(row):
         checks["p90RepeatChangeDB"]=0
     if left["joinedPairs"]>=40:
         checks.update(p90ArrivalDB=.1, p90DropDB=.1)
+    if left["heldPairs"]>=10:
+        checks.update(p90HeldDropDB=.1, meanHeldDropDB=.1)
     failed = [k for k,tolerance in checks.items() if right[k]>left[k]+tolerance]
+    if same_take:
+        if not row["samePerformance"]:
+            failed.append("changed notes, timing, dynamics or pedal")
+        if row["newLargeJumps"]:
+            failed.append("larger local jump above 3 dB")
+        if row["lostTails"]:
+            failed.append("individual held tone lost over 0.5 dB")
     if left["eightSecondContrastDB"] is not None and right["eightSecondContrastDB"]<left["eightSecondContrastDB"]-.1:
         failed.append("eightSecondContrastDB")
     if right["peak"]>=1 or row["maximumDeviationFromScoreMS"]>10.02:
@@ -171,11 +206,11 @@ def regressions(row):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    guard = "--guard" in args
-    if guard:
-        args.remove("--guard")
+    same_take = "--same-take" in args
+    guard = "--guard" in args or same_take
+    args = [arg for arg in args if arg not in ("--guard", "--same-take")]
     if len(args) not in (2,3):
-        sys.exit("ComparePhrasing.py [--guard] BEFORE AFTER [REFERENCE]")
+        sys.exit("ComparePhrasing.py [--guard] [--same-take] BEFORE AFTER [REFERENCE]")
     a,b = map(Path,args[:2])
     reference = Path(args[2]) if len(args)==3 else None
     paths = sorted(f.name for f in a.glob("take-*.json"))
@@ -184,6 +219,6 @@ if __name__ == "__main__":
     print(json.dumps(results,indent=2,allow_nan=False))
     if guard:
         failed = [f"{path}: {', '.join(issues)}" for path,row in zip(paths,results)
-                  if (issues:=regressions(row))]
+                  if (issues:=regressions(row,same_take))]
         if failed:
             sys.exit("Regression in " + " / ".join(failed))

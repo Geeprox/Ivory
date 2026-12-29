@@ -50,7 +50,8 @@ enum PianoBank:String,CaseIterable {
 
 extension IvoryStep {
     init(frame:Int32,id:Int32,pitch:Int32,velocity:Int32) {
-        self.init(frame:frame,id:id,pitch:pitch,velocity:velocity,elapsed:0,keyReleased:0,attackPedal:0,connection:0,returnFrames:0)
+        self.init()
+        self.frame=frame;self.id=id;self.pitch=pitch;self.velocity=velocity
     }
 }
 
