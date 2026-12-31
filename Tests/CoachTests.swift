@@ -517,13 +517,20 @@ import AVFoundation
                       ((a.velocity>0 && a.id>=0 && b.velocity>0) || a.velocity==b.velocity)
                   }),pair.contour.count>=5 else {throw ImportError.bad("Mismatched phrase A/B")}
             app.polishPhrase()
-            guard app.playing,app.segment?.span==pair.span else {throw ImportError.bad("Failed to start phrase \(first)")}
+            guard app.playing,let drill=app.segment,drill.span.clamped(to:pair.span)==pair.span else {
+                throw ImportError.bad("Failed to start phrase \(first)")
+            }
             let suggestions=Dictionary(uniqueKeysWithValues:zip(target.melodyIDs,pair.contour.map(\.reference)))
-            perform(pair.span,from:first,levels:suggestions)
+            perform(drill.span,from:first,levels:suggestions)
             guard let retry=app.comparison?.finding,retry.reached,retry.melodyIDs==target.melodyIDs,
                   retry.previous==target.measured,retry.span==target.span else {
                 throw ImportError.bad("Did not accept the demonstrated phrase \(first), \(pair.span), steady \(app.review.steady)")
             }
+            app.polishPhrase()
+            guard app.playing,app.segment?.span==span else {throw ImportError.bad("Lost the song passage \(first)")}
+            perform(span,from:first,levels:suggestions)
+            guard let back=app.comparison?.finding,back.returned,back.reached,back.melodyIDs==target.melodyIDs,
+                  app.comparison?.next==nil else {throw ImportError.bad("Lost transfer in passage \(first)")}
             tested+=1
             if pair.contour.count>=9 {long+=1}
         }
@@ -604,7 +611,82 @@ import AVFoundation
         try picture(arc,"expression-result")
         arc.polishPhrase()
         guard arc.segment==nil,arc.playing,arc.expressionRetry==nil else {throw ImportError.bad("Lost whole study after polishing")}
+        guard arc.phraseTeacher.history.isEmpty,arc.pendingExpression?.trial?.method == .focus else {
+            throw ImportError.bad("The teacher learned from a prompted retry")
+        }
+        play(arc,shaped:true)
+        guard arc.comparison?.finding?.returned==true,arc.comparison?.next==nil,
+              arc.phraseTeacher.history.count==1,arc.phraseTeacher.history.first?.passed==true,
+              arc.teacher.history.isEmpty else {throw ImportError.bad("Missed a clean return or leaked into technique history")}
+        arc.polishPhrase();arc.assess(finished:true);arc.report=false;arc.openReport()
+        guard !arc.playing,arc.phraseTeacher.history.count==1 else {throw ImportError.bad("Double reward or endless retry")}
+        try picture(arc,"carried")
         arc.pause()
+        let relapse=student(.voicing,.tempo)
+        play(relapse)
+        for attempt in 1...2 {
+            relapse.polishPhrase();play(relapse,shaped:true)
+            relapse.polishPhrase();play(relapse)
+            guard let back=relapse.comparison?.finding,back.returned,!back.reached,back.target==finding.target,
+                  relapse.phraseTeacher.history.count==attempt,relapse.phraseTeacher.history.first?.passed==false else {
+                throw ImportError.bad("Lost the flat return or switched peaks")
+            }
+        }
+        guard let plan=relapse.comparison?.next,plan.trial?.method == .connect,
+              plan.span.count>finding.span.count,plan.span.count<relapse.cues.count,
+              plan.span.clamped(to:finding.span)==finding.span else {throw ImportError.bad("Never changed the practice method")}
+        try picture(relapse,"relapse")
+        let history=try JSONEncoder().encode(relapse.phraseTeacher.history)
+        let resumed=student(.voicing,.tempo)
+        resumed.phraseTeacher=TeachingPolicy(history,phrases:true)
+        play(resumed)
+        guard TeachingPolicy(history).history.isEmpty,resumed.comparison?.next?.span==plan.span else {
+            throw ImportError.bad("Strategy lost on reload or counted as technique")
+        }
+        resumed.polishPhrase()
+        guard resumed.segment?.span==plan.span else {throw ImportError.bad("Did not start the connected drill")}
+        play(resumed,shaped:true)
+        guard resumed.comparison?.finding?.reached==true,resumed.comparison?.span==finding.span,
+              resumed.phraseTeacher.history.count==2 else {throw ImportError.bad("Extra cue changed the measurement")}
+        resumed.polishPhrase();play(resumed,shaped:true)
+        guard resumed.phraseTeacher.history.first?.trial.method == .connect,
+              resumed.phraseTeacher.history.first?.passed==true,resumed.phraseTeacher.history.count==3 else {
+            throw ImportError.bad("Wrong method learned on return")
+        }
+        for reason in ["fixed","rate","interrupted","microphone","hints","other hand","seek","pedal","missed"] {
+            let test=student(.voicing,.tempo)
+            play(test);test.polishPhrase();play(test,shaped:true);test.polishPhrase()
+            guard test.pendingExpression?.returning==true else {throw ImportError.bad("Return did not start")}
+            switch reason {
+            case "rate":test.changeRate(0.75)
+            case "interrupted":test.results.interrupted=true
+            case "microphone":test.results.acoustic=true
+            case "hints":test.hints.toggle()
+            case "other hand":test.changePart(.right)
+            case "seek":test.resetPractice()
+            case "pedal":test.changePedal(.manual)
+            case "missed":test.results.missed+=1
+            default:break
+            }
+            play(test,shaped:reason != "fixed",fixed:reason == "fixed")
+            guard test.phraseTeacher.history.isEmpty,test.comparison?.finding?.returned != true,
+                  test.pendingExpression==nil else {throw ImportError.bad("Unreliable return counted: "+reason)}
+        }
+        let changed=student(.voicing,.tempo)
+        play(changed);changed.polishPhrase();changed.changeRate(0.9)
+        play(changed)
+        guard changed.comparison?.finding?.previous==nil else {throw ImportError.bad("Graded a tempo change")}
+        changed.polishPhrase();play(changed,shaped:true);changed.polishPhrase()
+        guard changed.playing,changed.segment==nil,changed.rate==0.9,
+              changed.phraseTeacher.history.isEmpty else {throw ImportError.bad("A tempo change trapped the learner in a short drill")}
+        changed.pause()
+        let toggled=student(.voicing,.tempo)
+        play(toggled);toggled.polishPhrase();play(toggled,shaped:true);toggled.polishPhrase()
+        toggled.hints.toggle();toggled.hints.toggle();play(toggled,shaped:true)
+        guard toggled.phraseTeacher.history.isEmpty,toggled.comparison?.finding?.returned != true else {
+            throw ImportError.bad("Restoring a hint switch credited an assisted return")
+        }
+        print("PASS independent phrase return, harder context, relapse, strategy reload and abstentions")
         let accent=student(.voicing,.tempo)
         play(accent)
         guard let peak=accent.comparison?.finding?.target else {throw ImportError.bad("No original summit")}
@@ -678,6 +760,16 @@ import AVFoundation
         let independent=phrase()
         play(independent,melody:curve)
         guard independent.comparison?.finding==nil else {throw ImportError.bad("Criticised an already shaped phrase")}
+        let ordinary=phrase()
+        ordinary.changePart(.right)
+        play(ordinary,melody:curve)
+        ordinary.retry(.tempo)
+        play(ordinary)
+        guard ordinary.segment?.drill==true,ordinary.comparison?.finding?.kind == .line,
+              ordinary.comparison?.next?.trial==nil else {throw ImportError.bad("Normal single-hand retry lost its phrasing advice")}
+        ordinary.polishPhrase();play(ordinary,melody:curve)
+        guard ordinary.comparison?.finding?.reached==true,ordinary.comparison?.next==nil,
+              ordinary.phraseTeacher.history.isEmpty else {throw ImportError.bad("Single-hand drill mislabelled as an intervention")}
         let exact=phrase()
         play(exact,melody:reading.contour.map(\.reference))
         guard exact.review.steady,exact.comparison?.finding==nil else {throw ImportError.bad("Criticised the model's own interpretation")}
@@ -724,6 +816,10 @@ import AVFoundation
               recital.comparison?.finding?.reached==true else {throw ImportError.bad("Graded a four-bar retry against the full pedal track")}
         recital.polishPhrase()
         guard recital.segment==nil,recital.playing,recital.mode == .tempo else {throw ImportError.bad("Recital did not resume")}
+        play(recital,shaped:true,manual:true)
+        guard let restored=recital.comparison?.finding,restored.reached,restored.span==ending.span,
+              restored.target==ending.target,restored.returned,recital.comparison?.next==nil,
+              recital.pedalHits==16 else {throw ImportError.bad("Lost the target on return to the complete recital")}
         recital.pause()
         print("PASS long melody, isolated accent rejected, timing and pedal preserved, regular dynamics restored")
         for midi in [true,false] {

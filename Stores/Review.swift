@@ -67,7 +67,7 @@ extension Lesson {
             planPractice(at:date)
             finishFirstTake(at:date)
             reviewSong(at:date)
-            prepareComparison()
+            finishComparison()
         }
         markRoute(finished)
     }

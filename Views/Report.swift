@@ -72,7 +72,7 @@ struct Report:View {
                     if let change=finding.change {
                         Text(change).foregroundStyle(Color.champagne).monospacedDigit().font(.callout)
                     }
-                    Text(finding.action)
+                    Text(finding.action(returnToPassage:pair?.next?.returning==true))
                         .foregroundStyle(Color.milk).fixedSize(horizontal:false,vertical:true)
                 } else if let plan {
                     Text(plan.prompt).foregroundStyle(Color.milk).fixedSize(horizontal:false,vertical:true)
@@ -103,8 +103,8 @@ struct Report:View {
                     if pair != nil {compare}
                     else {play(.player).disabled(take.hits+take.wrong==0)}
                     Spacer()
-                    if let finding {
-                        Button(finding.reached ? (lesson.expressionRetry?.context.wholeStudy==true ? "回到整课":"回到原句"):"重弹这段"){
+                    if let next=pair?.next {
+                        Button(next.label){
                             lesson.polishPhrase()
                         }.disabled(!lesson.ready).buttonStyle(.borderedProminent)
                     } else if lesson.testItem != nil && review.steady {

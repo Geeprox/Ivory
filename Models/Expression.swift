@@ -14,6 +14,7 @@ struct Expression {
     var previous:Int?
     var melodyIDs=[Int]()
     var shape:Swell.Shape?
+    var returned=false
 
     var reached:Bool {
         switch kind {
@@ -24,6 +25,8 @@ struct Expression {
         }
     }
     var feedback:String {
+        if returned && reached {return "回到原句，也弹出了起伏"}
+        if returned && shape == .flat {return "连起来弹时，强弱又接近了"}
         if reached {return result}
         if previous != nil {
             if kind == .line {
@@ -40,7 +43,9 @@ struct Expression {
         }
         return title
     }
-    var action:String {
+    func action(returnToPassage:Bool)->String {
+        if returned && reached {return "听听这次的高点和收尾，记住手上的轻重。"}
+        if reached && !returnToPassage {return "再听一遍，记住刚才是怎么弹的。"}
         if reached {return "回到原来的乐句，试着再弹出这处变化。"}
         switch shape {
         case .accent:return "把圈出的音弹轻一点，前后几个音也跟着渐强、渐弱。"
@@ -134,6 +139,20 @@ struct Swell {
 struct ExpressionRetry {
     let finding:Expression
     let context:Coaching.Context
+    let span:Range<Int>
+    let conditions:Conditions
+    let trial:TeachingPolicy.Trial?
+    var returning=false
+    var comparable=true
+
+    struct Conditions:Equatable {
+        let score:String,version:Arrangement,tracks:Set<Int>,part:Part,pedal:PedalMode
+        let hands:HandDisplay,falling:FallingNotes,hints:Bool,names:Bool,clicks:Bool
+    }
+    var label:String {
+        if returning {return context.wholeStudy ? "回到整课":"回到原句"}
+        return trial?.method == .connect ? "连起来练":"重弹这段"
+    }
 }
 
 /// Compare real key releases and controller state in *wall* time. The CC64
@@ -257,7 +276,8 @@ struct ExpressionReader {
                 let window=Array(line.suffix(width))
                 guard let a=window.first,let b=window.last else {continue}
                 var end=b.id+1
-                if study == .recital,end==last.id,last.cue.notes.allSatisfy(\.left) {end+=1}
+                if study == .recital,end<=last.id,rows[end-first.id].cue.notes.allSatisfy(\.left),
+                   retry.map({$0.span.upperBound==end+1}) ?? (end==last.id) {end+=1}
                 // A held melody note can ring past a bass attack omitted on retry.
                 // Limit the distance between attacks, independent of that next cue.
                 guard (rows[end-1-first.id].cue.time-rows[a.id-first.id].cue.time)/rate<=13.4 else {continue}

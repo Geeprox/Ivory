@@ -136,7 +136,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
     var targets=[Note]()
     var cues=[Cue]()
     var time=0.0
-    var rate=1.0
+    var rate=1.0 {didSet {if oldValue != rate {pendingExpression?.comparable=false}}}
     var playing=false
     @ObservationIgnored var sequenced=false
     @ObservationIgnored private var sequenceStart=0.0
@@ -166,6 +166,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
     var coaching:Coaching?
     var exercise:Coaching?
     @ObservationIgnored var teacher:TeachingPolicy
+    @ObservationIgnored var phraseTeacher:TeachingPolicy
     @ObservationIgnored var transferAttempt:Coaching?
     @ObservationIgnored var halfBeat:Double?
     var revisits:[StudyReview]
@@ -199,7 +200,8 @@ struct RecentScore:Codable,Identifiable,Equatable {
     var listening:Listen?
     var comparison:PerformancePair?
     var hearingExample=false
-    @ObservationIgnored var expressionRetry:ExpressionRetry?
+    @ObservationIgnored var pendingExpression:ExpressionRetry?
+    var expressionRetry:ExpressionRetry? {pendingExpression?.returning==false ? pendingExpression:nil}
     var replayProgress=0.0
     @ObservationIgnored var playbackTrack=ReviewTrack([])
     @ObservationIgnored var replayStart=0.0
@@ -214,6 +216,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
             ?? files.map{RecentScore(file:URL(fileURLWithPath:$0))}
         firstTake=FirstTake.load(store?.data(forKey:FirstTake.key))
         teacher=TeachingPolicy(store?.data(forKey:TeachingPolicy.key))
+        phraseTeacher=TeachingPolicy(store?.data(forKey:TeachingPolicy.phraseKey),phrases:true)
         harmonyRecall=Array((store?.stringArray(forKey:"practice.harmony.v1") ?? []).prefix(32))
         book=PracticeBook(store?.data(forKey:PracticeBook.key))
         profile=PracticeProfile(store?.data(forKey:PracticeProfile.key))
@@ -295,13 +298,16 @@ struct RecentScore:Codable,Identifiable,Equatable {
         crop.zoom=min(1.35,max(0.35,crop.zoom*scale))
         framing=crop
     }
-    var falling=FallingNotes.pitch
-    var hands=HandDisplay.numbered
-    var hints=true
+    var falling=FallingNotes.pitch {didSet {if oldValue != falling {pendingExpression?.comparable=false}}}
+    var hands=HandDisplay.numbered {didSet {if oldValue != hands {pendingExpression?.comparable=false}}}
+    var hints=true {didSet {if oldValue != hints {pendingExpression?.comparable=false}}}
     private var keyLabelPreference:Bool?
     var names:Bool {
         get {keyLabelPreference ?? (song.study != nil)}
-        set {keyLabelPreference=newValue}
+        set {
+            if newValue != names {pendingExpression?.comparable=false}
+            keyLabelPreference=newValue
+        }
     }
     var showsVisualAids:Bool {!memory && route?.current != .fewer}
     var reducingHints:Bool {(segment?.fewerHints==true || exercise?.step == .confirm) && mode == .tempo}
@@ -365,12 +371,12 @@ struct RecentScore:Codable,Identifiable,Equatable {
     var independentStudies=Set<Int>()
     var earPreview=false
     var recommendedStudy:Study {dailyTask().study}
-    var pedalMode=PedalMode.auto
+    var pedalMode=PedalMode.auto {didSet {if oldValue != pedalMode {pendingExpression?.comparable=false}}}
     var pedalPlan=PedalPlan()
     var harmony=HarmonyGuide()
     var pedalLevel=0
     var pedalTarget:PedalEvent?
-    var clicks=true
+    var clicks=true {didSet {if oldValue != clicks {pendingExpression?.comparable=false}}}
     var countIn=0
     var beatNumber=0
     @ObservationIgnored var nextClick=0.0
@@ -1042,7 +1048,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         store?.set(try? JSONEncoder().encode(sessions),forKey:"history")
     }
     func resetPractice() {
-        stopReplay();comparison=nil;expressionRetry=nil
+        stopReplay();comparison=nil;pendingExpression=nil
         freshTest=false;testResult=nil
         transferAttempt=nil;halfBeat=nil
         coaching=nil;exercise=nil;reviewNote=nil;review=Review()

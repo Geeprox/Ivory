@@ -67,7 +67,7 @@ extension Coaching {
 /// A hypothesis about observable playing, never a claim about unseen joints.
 /// Use one vote per attack, even when a chord has several simultaneous notes.
 struct PlayingPattern {
-    enum Kind:String,Codable {case isolated,drift,offset,split,release,move,balance}
+    enum Kind:String,Codable {case isolated,drift,offset,split,release,move,balance,contour}
     let kind:Kind
     var observation:String?
     var cue:String?
@@ -173,7 +173,7 @@ struct PlayingPattern {
 struct TeachingPolicy {
     enum Method:String,Codable {case focus,connect,pulse}
     struct Situation:Codable {
-        let skill:TrainingSkill
+        let skill:TrainingSkill?
         let pattern:PlayingPattern.Kind
         let severity:Double
         let speed:Double
@@ -189,16 +189,25 @@ struct TeachingPolicy {
         let passed:Bool
     }
     static let key="practice.intervention.v1"
+    static let phraseKey="practice.phrasing.v1"
+    private let phrases:Bool
     private(set) var history:[Outcome]
-    init(_ data:Data?=nil) {
+    init(_ data:Data?=nil,phrases:Bool=false) {
+        self.phrases=phrases
         let rows=data.flatMap{try? JSONDecoder().decode([Outcome].self,from:$0)} ?? []
-        history=Array(rows.filter{(0.25...2).contains($0.trial.situation.speed) &&
-            (0...1).contains($0.trial.situation.severity)}.prefix(96))
+        history=Array(rows.filter{Self.accepts($0.trial,phrases:phrases)}.prefix(96))
+    }
+    private static func accepts(_ trial:Trial,phrases:Bool)->Bool {
+        let x=trial.situation
+        guard (0.25...2).contains(x.speed),(0...1).contains(x.severity) else {return false}
+        if phrases {return x.pattern == .contour && x.skill==nil && trial.method != .pulse}
+        return x.pattern != .contour && x.skill != nil
     }
     mutating func observe(_ trial:Trial,passed:Bool,store:UserDefaults?) {
+        guard Self.accepts(trial,phrases:phrases) else {return}
         history.insert(Outcome(trial:trial,passed:passed),at:0)
         if history.count>96 {history.removeLast()}
-        store?.set(try? JSONEncoder().encode(history),forKey:Self.key)
+        store?.set(try? JSONEncoder().encode(history),forKey:phrases ? Self.phraseKey:Self.key)
     }
     func choose(_ x:Situation,repeated:Bool,canPulse:Bool)->Trial {
         let preferred:Method

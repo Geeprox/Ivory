@@ -29,6 +29,7 @@ struct PerformancePair {
     let player:Clip,model:Clip
     let span:Range<Int>
     let finding:Expression?
+    var next:ExpressionRetry?
     let target:Int
     let speed:Double
     let lead:Double
