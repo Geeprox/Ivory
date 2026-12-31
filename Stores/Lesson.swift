@@ -252,6 +252,19 @@ struct RecentScore:Codable,Identifiable,Equatable {
         midi.onChange={ [weak self] names in self?.devices=names }
         midi.onKey={ [weak self] p,v in self?.key(p,v,stamp:self?.midi.timestamp ?? CACurrentMediaTime(),midi:true) }
         midi.onPedal={ [weak self] value in self?.pedalInput(midi:value,stamp:self?.midi.timestamp ?? CACurrentMediaTime()) }
+        midi.onReset={ [weak self] keys,pedal in self?.resetMIDI(keys:keys,pedal:pedal) }
+    }
+    private func resetMIDI(keys:Set<Int>,pedal:Bool) {
+        let release=keys.intersection(pressed)
+        let lifted=pedal && midiPedal>0
+        guard !release.isEmpty || lifted else {return}
+        if playing && mode != .show && !micLive {
+            pause()
+            flash("MIDI 输入中断，已暂停")
+            return
+        }
+        for pitch in release {key(pitch,0)}
+        if lifted {midiPedal=0;updateDamper(time)}
     }
     var a=0.0
     var b=0.0
@@ -1252,10 +1265,49 @@ struct RecentScore:Codable,Identifiable,Equatable {
             self.audio.advance([],stop:ids,focus:self.focus,backing:self.backing)
         }
     }
+    func advanceWait(to stamp:Double) {
+        guard playing,mode == .wait,!original,waiting==nil,pedalTarget==nil,stamp>=beatClock.nextDown else {return}
+        let cueTime=cueCursor<cues.count ? cues[cueCursor].time:upper
+        while true {
+            let pedal=directPedal && pedalCursor<pedalPlan.events.count ? pedalPlan.events[pedalCursor]:nil
+            let target=min(cueTime,pedal?.time ?? upper)
+            // Preserve the scheduled host time even if the timer got here first.
+            let due=beatClock+max(0,target-mark)/rate
+            guard target<upper,stamp>=due.nextDown else {return}
+            if let pedal,pedal.time<cueTime {
+                if pedal.down == (pedalLevel>=64) {
+                    missPedal(pedal);pedalCursor+=1
+                    continue
+                }
+                pedalTarget=pedal
+            } else {waiting=cues[cueCursor]}
+            time=target;mark=target;beatClock=due;lastDraw=stamp
+            updateDamper(target,stamp:due)
+            advanceStream(to:target)
+            return
+        }
+    }
+    private func advanceStream(to t:Double) {
+        let stopped=sounding.compactMap{$0.value<=t ? $0.key:nil}
+        for id in stopped {sounding.removeValue(forKey:id)}
+        var attacks=[Note]()
+        while cursor<stream.count && stream[cursor].start<=t && stream[cursor].start<upper {
+            let n=stream[cursor];cursor+=1
+            if melodyPreview && n.left {continue}
+            let isPiano=focus.contains(n.track) && (accompaniment != nil || version != .original || song.tracks[n.track].instrument == .piano)
+            let lift=isPiano ? n.end:n.release
+            if lift>t {attacks.append(n);sounding[n.id]=lift}
+        }
+        if ready && !micLive && !sequenced {audio.advance(attacks,stop:stopped,focus:focus,backing:backing,pianoFocus:accompaniment != nil || version != .original)}
+    }
     func tick() {
         let now=CACurrentMediaTime()
         if listening != nil {advanceReview(now);return}
         guard playing else {return}
+        if mode == .wait && !original {
+            guard now>=beatClock else {return}
+            advanceWait(to:now)
+        }
         if waiting != nil || pedalTarget != nil {
             if now-beatClock>0.7 && !sounding.isEmpty {
                 audio.advance([],stop:Array(sounding.keys),focus:focus,backing:backing);sounding=[:]
@@ -1277,18 +1329,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
             advancePulse(t)
             if t<lower {return}
         }
-        if directPedal && mode == .wait && pedalCursor<pedalPlan.events.count {
-            let event=pedalPlan.events[pedalCursor]
-            if event.time<=t && event.time<upper && (cueCursor>=cues.count || event.time<cues[cueCursor].time) {
-                t=event.time;pedalTarget=event;beatClock=now
-                if event.down == (pedalLevel>=64) {missPedal(event);pedalCursor+=1;pedalTarget=nil}
-            }
-        }
-        if mode == .wait && pedalTarget==nil && cueCursor<cues.count && cues[cueCursor].time<=t && cues[cueCursor].time<upper {
-            waiting=cues[cueCursor];t=waiting!.time
-            beatClock=now
-        }
-        if now-lastDraw>=1.0/90 || waiting != nil || pedalTarget != nil || t>=upper {time=t;lastDraw=now}
+        if now-lastDraw>=1.0/90 || t>=upper {time=t;lastDraw=now}
         updateDamper(t)
         if directPedal && (mode == .tempo || mode == .memory) {
             while pedalCursor<pedalPlan.events.count && pedalPlan.events[pedalCursor].time<upper &&
@@ -1296,17 +1337,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
                 missPedal(pedalPlan.events[pedalCursor]);pedalCursor+=1
             }
         }
-        let stopped=sounding.compactMap{$0.value<=t ? $0.key:nil}
-        for id in stopped {sounding.removeValue(forKey:id)}
-        var attacks=[Note]()
-        while cursor<stream.count && stream[cursor].start<=t && stream[cursor].start<upper {
-            let n=stream[cursor];cursor+=1
-            if melodyPreview && n.left {continue}
-            let isPiano=focus.contains(n.track) && (accompaniment != nil || version != .original || song.tracks[n.track].instrument == .piano)
-            let lift=isPiano ? n.end:n.release
-            if lift>t {attacks.append(n);sounding[n.id]=lift}
-        }
-        if ready && !micLive && !sequenced {audio.advance(attacks,stop:stopped,focus:focus,backing:backing,pianoFocus:accompaniment != nil || version != .original)}
+        advanceStream(to:t)
         // Audio reports attacks with their original hardware timestamps. Let
         // the last analysis window arrive before finalizing omissions.
         let latency=micLive ? 0.19:0
@@ -1338,10 +1369,12 @@ struct RecentScore:Codable,Identifiable,Equatable {
     }
     func key(_ pitch:Int,_ vel:Int,stamp:Double,acoustic:Bool=false,midi:Bool=false) {
         guard (0...127).contains(pitch), !original, !loading, !report, !curriculum, !desk else {return}
+        if midi && playing && (mode == .tempo || mode == .memory) && vel>0 && stamp<beatClock {return}
         if guessingChord && !playing {
             if !acoustic {answerOnPiano(pitch,velocity:vel)}
             return
         }
+        if midi && mode == .wait && vel>0 {advanceWait(to:stamp)}
         let t=mode == .wait ? time:mark+(stamp-beatClock)*rate
         let measuring=playing && mode != .show && (countIn==0 || t>=countTarget-0.18*rate)
         if measuring && (acoustic || micLive) {results.acoustic=true}
@@ -1354,12 +1387,12 @@ struct RecentScore:Codable,Identifiable,Equatable {
         pressed.insert(pitch);mistake=nil
         guard measuring else {return}
         if mode == .wait {
-            guard let cue=waiting else {
-                if acoustic,cues.indices.contains(cueCursor-1) {
+            guard let cue=waiting,!midi || stamp>=beatClock.nextDown else {
+                if acoustic || midi,cues.indices.contains(cueCursor-1) {
                     let chord=cues[cueCursor-1]
                     if chord.notes.contains(where:{n in
                         guard let hit=results.touches[n.id] else {return false}
-                        return hit.delta==nil && abs(hit.onset-stamp)<0.043
+                        return hit.delta==nil && (midi ? hit.onset==stamp:abs(hit.onset-stamp)<0.043)
                     }) {miss(pitch,at:chord.time)}
                 }
                 return
@@ -1370,14 +1403,14 @@ struct RecentScore:Codable,Identifiable,Equatable {
                 let more=cue.notes.filter{!results.answered.contains($0.id)}
                 if more.isEmpty {
                     waiting=nil;cueCursor+=1
-                    mark=time;beatClock=CACurrentMediaTime()
+                    mark=time;beatClock=midi ? stamp:CACurrentMediaTime()
                 } else {waiting=Cue(time:cue.time,notes:more)}
             } else {miss(pitch,at:t)}
         } else {
             let tolerance=0.18*rate
             let i=targets.lowerBound(t-tolerance),j=targets.lowerBound(min(upper,t+tolerance))
             guard j>=i else {return}
-            let n=targets[i..<j].filter{$0.pitch==pitch && $0.start>=lower && !results.answered.contains($0.id) && !results.omissions.contains($0.id)}
+            let n=targets[i..<j].filter{$0.pitch==pitch && $0.start>=lower && !results.answered.contains($0.id) && (midi || !results.omissions.contains($0.id))}
                 .min{abs($0.start-t)<abs($1.start-t)}
             if let n {results.hit(n,at:t,stamp:stamp,rate:rate,free:false,velocity:midi ? vel:nil)} else {miss(pitch,at:t)}
         }

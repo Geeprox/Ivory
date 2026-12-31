@@ -6,10 +6,13 @@ final class MIDIInput {
     private(set) var timestamp:Double?
     var onChange:([String])->Void = {_ in}
     var onKey:(Int,Int)->Void = {_,_ in}
-    private var client=MIDIClientRef(), port=MIDIPortRef()
-    private var sources=[MIDIEndpointRef]()
     var onPedal:(Int)->Void = {_ in}
-    private var keys=Set<Int>()
+    var onReset:(_ keys:Set<Int>,_ resetPedal:Bool)->Void = {_,_ in}
+    private var client=MIDIClientRef(), port=MIDIPortRef()
+    private var connections=[UInt32:MIDIEndpointRef]()
+    private var nextConnection:UInt32=0
+    private var keys=[UInt32:Set<Int>]()
+    private var pedalSource:UInt32?
     private var opening=false
     func start() {
         guard !opening else {return}
@@ -35,7 +38,8 @@ final class MIDIInput {
                 DispatchQueue.main.async{self?.refresh()}
             }
         })==noErr else {return nil}
-        guard MIDIInputPortCreateWithBlock(client,"Ivory In" as CFString,&port,{ [weak self] list,_ in
+        guard MIDIInputPortCreateWithBlock(client,"Ivory In" as CFString,&port,{ [weak self] list,context in
+            let source=UInt32(UInt(bitPattern:context))
             let ptr=UnsafeRawPointer(list).advanced(by:MemoryLayout<MIDIPacketList>.offset(of:\.packet)!)
             var packet=ptr.assumingMemoryBound(to:MIDIPacket.self)
             for _ in 0..<Int(list.pointee.numPackets) {
@@ -43,7 +47,10 @@ final class MIDIInput {
                 let bytes=Array(UnsafeBufferPointer(start:data,count:Int(packet.pointee.length)))
                 let hostTime=packet.pointee.timeStamp
                 let seconds=hostTime==0 ? ProcessInfo.processInfo.systemUptime:AVAudioTime.seconds(forHostTime:hostTime)
-                DispatchQueue.main.async {self?.receive(bytes,stamp:seconds)}
+                DispatchQueue.main.async {
+                    guard let self,self.connections[source] != nil else {return}
+                    self.receive(bytes,stamp:seconds,source:source)
+                }
                 packet=UnsafePointer(MIDIPacketNext(packet))
             }
         })==noErr else {MIDIClientDispose(client);return nil}
@@ -52,19 +59,36 @@ final class MIDIInput {
     func refresh() {
         guard port != 0 else {return}
         let current=(0..<MIDIGetNumberOfSources()).map{MIDIGetSource($0)}.filter{$0 != 0}
-        if sources != current {
-            for key in keys {onKey(key,0)}
-            keys.removeAll();onPedal(0)
-            for src in sources {MIDIPortDisconnectSource(port,src)}
-            sources=current.filter{MIDIPortConnectSource(port,$0,nil)==noErr}
+        for (source,endpoint) in connections where !current.contains(endpoint) {
+            disconnect(source)
         }
-        onChange(sources.map{ endpoint in
+        for endpoint in current where !connections.values.contains(endpoint) {
+            nextConnection+=1
+            let context=UnsafeMutableRawPointer(bitPattern:UInt(nextConnection))
+            if MIDIPortConnectSource(port,endpoint,context)==noErr {connections[nextConnection]=endpoint}
+        }
+        onChange(current.filter{connections.values.contains($0)}.map{ endpoint in
             var name:Unmanaged<CFString>?
             MIDIObjectGetStringProperty(endpoint,kMIDIPropertyDisplayName,&name)
             return (name?.takeRetainedValue() as String?) ?? "MIDI"
         })
     }
-    func receive(_ bytes:[UInt8],stamp:Double?=nil) {
+    func disconnect(_ source:UInt32=0) {
+        if let endpoint=connections.removeValue(forKey:source) {MIDIPortDisconnectSource(port,endpoint)}
+        reset(source)
+    }
+    private func releaseKeys(_ source:UInt32)->Set<Int> {
+        guard var released=keys.removeValue(forKey:source) else {return []}
+        for held in keys.values {released.subtract(held)}
+        return released
+    }
+    private func reset(_ source:UInt32) {
+        let released=releaseKeys(source)
+        let pedal=pedalSource==source
+        if pedal {pedalSource=nil}
+        if pedal || !released.isEmpty {onReset(released,pedal)}
+    }
+    func receive(_ bytes:[UInt8],stamp:Double?=nil,source:UInt32=0) {
         timestamp=stamp
         defer {timestamp=nil}
         var status=0,values=[Int]()
@@ -77,15 +101,18 @@ final class MIDIInput {
             let key=values[0], vel=values[1]
             values=[]
             if status==11 {
-                if key==64 {onPedal(vel)}
-                if key==120 || key==123 {
-                    for n in keys {onKey(n,0)}
-                    keys.removeAll();onPedal(0)
+                switch key {
+                case 64 where pedalSource==nil || pedalSource==source:
+                    pedalSource=vel==0 ? nil:source
+                    onPedal(vel)
+                case 120:reset(source)
+                case 123:for pitch in releaseKeys(source) {onKey(pitch,0)}
+                default:break
                 }
             } else if status==9 && vel>0 {
-                keys.insert(key);onKey(key,vel)
-            } else {
-                keys.remove(key)
+                keys[source,default:[]].insert(key)
+                onKey(key,vel)
+            } else if keys[source]?.remove(key) != nil,!keys.values.contains(where:{$0.contains(key)}) {
                 onKey(key,0)
             }
         }

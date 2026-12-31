@@ -41,6 +41,10 @@ import AVFoundation
         early.beatClock=first-0.65;early.tick()
         early.midi.receive(chord,stamp:first-0.01)
         check(early.results.hits==0 && early.waiting?.pitches==[48,60],"An early packet passed after a late tick")
+        early.midi.receive([0x80,48,0,60,0],stamp:first+0.02)
+        early.midi.receive(chord,stamp:first+0.20)
+        early.midi.receive([0x90,67,63],stamp:first+0.50)
+        check(early.results.hits==2 && early.results.wrong==0,"A later try counted against the previous chord")
         for extraFirst in [false,true] {
             let app=lesson(.together,.wait)
             app.beatClock=first-0.65;app.tick()
@@ -59,6 +63,17 @@ import AVFoundation
             print("MIDI delayed",mode.rawValue,"hits",app.results.hits,"missed",app.results.missed,"wrong",app.results.wrong,app.results.last)
             check(app.results.hits==1 && app.results.missed==0 && app.results.wrong==0 &&
                   app.results.touches[0]?.velocity==88 && app.results.meanError==0,"Delivery time overruled the key timestamp")
+            app.midi.receive([0x90,60,0,60,74],stamp:origin+0.75)
+            check(app.results.hits==1 && app.results.wrong==1,"A repeated key earned a second hit")
+            let late=lesson(.middle,mode)
+            late.beatClock=origin+late.mark;late.tick()
+            late.midi.receive([0x90,60,85],stamp:origin+0.95)
+            check(late.results.hits==0 && late.results.wrong==1 && late.results.missed==0 &&
+                  late.results.miskeys.first?.offsetMS==300,"A real late strike escaped feedback or was scored twice")
+            let resumed=lesson(.middle,mode)
+            resumed.seek(0.7)
+            resumed.midi.receive([0x90,60,84],stamp:resumed.beatClock-0.05)
+            check(resumed.playing && resumed.results.total==0 && resumed.results.take.isEmpty,"A stale packet scored after seeking")
         }
         let foot=lesson(.pedal,.tempo)
         foot.changePedal(.auto)
@@ -71,6 +86,27 @@ import AVFoundation
         let pedal=foot.results.take.filter{$0.pitch==nil}.map(\.value)
         print("MIDI takeover hits",foot.pedalHits,"misses",foot.pedalMisses,"pedal",pedal)
         check(foot.pedalHits==2 && foot.pedalMisses==0 && pedal.filter{$0==0}.count==1,"First real pedal introduced a false lift")
+        let held=lesson(.pedal,.wait)
+        let base=held.beatClock
+        held.midi.receive([0x90,60,90],stamp:base+0.65,source:7)
+        held.midi.receive([0xb0,64,63],stamp:base+0.8,source:7)
+        check(held.pedalLevel==63 && held.pedalHits==0,"Partial depth marked a full press")
+        held.midi.receive([0xb0,64,64],stamp:base+0.88,source:7)
+        held.midi.receive([0x80,60,0],stamp:base+1.33,source:7)
+        held.midi.receive([0xb0,123,0],stamp:base+2.71,source:7)
+        check(held.playing && held.pedalLevel==64 && held.pedalHits==1,"All Notes Off replaced the damper")
+        held.midi.receive([0xb0,64,0],stamp:base+2.73,source:7)
+        check(held.pedalHits==2 && held.pedalMisses==0,"Real pedal release did not resume the lesson")
+        let link=lesson(.pedal,.wait)
+        let start=link.beatClock
+        link.midi.receive([0x90,60,78],stamp:start+0.65,source:1)
+        link.midi.receive([0xb0,64,127],stamp:start+0.88,source:1)
+        link.midi.disconnect(2)
+        check(link.playing && link.pressed==[60] && link.pedalLevel==127,"Unrelated device cut off a held note")
+        link.midi.disconnect(1)
+        print("MIDI unplug playing",link.playing,"held",link.pressed.count,"pedal",link.pedalLevel,"hits",link.pedalHits)
+        check(!link.playing && link.pressed.isEmpty && link.pedalLevel==0 && link.results.interrupted &&
+              link.pedalHits==1 && link.pedalMisses==0 && link.sessions.isEmpty,"Unplug became an assessed release")
         for controller:UInt8 in [64,123,120] {
             let app=lesson(.change,.memory)
             let start=app.beatClock-app.mark

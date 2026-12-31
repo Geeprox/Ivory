@@ -50,6 +50,7 @@ struct Practice {
         take.append(PerformanceEvent(time:stamp,pitch:pitch,value:value))
     }
     mutating func hit(_ n:Note,at t:Double,stamp:Double,rate:Double,free:Bool,velocity:Int?=nil) {
+        if omissions.remove(n.id) != nil {missed-=1}
         hits+=1;answered.insert(n.id)
         let delta=(t-n.start)/rate
         if !free {

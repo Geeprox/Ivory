@@ -96,22 +96,28 @@ extension Lesson {
     }
     func pedalInput(midi:Int?=nil,shift:Bool?=nil,mouse:Bool?=nil,stamp:Double=CACurrentMediaTime()) {
         if original || report || curriculum || desk {return}
+        let packet=midi != nil && playing && mode != .show && !micLive
+        if packet && stamp<beatClock.nextDown {return}
+        if packet && mode == .wait && directPedal {advanceWait(to:stamp)}
+        let t=mode == .wait && (!packet || waiting != nil || pedalTarget != nil) ? time:mark+(stamp-beatClock)*rate
+        let tolerance=(mode == .wait ? 0.09:0.18)*rate
         let firstPress=pedalMode == .auto && ((midi ?? 0)>0 || shift==true || mouse==true)
         if firstPress {
-            if playing && isRecital {pedalMode = .manual}
-            else {changePedal(.manual)}
+            if playing && mode != .show {
+                pedalMode = .manual
+                if !isRecital {pedalCursor=max(pedalCursor,firstPedalAction(t-tolerance))}
+            } else {changePedal(.manual)}
         }
         if let midi {midiPedal=midi}
         if let shift {shiftPedal=shift}
         if let mouse {mousePedal=mouse}
         let old = !firstPress && pedalLevel>=64
-        let t=mode == .wait ? time:mark+(stamp-beatClock)*rate
         updateDamper(t,stamp:stamp)
         let down=pedalLevel>=64
         guard playing,directPedal,old != down,mode != .show else {return}
         let evaluation=memory && pedalCursor<pedalPlan.events.count && pedalPlan.events[pedalCursor].time<upper ? pedalPlan.events[pedalCursor]:pedalDue
         if let due=evaluation,down==due.down,waiting==nil,
-           pedalTarget != nil || abs(due.time-t)<(mode == .wait ? 0.09:0.18)*rate {
+           pedalTarget != nil || abs(due.time-t)<tolerance {
             pedalCursor+=1
             let teaching=song.study?.usesPedal==true || route?.current == .pedal
             if teaching,let note=targets.last(where:{$0.start<=due.time}),
@@ -120,7 +126,7 @@ extension Lesson {
                 pedalMisses+=1
                 results.pedalErrors.append((note.start,"先弹 "+note.label+"，按住琴键再"+(down ? "踩下":"抬起")+"踏板"))
             } else {pedalHits+=1}
-            if pedalTarget != nil {mark=time;beatClock=CACurrentMediaTime();pedalTarget=nil}
+            if pedalTarget != nil {mark=time;beatClock=packet ? stamp:CACurrentMediaTime();pedalTarget=nil}
         } else {
             pedalMisses+=1
             results.pedalErrors.append((t,down ? "踩踏板的时机不对":"抬踏板的时机不对"))
