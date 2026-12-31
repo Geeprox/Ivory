@@ -26,6 +26,7 @@ final class ChordFollower {
     private var head=0,step=0,sum:Float=0,phase=0,dc:Float=0
     private var previous:Float=0,strike = -1.0,noise:Float=0.00015
     private var air:Float=0
+    private var trebleRises=[Double]()
     private var history=[[Float]]()
     private var attacks=[Float](repeating:0,count:88)
     private var oddAttack=[Bool](repeating:false,count:88)
@@ -81,6 +82,8 @@ final class ChordFollower {
             }
             let rms=sqrt(power/Float(hop))
             let treble=sqrt(bright/Float(hop))
+            trebleRises.removeAll {time-$0>0.21}
+            if treble>max(air*1.28,0.0003) {trebleRises.append(time-0.008)}
             if rms>max(0.0013,noise*4) && (rms>previous*1.7 || treble>max(air*1.75,0.00085)) && time-strike>0.16 {strike=time-0.01}
             air=0.65*air+0.35*treble
             previous=0.47*previous+0.53*rms
@@ -203,6 +206,9 @@ final class ChordFollower {
                 }
                 let ringing=v.last>=0 && old[k]>0.0007
                 var onset:Double?
+                var needsTreble=v.held || (ringing && !fresh && ![k-12,k+12].contains { q in
+                    levels.indices.contains(q) && probability[q]>0.5 && levels[q]>top*0.12
+                })
                 if v.stable>=3 && (fresh || local && v.stable>=4) &&
                     (v.score/Float(v.stable)>0.66 || confidence>0.89) &&
                     (!v.held || local || repeated) && t-v.last>0.18 && (!ringing || oddAttack[k]) {
@@ -213,9 +219,10 @@ final class ChordFollower {
                           min(old[k],levels[k])>previousLevels[dip][k]*1.45 {
                     let delay=(previousLevels.count-dip)*hop+window.count/2
                     let at=t-Double(delay*divisor)/rate
+                    needsTreble=levels[k]<=top*0.75
                     if at-v.last>0.18 {onset=at}
                 }
-                if let at=onset {
+                if let at=onset, !needsTreble || trebleRises.contains(where:{abs($0-at)<=0.048}) {
                     if v.held {events.append(Event(key:k+21,velocity:0,stamp:at))}
                     let velocity=min(116,max(32,Int(89+19*log10(levels[k]/0.04))))
                     events.append(Event(key:k+21,velocity:velocity,stamp:at))
