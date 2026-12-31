@@ -165,7 +165,7 @@ extension Lesson {
     }
     func practiceTouch(_ drill:TouchDrill) {
         guard offersTouchDrills,ready,!loading else {return}
-        phraseReturn=(.show,rate)
+        phraseReturn=PhraseReturn(mode:.show,rate:rate)
         begin(Segment(span:drill.span,phrase:nil,drill:true),mode:.tempo,rate:rate)
     }
     func studyRun(_ mode:Mode) {

@@ -153,7 +153,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
             if !loop {segment=nil;phraseReturn=nil;accompaniment=nil}
         }
     }
-    @ObservationIgnored var phraseReturn:(mode:Mode,rate:Double)?
+    @ObservationIgnored var phraseReturn:PhraseReturn?
     var segment:Segment? {
         didSet {if segment==nil && oldValue != nil {pedalPlan=fullPedalPlan}}
     }
@@ -822,11 +822,12 @@ struct RecentScore:Codable,Identifiable,Equatable {
         flash("试听 · "+comparisonSource.rawValue)
         play()
     }
-    private func prepareAccompaniment(_ practice:Accompaniment) {
+    func prepareAccompaniment(_ practice:Accompaniment) {
         let line=practice.scoreNotes
-        var plan=Motion(line,fixed:Set(practice.melody.map(\.id)),simplify:false,maxSpan:technique.reach.width)
+        let fixed=practice.isPhraseBass ? line:practice.melody
+        var plan=Motion(line,fixed:Set(fixed.map(\.id)),simplify:false,maxSpan:technique.reach.width)
         _=plan.pace(rate)
-        motion=plan;notes=plan.apply(line)
+        motion=plan;notes=practice.isPhraseBass ? line:plan.apply(line)
         hasTwoHands=true;canHarmonize=false
         targets=notes.filter(part.accepts)
         cues=Cue.group(targets)
@@ -842,11 +843,13 @@ struct RecentScore:Codable,Identifiable,Equatable {
             let last=cues.firstIndex{$0.time>=b-0.0001} ?? cues.count
             segment=Segment(span:first..<last,phrase:nil,preservedRange:range)
             loop=true;time=a
+            if practice.isPhraseBass,mode == .wait,let first=line.first {time=first.start}
         }
         if let pitch=targets.first(where:{$0.start>=a-0.0001})?.pitch {oct=max(0,min(7,pitch/12-1))}
         resetPractice()
+        if practice.isPhraseBass {rememberPosition()}
     }
-    func rebuild(keepTail:Bool=false,startPractice:Bool=false,resumeAt:Date?=nil) {
+    func rebuild(keepTail:Bool=false,startPractice:Bool=false,resumeAt:Date?=nil,advancing:SongResume?=nil) {
         let running=playing;pause(finishing:keepTail)
         save()
         if let accompaniment {
@@ -870,6 +873,9 @@ struct RecentScore:Codable,Identifiable,Equatable {
         if let range=song.exercise {fixed.formUnion(song.notes[range].map(\.id))}
         var plan=Motion(notes,fixed:fixed,simplify:version == .playable && song.study==nil,maxSpan:song.study==nil ? technique.reach.width:7.05,
                         pedalEvents:song.pedalEvents)
+        // A slower wrist transfer may lengthen the hold. It still belongs
+        // to the same arrangement when the learner opens the score again.
+        let fullSpeed=version == .playable && rate<1 && song.canPhrase ? plan.apply(notes):nil
         if version != .original {_=plan.pace(rate)}
         notes=plan.apply(notes)
         hasTwoHands=notes.contains{$0.left} && notes.contains{!$0.left}
@@ -885,12 +891,15 @@ struct RecentScore:Codable,Identifiable,Equatable {
         if song.skippedAttacks != nil && version == .line {
             Phrase.reinforce(&phrases,cues:cues)
         }
-        let resume=restorePosition(at:resumeAt)
+        let resume=restorePosition(at:resumeAt,starting:startPractice,fullSpeed:fullSpeed) ?? advancing
+        if let resume {part=resume.position.hand}
         if song.canPhrase && part != .both {
             (cues,phrases)=Phrase.select(part,from:cues,phrases:phrases,duration:song.duration)
             targets=notes.filter(part.accepts)
         }
+        let previous=phraseReturn
         if startPractice || resume != nil {positionForPractice(resume)}
+        if advancing != nil {phraseReturn=previous}
         if let segment,segment.span.upperBound>cues.count || segment.span.isEmpty ||
             segment.span.lowerBound<0 || !((a..<b).contains(cues[segment.span.lowerBound].time)) ||
             !((a..<b).contains(cues[segment.span.upperBound-1].time)) {
@@ -927,6 +936,11 @@ struct RecentScore:Codable,Identifiable,Equatable {
         // Opening or resuming a phrase chooses a speed after the initial
         // fingering pass. Show the correct holds even before the first key.
         if startPractice || resume != nil {paceHands(live:false)}
+        if let saved=resume?.bass,let practice=phraseBass() {
+            installPhraseBass(practice,hand:saved.hand,speed:saved.rate)
+            if running {play()}
+            return
+        }
         if targets.isEmpty && mode != .show {mode = .show;flash("请先选择琴键范围内的音轨")}
         resetPractice()
         if running {play()}
@@ -1070,6 +1084,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
     @discardableResult private func paceHands(live:Bool)->Bool {
         guard !original,version != .original || accompaniment != nil,var plan=motion else {return false}
         let changed=plan.pace(rate,after:live ? max(time,mark)+0.55:nil)
+        if accompaniment?.isPhraseBass==true {motion=plan;return false}
         guard !changed.isEmpty else {
             if !live {motion=plan}
             return false

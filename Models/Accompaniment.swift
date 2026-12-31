@@ -26,7 +26,7 @@ struct Accompaniment {
     }
     struct Origin {
         let part:Part,mode:Mode,rate:Double,time:Double,segment:Segment?
-        let returnTo:(mode:Mode,rate:Double)?
+        let returnTo:PhraseReturn?
         let pedal:PedalMode,octave:Int
         let start:Double,end:Double,loop:Bool
     }
@@ -43,6 +43,7 @@ struct Accompaniment {
     let melody:[Note]
     let shapes:[Shape]
     let patterns:[Pattern:[Note]]
+    private(set) var isPhraseBass=false
     var pattern=Pattern.bass
     var concert:ConcertBacking?
     func detail(at time:Double)->ConcertBacking.Position? {
@@ -130,9 +131,7 @@ struct Accompaniment {
         pattern=concert != nil ? .concert:parts[.block] != nil ? .block:.bass
     }
 
-    // Use only the actual left-hand pitches. A sparse or ambiguous figure
-    // keeps its bass; do not guess missing chord members from a passing tone.
-    static func figures(_ left:[Note],song:Score,until end:Double,reach:Float)->[Shape] {
+    private static func groups(_ left:[Note],song:Score)->[[Note]] {
         let meter=PracticeMeter(song.meter)
         let width=Double(meter.pulses)*meter.quarters
         let bars=song.printed?.bars ?? []
@@ -159,6 +158,52 @@ struct Accompaniment {
             if separate {groups.append([])}
             groups[groups.count-1]+=cue.notes
         }
+        return groups
+    }
+
+    static func clearAttacks(_ cues:ArraySlice<Cue>)->Bool {
+        cues.allSatisfy {cue in
+            cue.pitches.count==cue.notes.count && cue.notes.allSatisfy {
+                $0.reading?.check != true && (21...108).contains($0.pitch) && $0.start<$0.end
+            }
+        }
+    }
+
+    init?(song:Score,phrase:[Note],origin:Origin) {
+        let right=phrase.filter{!$0.left}
+        let left=phrase.filter(\.left)
+        guard !right.isEmpty,!left.isEmpty,Self.clearAttacks(Cue.group(phrase)[...]),
+              Set(phrase.map(\.id)).count==phrase.count,
+              phrase.allSatisfy({$0.start>=origin.start && $0.start<origin.end}) else {return nil}
+        var bass=[Note]()
+        for group in Self.groups(left,song:song) {
+            let pitches=group.map(\.pitch)
+            guard let low=pitches.min() else {continue}
+            let octave=group.count==2 && abs(pitches[1]-pitches[0])==12 &&
+                song.beat(at:group[1].start)-song.beat(at:group[0].start)<0.5
+            if octave || HarmonyGuide.symbol(pitches) != nil {
+                bass+=group.filter{$0.pitch==low}
+            } else {
+                // A rising or repeated single bass can be its own line.
+                // Without a clear arpeggio, only omit simultaneous notes.
+                for cue in Cue.group(group) {
+                    if let note=cue.notes.min(by:{$0.pitch<$1.pitch}) {bass.append(note)}
+                }
+            }
+        }
+        guard !bass.isEmpty,bass.count<left.count else {return nil}
+        self.origin=origin
+        interval=origin.start..<origin.end
+        isPhraseBass=true
+        melody=right
+        shapes=bass.map{Shape(start:$0.start,end:$0.end,pitches:[$0.pitch])}
+        patterns=[.bass:bass]
+    }
+
+    // Use only the actual left-hand pitches. A sparse or ambiguous figure
+    // keeps its bass; do not guess missing chord members from a passing tone.
+    static func figures(_ left:[Note],song:Score,until end:Double,reach:Float)->[Shape] {
+        let groups=Self.groups(left,song:song)
         return groups.indices.compactMap {i in
             let group=groups[i]
             let start=group[0].start

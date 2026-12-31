@@ -74,7 +74,8 @@ struct ContentView:View {
                             .allowsHitTesting(false)
                     }
                     else if let backing=lesson.accompaniment,!lesson.memory,lesson.mode == .show || !lesson.playing {
-                        let hint=backing.guide.map{$0.summary($0.index(at:lesson.time))} ?? backing.pattern.tip
+                        let hint=backing.isPhraseBass ? bassHint :
+                            backing.guide.map{$0.summary($0.index(at:lesson.time))} ?? backing.pattern.tip
                         Text(hint).font(.system(size:14,weight:.medium))
                             .padding(.horizontal,18).frame(height:37).background(.black.opacity(0.82),in:Capsule())
                             .allowsHitTesting(false)
@@ -221,6 +222,10 @@ struct ContentView:View {
         if fraction<0.95 {return "编配低音与和弦"}
         return "安排左右手与踏板"
     }
+    private var bassHint:String {
+        if lesson.part == .both {return "右手照旧，左手只弹低音"}
+        return lesson.mode == .show ? "听低音落在哪一拍":"听着右手，在原来的拍点弹低音"
+    }
     private var transport:some View {
         VStack(spacing:9) {
             HStack(spacing:6) {
@@ -233,7 +238,7 @@ struct ContentView:View {
                             Text(label).foregroundStyle(Color.frost)
                                 .font(.system(size:15,weight:.medium,design:.rounded)).monospacedDigit().lineLimit(1)
                         }
-                        if lesson.part != .right && lesson.mode != .show && lesson.playing {
+                        if !backing.isPhraseBass && lesson.part != .right && lesson.mode != .show && lesson.playing {
                             Text(backing.pattern.action).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
@@ -270,7 +275,9 @@ struct ContentView:View {
                 }
                 if !lesson.memory {panelTool(.hands,"hand.raised.fingers.spread","","指法与提示")}
                 if let practice=lesson.accompaniment {
-                    BackingSwitch(lesson:lesson,practice:practice)
+                    if practice.isPhraseBass,let id=practice.origin.segment?.phrase {
+                        Text("第 \(id+1) 句 · 低音").font(.callout).foregroundStyle(Color.frost)
+                    } else {BackingSwitch(lesson:lesson,practice:practice)}
                 } else if lesson.song.isPianoLine && lesson.comparisonSources.count>1 {
                     panelTool(.compare,"waveform",lesson.original ? lesson.comparisonSource.rawValue:lesson.segmentNeedsCheck && !lesson.memory ? "核听本句":"对照",
                               "对照录音和钢琴示范",lit:lesson.original)
@@ -281,8 +288,8 @@ struct ContentView:View {
                 } else if lesson.canSolo {
                     Tool("pianokeys.inverse","独奏","只听教学音轨",lit:lesson.pianoOnly){lesson.togglePiano()}
                 }
-                if lesson.accompaniment != nil {
-                    Tool("xmark","退出伴奏练习，回到乐曲"){lesson.finishBacking()}
+                if let practice=lesson.accompaniment {
+                    Tool("xmark",practice.isPhraseBass ? "退出低音练习，回到这句右手":"退出伴奏练习，回到乐曲"){lesson.finishBacking()}
                 } else if lesson.segment != nil {
                     if let route=lesson.route {
                         Tool("arrow.counterclockwise",route.current.rawValue,"重新开始这一步"){lesson.rehearse(route.current)}

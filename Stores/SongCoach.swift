@@ -4,6 +4,8 @@ struct SongResume {
     let position:SongProgress.Position
     let goal:SongProgress.Goal?
     let retest:Bool
+    var bass:SongProgress.Position?
+    var guided=false
     func section(_ phrase:Phrase)->Segment {
         if !retest,let offset=goal?.group,(0..<phrase.span.count).contains(offset) {
             let center=phrase.span.lowerBound+offset
@@ -15,7 +17,7 @@ struct SongResume {
 }
 
 enum SongStep:Equatable {
-    case whole,fade,recall,join(Int),next(Int),together
+    case whole,fade,recall,join(Int),next(Int),bass,duet,together
     var title:String {
         switch self {
         case .whole:return "放回整句"
@@ -23,6 +25,8 @@ enum SongStep:Equatable {
         case .recall:return "试试背奏"
         case .join(let i):return "接到第 \(i+1) 句"
         case .next(let i):return "练第 \(i+1) 句"
+        case .bass:return "试左手低音"
+        case .duet:return "继续合手"
         case .together:return "双手合起来"
         }
     }
@@ -43,19 +47,33 @@ extension Lesson {
         muted.subtract(focus)
     }
 
+    func guidedPhrase(_ phrase:Phrase,rate:Double)->SongResume {
+        let line=cues[phrase.span]
+        let split=line.contains(where:{$0.notes.contains(where:\.left)}) &&
+            line.filter({$0.notes.contains{!$0.left}}).count>=2 && Accompaniment.clearAttacks(line)
+        let position=SongProgress.Position(phrase:phrase.id,hand:split ? .right:.both,rate:rate)
+        return SongResume(position:position,goal:nil,retest:false,guided:true)
+    }
+
     // Restore before projecting to one hand. Phrase numbers are always
     // those of the complete arrangement, including rests in either hand.
-    func restorePosition(at date:Date?)->SongResume? {
+    func restorePosition(at date:Date?,starting:Bool,fullSpeed:[Note]?)->SongResume? {
         guard song.canPhrase,!phrases.isEmpty else {practiceKey=nil;return nil}
-        let key=PracticeBook.signature(editKey+"|"+version.rawValue,notes:notes,phrases:phrases)
+        let key=PracticeBook.signature(editKey+"|"+version.rawValue,notes:fullSpeed ?? notes,phrases:phrases)
         practiceKey=key
-        guard let date,let entry=book.songs.first(where:{$0.key==key}) else {return nil}
+        guard let date else {return nil}
+        guard let entry=book.songs.first(where:{$0.key==key}) else {
+            guard starting,allowsPhraseBass,part == .both,bookmark==nil,notebook.due(key,at:date)==nil,
+                  let phrase=practiceList.first(where:{$0.recommended}) ?? practiceList.first else {return nil}
+            return guidedPhrase(phrase,rate:0.5)
+        }
         let (position,goal)=entry.next(at:date)
         guard phrases.indices.contains(position.phrase),
               cues[phrases[position.phrase].span].contains(where:{$0.notes.contains(where:position.hand.accepts)}) else {return nil}
-        part=position.hand
         bookmark=position.phrase
-        return SongResume(position:position,goal:goal,retest:goal?.due(date)==true)
+        let bass=allowsPhraseBass && goal==nil && notebook.due(key,at:date)==nil ? entry.bass:nil
+        return SongResume(position:position,goal:goal,retest:goal?.due(date)==true,bass:bass,
+                          guided:allowsPhraseBass && entry.guided==true)
     }
 
     private var currentPosition:SongProgress.Position? {
@@ -66,15 +84,35 @@ extension Lesson {
         return SongProgress.Position(phrase:id,hand:part,rate:rate)
     }
     func rememberPosition() {
+        if let practice=accompaniment,practice.isPhraseBass,let id=practice.origin.segment?.phrase {
+            if segment?.drill != true && route==nil {
+                savePhraseBass(.init(phrase:id,hand:part,rate:rate))
+            }
+            return
+        }
         guard let key=practiceKey,let position=currentPosition else {return}
         var entry=book.songs.first{$0.key==key} ?? SongProgress(key:key,last:position)
+        if segment?.retest==true && entry.bass != nil {return}
         entry.last=position
+        entry.guided=phraseReturn?.guided==true ? true:nil
+        entry.bass=nil
         if let finderSource {entry.source=finderSource}
         if let practiceSource {
             entry.selection=SongProgress.Selection(score:practiceSource,version:version,tracks:focus)
         }
-        if entry.key==book.songs.first?.key,entry.last==book.songs.first?.last,
+        if entry.key==book.songs.first?.key,entry.last==book.songs.first?.last,book.songs.first?.bass==nil,
+           entry.guided==book.songs.first?.guided,
            entry.source==book.songs.first?.source,entry.selection==book.songs.first?.selection {return}
+        book.save(entry,to:store)
+    }
+    func savePhraseBass(_ position:SongProgress.Position?) {
+        guard let key=practiceKey,var entry=book.songs.first(where:{$0.key==key}),entry.bass != position else {return}
+        if let position,let origin=accompaniment?.origin,
+           position.phrase != entry.last.phrase || entry.last.hand != .right {
+            entry.last = .init(phrase:position.phrase,hand:.right,rate:origin.rate)
+            entry.guided=origin.returnTo?.guided==true ? true:nil
+        }
+        entry.bass=position
         book.save(entry,to:store)
     }
     var atDifficultSpot:String? {
@@ -100,7 +138,7 @@ extension Lesson {
     func reviewPhrase(_ resume:SongResume) {
         let id=resume.position.phrase
         guard !loading,part==resume.position.hand,phrases.indices.contains(id),!phrases[id].span.isEmpty else {return}
-        if segment==nil {phraseReturn=(mode,rate)}
+        if segment==nil {phraseReturn=PhraseReturn(mode:mode,rate:rate)}
         begin(resume.section(phrases[id]),mode:resume.retest ? .memory:.wait,rate:resume.position.rate)
     }
 
@@ -159,9 +197,18 @@ extension Lesson {
             reviewNote=segment.fewerHints ? "这次撤掉琴键和手型，听两拍再开始。":"保留手型和色条，试着不看指号和音名。"
             return
         }
-        let phraseNotes=notes[notes.lowerBound(lower)..<notes.lowerBound(upper)]
-        if part != .both,phraseNotes.contains(where:{!part.accepts($0)}) {songStep = .together}
-        else if let next=adjacentPhrase(id,forward:true) {
+        if let practice=phraseBass(),let bass=practice.patterns[.bass]?.first,let first=practice.melody.first {
+            if entry.bass?.phrase==id && entry.bass?.hand == .both {
+                songStep = .duet
+            } else {
+                songStep = .bass
+                if bass.start<first.start {reviewNote="左手先弹 \(bass.label)，听右手什么时候进来。"}
+                else if bass.start>first.start {reviewNote="听右手先起，左手再接上 \(bass.label)。"}
+                else {reviewNote="左手的 \(bass.label) 和右手一起落下，左手轻一点。"}
+            }
+        } else if part != .both,notes[notes.lowerBound(lower)..<notes.lowerBound(upper)].contains(where:{!part.accepts($0)}) {
+            songStep = .together
+        } else if let next=adjacentPhrase(id,forward:true) {
             songStep=joinSpan(id,next) == nil ? .next(next):.join(next)
         }
     }
@@ -176,9 +223,22 @@ extension Lesson {
         case .join(let next):
             guard let span=joinSpan(id,next) else {return}
             begin(Segment(span:span,phrase:id,joining:next),mode:.tempo,rate:rate)
-        case .next(let next):practicePhrase(next,rate:rate)
+        case .next(let next):
+            guard part == .both,phraseReturn?.guided==true,allowsPhraseBass,phrases.indices.contains(next) else {
+                practicePhrase(next,rate:rate);return
+            }
+            let resume=guidedPhrase(phrases[next],rate:rate)
+            pause();save();report=false;segment=nil;bookmark=next
+            rebuild(advancing:resume)
+            rememberPosition();play()
+        case .bass,.duet:
+            guard let practice=phraseBass() else {return}
+            let saved=book.songs.first(where:{$0.key==practiceKey && $0.bass?.phrase==id})?.bass
+            pause();save()
+            installPhraseBass(practice,hand:step == .duet ? .both:.left,speed:saved?.rate ?? rate)
+            play()
         case .together:
-            changePart(.both)
+            changePart(.both,keepGuidance:true)
             practicePhrase(id,rate:rate)
         }
     }

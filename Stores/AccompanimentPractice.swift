@@ -1,6 +1,29 @@
 import Foundation
 
 extension Lesson {
+    var allowsPhraseBass:Bool {
+        technique.beginner && song.canPhrase && (!song.isAudio || song.isCover) &&
+            hasTwoHands && version == .playable && focus==song.initialTracks
+    }
+
+    private var backingOrigin:Accompaniment.Origin {
+        .init(part:part,mode:mode,rate:rate,time:time,segment:segment,
+              returnTo:phraseReturn,pedal:pedalMode,octave:oct,start:lower,end:upper,loop:loop)
+    }
+
+    func phraseBass()->Accompaniment? {
+        guard allowsPhraseBass,part == .right,segment?.phrase != nil,route==nil,accompaniment==nil else {return nil}
+        let line=Array(notes[notes.lowerBound(lower)..<notes.lowerBound(upper)])
+        return Accompaniment(song:song,phrase:line,origin:backingOrigin)
+    }
+
+    func installPhraseBass(_ practice:Accompaniment,hand:Part,speed:Double) {
+        report=false;notice=nil;segment=nil
+        accompaniment=practice
+        mode = .wait;pedalMode = .off;part=hand;rate=speed
+        prepareAccompaniment(practice)
+    }
+
     var canLearnBacking:Bool {
         song.canPhrase && hasTwoHands && !memory && !original && route==nil && accompaniment==nil &&
             !phrases.isEmpty && !choosingEnd && (!loop || segment?.phrase != nil) &&
@@ -33,9 +56,7 @@ extension Lesson {
                 line=Array(notes[notes.lowerBound(start)..<notes.lowerBound(end)])
             }
         }
-        let origin=Accompaniment.Origin(part:part,mode:mode,rate:rate,time:time,segment:segment,
-                                        returnTo:phraseReturn,pedal:pedalMode,octave:oct,start:lower,end:upper,loop:loop)
-        guard let practice=Accompaniment(song:song,notes:line,interval:range,origin:origin,technique:technique)
+        guard let practice=Accompaniment(song:song,notes:line,interval:range,origin:backingOrigin,technique:technique)
         else {flash("这段没有可分练的伴奏，试试双手都有音的乐句。");return}
         stopExample()
         pause();save()
@@ -76,21 +97,35 @@ extension Lesson {
     }
     func switchAccompanimentHand(_ hand:Part) {
         guard let practice=accompaniment else {return}
+        if practice.isPhraseBass,hand == .right {finishBacking();return}
         setBacking(practice.pattern,hand:hand,activity:mode)
     }
-    func finishBacking(restore:Bool=true) {
-        guard let originalPart=accompaniment?.origin else {return}
+    func finishBacking(restore:Bool=true,completePhrase:Bool=false) {
+        guard let practice=accompaniment else {return}
+        let originalPart=practice.origin
+        let speed=rate
         pause();save();guessingChord=false
+        if practice.isPhraseBass {savePhraseBass(nil)}
         clearHarmonyQuestion()
         report=false;route=nil;loop=false
         mode=originalPart.mode;part=originalPart.part;rate=originalPart.rate
         time=originalPart.time;pedalMode=originalPart.pedal;oct=originalPart.octave
         if restore,originalPart.loop {
             // Reinstall the original time range, never the exercise cue IDs.
-            segment=originalPart.segment;phraseReturn=originalPart.returnTo
+            phraseReturn=originalPart.returnTo
             a=originalPart.start;b=originalPart.end;loop=true
+            if completePhrase,practice.isPhraseBass,let previous=originalPart.segment {
+                part = .both;mode = .wait;rate=speed;time=a
+                rebuild()
+                remapSegment(previous,in:practice.interval)
+                rememberPosition()
+                if segment != nil {play()}
+                return
+            }
+            segment=originalPart.segment
         } else if let back=originalPart.returnTo {
             mode=back.mode;rate=back.rate
+            if back.guided {part = .both}
         }
         rebuild()
     }
@@ -100,6 +135,12 @@ extension Lesson {
               let span=segment?.span,results.wrong+results.missed==0,review.points.count==span.count,segment?.drill != true,
               review.steady || (mode == .wait && cues[span].allSatisfy({$0.notes.allSatisfy{results.answered.contains($0.id)}}))
         else {return nil}
+        if practice.isPhraseBass {
+            guard review.finished,route==nil,span==cues.indices,review.points.map(\.id)==Array(span),
+                  mode != .show,pedalMisses==0 else {return nil}
+            if part == .left {return "双手合起来"}
+            return mode == .wait ? "跟节拍弹":"双手弹原谱"
+        }
         if part != .both {return "双手合起来"}
         if !review.steady {return "跟节拍弹"}
         if let next=practice.available.firstIndex(of:practice.pattern),next+1<practice.available.count {
@@ -110,7 +151,8 @@ extension Lesson {
     func followBackingStep() {
         guard let practice=accompaniment,backingStep != nil else {return}
         if part != .both {setBacking(practice.pattern,hand:.both,activity:.wait)}
-        else if !review.steady {retry(.tempo)}
+        else if !review.steady || mode == .wait {retry(.tempo)}
+        else if practice.isPhraseBass {finishBacking(completePhrase:true)}
         else if let current=practice.available.firstIndex(of:practice.pattern),current+1<practice.available.count {
             setBacking(practice.available[current+1],hand:.left,activity:.wait)
         } else {finishBacking()}

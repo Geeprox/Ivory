@@ -173,7 +173,7 @@ extension Lesson {
         book.save(entry,to:store)
     }
     func recordBacking(at date:Date) {
-        guard let practice=accompaniment,let key=practiceKey,let section=segment,
+        guard let practice=accompaniment,!practice.isPhraseBass,let key=practiceKey,let section=segment,
               review.steady,!results.interrupted,!results.acoustic,part != .right,
               mode == .tempo || mode == .memory,!section.drill,exercise==nil,
               review.points.map(\.id)==Array(section.span),!section.span.isEmpty,

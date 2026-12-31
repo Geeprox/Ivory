@@ -51,7 +51,7 @@ extension Lesson {
 extension Lesson {
     // Preserve the musical time range. Indexes from the two-hand cue list
     // cannot be reused after one of the hands has been filtered out.
-    func changePart(_ new:Part) {
+    func changePart(_ new:Part,keepGuidance:Bool=false) {
         guard part != new else {return}
         if accompaniment != nil {switchAccompanimentHand(new);return}
         let start=lower,end=upper
@@ -61,18 +61,22 @@ extension Lesson {
         let was=playing && barPreview==nil
         let previous=segment
         pause();save();route=nil;original=false
+        if !keepGuidance {phraseReturn?.guided=false}
         part=new
         if previous != nil {segment=nil;time=start}
         rebuild()
-        if let previous,let first=cues.firstIndex(where:{(start..<end).contains($0.time)}),
-           let last=cues.lastIndex(where:{(start..<end).contains($0.time)}) {
-            let phrase=previous.phrase.flatMap{_ in phrases.first{$0.span.contains(first)}?.id}
-            segment=Segment(span:first..<(last+1),phrase:phrase,drill:previous.drill,preservedRange:start..<end)
-            pedalPlan=phrasePedal(notes.filter{(start..<end).contains($0.start)},until:end)
-            if mode == .wait {time=cues[first].time}
-        } else if previous != nil {loop=false}
+        if let previous {remapSegment(previous,in:start..<end)}
         rememberPosition()
         if was {play()}
+    }
+
+    func remapSegment(_ previous:Segment,in range:Range<Double>) {
+        guard let first=cues.firstIndex(where:{range.contains($0.time)}),
+              let last=cues.lastIndex(where:{range.contains($0.time)}) else {loop=false;return}
+        let phrase=previous.phrase.flatMap{_ in phrases.first{$0.span.contains(first)}?.id}
+        segment=Segment(span:first..<(last+1),phrase:phrase,drill:previous.drill,preservedRange:range)
+        pedalPlan=phrasePedal(notes.filter{range.contains($0.start)},until:range.upperBound)
+        if mode == .wait {time=cues[first].time}
     }
 
     // One click starts the selected activity. Stay in the selected

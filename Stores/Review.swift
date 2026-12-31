@@ -17,7 +17,7 @@ extension Lesson {
         guard !loading,phrases.indices.contains(id),!phrases[id].span.isEmpty else {return}
         let navigating=segment?.phrase != nil
         if preferRepeated && offersSelection && !phrases[id].reinforced {preferRepeated=false}
-        if !navigating {phraseReturn=(mode,rate)}
+        if !navigating {phraseReturn=PhraseReturn(mode:mode,rate:rate)}
         practicePhrase(id,mode:navigating ? mode:.wait,rate:navigating ? rate:min(rate,0.5))
     }
     func adjacentPhrase(_ id:Int,forward:Bool)->Int? {
@@ -169,7 +169,10 @@ extension Lesson {
         let restartStudy=touchDrill != nil
         pause();save();loop=false;report=false
         if restartStudy {time=0}
-        if let restore {mode=restore.mode;rate=restore.rate}
+        if let restore {
+            mode=restore.mode;rate=restore.rate
+            if restore.guided {part = .both}
+        }
         rebuild()
     }
     func firstPhrase() {
@@ -218,7 +221,7 @@ extension Lesson {
         if let resume {
             let phrase=phrases[resume.position.phrase]
             if !phrase.reinforced {preferRepeated=false}
-            phraseReturn=(.show,rate)
+            phraseReturn=PhraseReturn(mode:.show,rate:rate,guided:resume.guided)
             let selection=resume.section(phrase)
             position(selection,mode:resume.retest ? .memory:.wait,rate:resume.position.rate)
             if !resume.retest {time=cues[selection.span.lowerBound].time}
@@ -226,7 +229,7 @@ extension Lesson {
         }
         guard let phrase=practiceList.first(where:{$0.id==bookmark}) ??
                 practiceList.first(where:{$0.recommended}) ?? practiceList.first else {return}
-        phraseReturn=(.show,rate)
+        phraseReturn=PhraseReturn(mode:.show,rate:rate)
         position(Segment(span:phrase.span,phrase:phrase.id),mode:.wait,rate:0.5)
         // Start at the attack. A key played immediately after the sheet
         // closes must count, even if there is a long rest before the phrase.

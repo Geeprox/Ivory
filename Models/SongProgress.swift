@@ -31,6 +31,8 @@ struct SongProgress:Codable {
     var source:UInt64?
     var selection:Selection?
     var last:Position
+    var guided:Bool?
+    var bass:Position?
     var goals=[Goal]()
 
     func next(at date:Date)->(position:Position,goal:Goal?) {
@@ -46,6 +48,10 @@ struct SongProgress:Codable {
         // A slower attempt can still help, but must not lower the test speed.
         if let previous,position.rate+0.0001<previous.position.rate {return nil}
         if let issue,let group {
+            if bass != nil && previous?.due(date)==true && !position.matches(last) {
+                last=position
+                bass=nil
+            }
             goals.removeAll{$0.position.matches(position)}
             goals.insert(Goal(position:position,issue:issue,group:group),at:0)
         } else if recalled {
@@ -77,6 +83,8 @@ struct PracticeBook {
         songs=saved.prefix(64).compactMap {entry in
             guard entry.last.valid,seen.insert(entry.key).inserted else {return nil}
             var clean=entry
+            if let bass=entry.bass,!bass.valid || bass.hand == .right || entry.last.hand != .right ||
+                bass.phrase != entry.last.phrase {clean.bass=nil}
             clean.goals=Array(entry.goals.prefix(64).filter {
                 $0.position.valid && ($0.recall != nil || ($0.issue != nil && (0..<8).contains($0.group ?? -1)))
             })

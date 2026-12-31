@@ -124,6 +124,11 @@ struct Phrase:Identifiable {
     }
 }
 
+struct PhraseReturn {
+    let mode:Mode,rate:Double
+    var guided=false
+}
+
 struct Segment {
     let span:Range<Int>
     let phrase:Int?

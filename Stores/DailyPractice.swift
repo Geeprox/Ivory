@@ -16,7 +16,8 @@ extension Lesson {
         guard review.finished,!results.acoustic,!results.interrupted,!original,mode != .show,
               !review.points.isEmpty,results.hits+results.wrong>0,
               !review.points.contains(where:{$0.cue.notes.contains{$0.reading?.check==true}}) else {return}
-        let independent=mode == .memory && rate>=1 && segment?.drill != true && (testItem==nil || freshTest)
+        let independent=mode == .memory && rate>=1 && segment?.drill != true &&
+            accompaniment?.isPhraseBass != true && (testItem==nil || freshTest)
         let source=learningSource
         func record(_ skill:PracticeProfile.Skill,_ pass:Bool,_ error:Int?=nil) {
             profile.observe(skill,pass:pass,source:source,at:date,error:error,independent:independent)

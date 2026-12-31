@@ -37,6 +37,11 @@ struct Report:View {
         if take.wrong+take.missed>0 {return "再听一遍这几个音"}
         if lesson.pedalMisses>0 {return "把落键和换踏连起来"}
         if let hint=review.expressionTip {return hint}
+        if lesson.songStep == .bass {return "右手这一句能背下来了"}
+        if lesson.accompaniment?.isPhraseBass==true,lesson.backingStep != nil {
+            if lesson.part == .left {return "低音找对了，试着加回右手"}
+            if review.steady {return "双手跟稳了，把其余的音加回来"}
+        }
         if review.steady {return "这一遍跟稳了"}
         if timed && take.interrupted {return "按键正确，试试一口气弹完"}
         if timed {return "按键正确，再听节奏"}

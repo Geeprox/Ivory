@@ -77,7 +77,11 @@ import AVFoundation
         }
         if phrasingOnly {
             try checkExpression(root,student)
-            for path in CommandLine.arguments.dropFirst(3) {try checkSongContours(URL(fileURLWithPath:path))}
+            for path in CommandLine.arguments.dropFirst(3) {
+                let file=URL(fileURLWithPath:path)
+                try checkSongPractice(file)
+                try checkSongContours(file)
+            }
             return
         }
         func perform(_ app:Lesson,issue:TrainingSkill?=nil,at index:Int=4,delta:Double=0.05,when:Date=Date()) {
@@ -538,6 +542,13 @@ import AVFoundation
         guard tested>0 else {throw ImportError.bad("No usable dynamic comparison in selected score")}
     }
 
+    @MainActor static func reportImage(_ app:Lesson,_ root:URL,_ name:String)throws {
+        let view=ImageRenderer(content:Report(lesson:app).background(Color(white:0.10)).environment(\.colorScheme,.dark))
+        view.scale=2
+        guard let image=view.cgImage,image.width==976,
+              let data=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]) else {throw ImportError.bad("Practice preview")}
+        try data.write(to:root.appendingPathComponent(name+".png"))
+    }
     @MainActor static func checkExpression(_ root:URL,_ student:(Study,Mode)->Lesson) throws {
         func play(_ app:Lesson,midi:Bool=true,shaped:Bool=false,short:Int?=nil,late:Int?=nil,
                   hold:Int?=nil,pedal:Bool=false,extra:Bool=false,fixed:Bool=false,
@@ -576,11 +587,7 @@ import AVFoundation
             app.pause(finishing:true);app.assess(finished:true);app.report=true
         }
         func picture(_ app:Lesson,_ name:String)throws {
-            let view=ImageRenderer(content:Report(lesson:app).background(Color(white:0.10)).environment(\.colorScheme,.dark))
-            view.scale=2
-            guard let image=view.cgImage,image.width==976,
-                  let data=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]) else {throw ImportError.bad("Listening preview")}
-            try data.write(to:root.appendingPathComponent(name+".png"))
+            try reportImage(app,root,name)
         }
         let arc=student(.voicing,.tempo)
         play(arc)
@@ -1511,6 +1518,264 @@ import AVFoundation
         p.pause()
         print("Mid-pedal entry skipped only the previous lift and required the next real press")
     }
+    @MainActor static func playPhrase(_ app:Lesson,_ keys:[Note])throws {
+        guard app.playing,app.mode != .show else {throw ImportError.bad("Inactive practice")}
+        if app.mode == .wait {
+            let start=app.beatClock
+            for group in Cue.group(keys) {
+                app.mark=group.time;app.beatClock=CACurrentMediaTime();app.tick()
+                guard app.waiting?.pitches==group.pitches else {throw ImportError.bad("Unexpected waiting chord")}
+                for note in group.notes {
+                    app.key(note.pitch,70,stamp:start+note.start/app.rate)
+                    app.key(note.pitch,0,stamp:start+note.end/app.rate)
+                }
+            }
+        } else {
+            func stamp(_ t:Double)->Double {app.beatClock+(t-app.mark)/app.rate}
+            let events=keys.flatMap{n in [
+                (stamp(n.start),n.pitch,n.left ? 44:72),(stamp(n.end),n.pitch,0)
+            ]}
+            for (time,pitch,level) in events.sorted(by:{($0.0,$0.2)<($1.0,$1.2)}) {
+                app.key(pitch,level,stamp:time,midi:true)
+            }
+        }
+        app.mark=app.upper;app.beatClock=CACurrentMediaTime();app.tick()
+        guard app.report,app.review.finished else {throw ImportError.bad("Phrase did not reach its report")}
+    }
+
+    static func sameNotes(_ a:[Note],_ b:[Note])->Bool {
+        a.sorted{$0.id<$1.id}.elementsEqual(b.sorted{$0.id<$1.id}) {x,y in
+            (x.id,x.track,x.pitch,x.left,x.start)==(y.id,y.track,y.pitch,y.left,y.start) &&
+            (x.end,x.release,x.velocity,x.finger)==(y.end,y.release,y.velocity,y.finger)
+        }
+    }
+
+    @MainActor static func checkSongPractice(_ file:URL)throws {
+        let app=Lesson(store:nil)
+        app.song=try MIDIReader.read(file)
+        app.volume=0;app.focus=app.song.initialTracks;app.version = .playable;app.ready=true
+        app.rebuild()
+        guard app.allowsPhraseBass else {return}
+        let source=app.notes,identity=app.practiceKey
+        var split=0,reduced=0,first:Int?
+        for phrase in app.phrases {
+            guard app.guidedPhrase(phrase,rate:1).position.hand == .right else {continue}
+            split+=1
+            let segment=Segment(span:phrase.span,phrase:phrase.id)
+            let range=segment.bounds(app.cues,duration:app.song.duration)
+            let origin=Accompaniment.Origin(part:.right,mode:.memory,rate:1,time:range.lowerBound,segment:segment,
+                                            returnTo:nil,pedal:.auto,octave:4,start:range.lowerBound,end:range.upperBound,loop:true)
+            let line=app.cues[phrase.span].flatMap(\.notes)
+            guard let practice=Accompaniment(song:app.song,phrase:line,origin:origin) else {continue}
+            let ids=Set(practice.scoreNotes.map(\.id))
+            guard ids.count<line.count,practice.interval==range,
+                  sameNotes(practice.scoreNotes,line.filter{!$0.left || ids.contains($0.id)}),
+                  practice.scoreNotes.contains(where:\.left) else {throw ImportError.bad("Rewritten bass or lost melody")}
+            reduced+=1
+            if first==nil {first=phrase.id}
+        }
+        print("Graded phrases",file.lastPathComponent,"total",app.phrases.count,"hand splits",split,
+              "with bass reduction",reduced,"first",first.map{$0+1} ?? 0)
+        guard let id=first else {return}
+        app.changePart(.right)
+        app.practicePhrase(id,mode:.memory,rate:1)
+        let range=app.lower..<app.upper
+        let line=source.filter{range.contains($0.start)}
+        try playPhrase(app,line.filter{!$0.left})
+        guard app.songStep == .bass,app.comparison?.next==nil else {throw ImportError.bad("Unreachable bass prompt")}
+        app.followSongStep()
+        guard let practice=app.accompaniment,let bass=practice.patterns[.bass],!bass.isEmpty,
+              sameNotes(app.targets,bass) else {throw ImportError.bad("Wrong bass in lesson")}
+        try playPhrase(app,bass)
+        app.followBackingStep()
+        try playPhrase(app,practice.scoreNotes)
+        app.followBackingStep()
+        try playPhrase(app,practice.scoreNotes)
+        app.followBackingStep()
+        guard app.part == .both,app.segment?.phrase==id,app.practiceKey==identity,app.accompaniment==nil,
+              sameNotes(app.notes,source),range==app.lower..<app.upper else {throw ImportError.bad("Score restoration")}
+        app.pause()
+        print("PASS same phrase back to both hands",line.count,practice.scoreNotes.count,line.count)
+    }
+
+    @MainActor static func checkProgression(_ root:URL) throws {
+        func check(_ ok:Bool,_ reason:String)throws {
+            if !ok {throw ImportError.bad("Graded practice: "+reason)}
+        }
+        var score=Study.together.score
+        score.study=nil;score.title="双手练习";score.notes=[]
+        score.initialTracks=[0,1]
+        score.tracks=[0,1].map{Track(id:$0,name:"Piano",instrument:.piano,count:8,sourceName:"Piano")}
+        score.tempos=[Tempo(beat:0,time:0.4,bpm:90),Tempo(beat:4,time:0.4+4*60.0/90,bpm:110)]
+        score.duration=score.time(beat:8)+0.25
+        score.printed=PrintedScore(left:[0:false,1:true],order:[0,1],bars:[score.time(beat:0),score.time(beat:4)])
+        for i in 0..<8 {
+            let t=score.time(beat:Double(i))
+            for pitch in [66+i%3,52,i==0 ? 40:48] {
+                let onset=t+(pitch==40 ? 0.14:0)
+                score.notes.append(Note(id:score.notes.count,track:pitch>60 ? 0:1,pitch:pitch,velocity:62,
+                                        start:onset,end:t+0.39,release:t+0.39))
+            }
+        }
+        score.pedalEvents=[PedalEvent(time:0.46,level:103),PedalEvent(time:2.64,level:0)]
+        func start(_ book:PracticeBook=PracticeBook(),beginner:Bool=true,source:Score?=nil)throws->Lesson {
+            let app=Lesson(store:nil)
+            app.book=PracticeBook(try JSONEncoder().encode(book.songs))
+            app.song=source ?? score;app.volume=0;app.focus=app.song.initialTracks;app.version = .playable
+            if !beginner {app.apply(Technique(beginner:false))}
+            app.prepareSongSelection(restore:true)
+            app.rebuild(startPractice:true,resumeAt:Date())
+            app.ready=true
+            return app
+        }
+        let app=try start()
+        guard app.part == .right,app.segment?.phrase==0,app.targets.allSatisfy({!$0.left}) else {
+            throw ImportError.bad("A first practice started with all inner notes instead of the right hand")
+        }
+        let direct=try start(beginner:false)
+        try check(direct.part == .both && direct.accompaniment==nil,"explicit practice style overridden")
+        let fresh=try start()
+        fresh.exitSegment()
+        try check(fresh.part == .both && fresh.mode == .show && fresh.stream.count==fresh.notes.count,"full demo on exit")
+        let manual=try start()
+        manual.changePart(.left);manual.exitSegment()
+        try check(manual.part == .left && manual.stream.allSatisfy(\.left),"manual choice lost")
+        let range=app.lower..<app.upper
+        let source=app.notes.filter{range.contains($0.start)}
+        let right=source.filter{!$0.left},bass=source.filter{$0.pitch<52}
+        let duet=source.filter{$0.pitch != 52}
+        try check(right.count==4 && bass.count==4 && source.count==12 && bass[0].start==score.notes[2].start,
+                  "fixture must include delayed bass, four inner notes and no borrowed notes")
+        let key=app.practiceKey
+        var pickup=score
+        pickup.notes.removeAll{$0.track==1 && range.contains($0.start)}
+        let solo=try start(source:pickup)
+        try check(solo.part == .both && solo.phraseBass()==nil,"single hand borrowed bass from the next bar")
+        solo.startActivity(.memory)
+        try playPhrase(solo,right)
+        solo.followSongStep()
+        try playPhrase(solo,solo.notes.filter{(solo.lower..<solo.upper).contains($0.start)})
+        solo.followSongStep()
+        try check(solo.segment?.phrase==1 && solo.part == .right && solo.phraseBass() != nil,"missed first two-hand phrase after the pickup")
+        solo.pause()
+        var sparse=score
+        sparse.notes.removeAll{$0.pitch==52}
+        let base=try start(source:sparse)
+        base.startActivity(.memory)
+        try playPhrase(base,right)
+        try check(base.songStep == .together,"identical bass repeated")
+        app.startActivity(.tempo)
+        try playPhrase(app,right)
+        try check(app.songStep == .fade,"reduce hints first")
+        app.followSongStep()
+        try playPhrase(app,right)
+        try check(app.songStep == .recall,"right-hand recall")
+        app.followSongStep()
+        try playPhrase(app,right)
+        try check(app.songStep == .bass && app.comparison?.next==nil,"offer bass from right-hand recall")
+        try reportImage(app,root,"right-to-bass")
+        let originalPedal=app.pedalMode
+        app.followSongStep()
+        try check(app.accompaniment?.isPhraseBass==true && app.part == .left && app.mode == .wait &&
+                  app.lower==range.lowerBound && app.upper==range.upperBound && sameNotes(app.targets,bass) &&
+                  sameNotes(app.stream,right) && app.pedalPlan.playback.isEmpty,"isolated bass or melody changed")
+        let exit=try start(app.book)
+        try check(exit.part == .left && exit.accompaniment?.isPhraseBass==true,"resume bass")
+        exit.finishBacking()
+        try check(exit.part == .right && exit.segment?.phrase==0 && exit.pedalMode==originalPedal &&
+                  exit.book.songs.first?.bass==nil && exit.lower==range.lowerBound && exit.upper==range.upperBound,"exit to source")
+        try playPhrase(app,bass)
+        try check(app.backingStep=="双手合起来","bass did not offer duet")
+        try reportImage(app,root,"bass-to-duet")
+        app.followBackingStep()
+        app.changeRate(0.75)
+        let resumed=try start(app.book)
+        try check(resumed.accompaniment?.isPhraseBass==true && resumed.part == .both && resumed.rate==0.75 &&
+                  resumed.mode == .wait && resumed.stream.isEmpty && sameNotes(resumed.targets,duet),"resume simplified duet")
+        let missed=try start(app.book)
+        missed.startActivity(.tempo)
+        try playPhrase(missed,Array(duet.dropFirst()))
+        try check(missed.results.missed==1 && missed.backingStep==nil && missed.book.songs.first?.bass?.hand == .both &&
+                  missed.book.songs.first?.goals.count==1,"mistake was credited to full score")
+        resumed.play()
+        try playPhrase(resumed,duet)
+        try check(resumed.backingStep=="跟节拍弹","free playing cannot certify timing")
+        resumed.followBackingStep()
+        try playPhrase(resumed,duet)
+        try check(resumed.backingStep=="双手弹原谱" && resumed.notebook.pages.cards.isEmpty &&
+                  resumed.book.songs.first?.last.hand == .right && resumed.book.songs.first?.goals.map{$0.position.hand} == [.right],
+                  "reduced attempt created a full goal or an unrelated backing review")
+        try reportImage(resumed,root,"duet-to-full")
+        var overnight=resumed.book
+        var tomorrow=overnight.songs[0]
+        tomorrow.goals[0].recall=Date(timeIntervalSince1970:1)
+        overnight.save(tomorrow,to:nil)
+        let short=try start(overnight)
+        short.play()
+        let attack=short.beatClock+(right[0].start-short.mark)/short.rate
+        short.key(right[0].pitch,74,stamp:attack);short.key(right[0].pitch,0,stamp:attack+0.2)
+        short.pause();short.save()
+        try check(short.results.hits==1 && short.book.songs.first?.bass==tomorrow.bass,"interrupted review erased duet")
+        let retest=try start(short.book)
+        retest.play()
+        try playPhrase(retest,right)
+        try check(retest.songStep == .duet && retest.book.songs.first?.goals.first?.stage==1,"retest lost the current lesson")
+        retest.followSongStep()
+        try check(retest.part == .both && retest.accompaniment?.isPhraseBass==true && retest.rate==0.75,"resume after retest")
+        retest.pause()
+        tomorrow.goals[0] = .init(position:.init(phrase:1,hand:.right,rate:0.5),recall:Date(timeIntervalSince1970:1))
+        overnight.save(tomorrow,to:nil)
+        let other=try start(overnight)
+        other.play()
+        try playPhrase(other,other.targets.filter{(other.lower..<other.upper).contains($0.start)})
+        try check(other.songStep == .bass,"reused a different phrase's duet")
+        other.followSongStep()
+        let continued=try start(other.book)
+        try check(continued.accompaniment?.origin.segment?.phrase==1 && continued.part == .left &&
+                  continued.rate==0.5 && continued.lower==other.lower,"mixed bookmarks across phrases")
+        other.pause()
+        var pending=resumed.book
+        var entry=pending.songs[0]
+        entry.goals.insert(.init(position:.init(phrase:0,hand:.both,rate:0.75),recall:Date(timeIntervalSince1970:1)),at:0)
+        pending.save(entry,to:nil)
+        let due=try start(pending)
+        try check(due.memory && due.segment?.retest==true && due.part == .both && due.accompaniment==nil,"full review must win")
+        let slow=try start(pending)
+        slow.changeRate(0.5);slow.play()
+        try playPhrase(slow,duet)
+        let unchanged=try start(slow.book)
+        try check(unchanged.memory && unchanged.rate==0.75 && unchanged.book.songs.first?.bass==entry.bass,"slow review erased progress")
+        due.play()
+        try playPhrase(due,duet)
+        try check(due.results.missed==4 && !due.review.steady && due.songStep==nil,"same reduced input passed full score")
+        let correction=try start(due.book)
+        try check(correction.part == .both && correction.segment?.recovering==true && correction.accompaniment==nil,
+                  "failed full review reopened a reduced score")
+        resumed.followBackingStep()
+        try check(resumed.accompaniment==nil && resumed.part == .both && resumed.mode == .wait &&
+                  resumed.segment?.phrase==0 && resumed.practiceKey==key && resumed.pedalMode==originalPedal &&
+                  resumed.book.songs.first?.bass==nil && resumed.book.songs.first?.last.hand == .both &&
+                  resumed.lower==range.lowerBound && resumed.upper==range.upperBound,"original phrase not restored")
+        let control=try start()
+        control.changePart(.both);control.changeRate(resumed.rate)
+        control.startActivity(.show);resumed.startActivity(.show)
+        try check(sameNotes(resumed.notes,control.notes) && sameNotes(resumed.stream,control.stream) &&
+                  !control.pedalPlan.playback.isEmpty &&
+                  resumed.pedalPlan.playback.elementsEqual(control.pedalPlan.playback,by:{$0.time==$1.time && $0.level==$1.level}),
+                  "pitch, fingering, duration, voicing or pedal changed after practice")
+        control.pause();resumed.pause()
+        resumed.startActivity(.memory)
+        try playPhrase(resumed,source)
+        try check(resumed.songStep == .join(1),"join after full recall")
+        resumed.followSongStep()
+        try playPhrase(resumed,resumed.notes.filter{(resumed.lower..<resumed.upper).contains($0.start)})
+        try check(resumed.songStep == .next(1),"advance after the join")
+        resumed.followSongStep()
+        try check(resumed.part == .right && resumed.segment?.phrase==1 && resumed.rate==0.75 && resumed.mode == .wait,
+                  "second phrase did not return to guided practice")
+        resumed.pause()
+        print("PASS right hand, delayed bass, timed duet, resume, four full-score misses, restored demo and pedal")
+    }
     @MainActor static func checkRepertoire() throws {
         func check(_ ok:Bool,_ label:String)throws {
             if !ok {throw ImportError.bad("Song practice: "+label)}
@@ -2113,7 +2378,7 @@ import AVFoundation
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
         if CommandLine.arguments.dropFirst(2).first=="--phrasing" {
-            do {try checkCoach(root,phrasingOnly:true)}
+            do {try checkProgression(root);try checkCoach(root,phrasingOnly:true)}
             catch {print("FAIL:",error);exit(1)}
             return
         }
@@ -2123,6 +2388,7 @@ import AVFoundation
             try checkStageControls()
             try checkRetention()
             try checkMelodyHarmony(root)
+            try checkProgression(root)
             try checkRepertoire()
             try checkPracticeFlow()
             try checkCoach(root)
