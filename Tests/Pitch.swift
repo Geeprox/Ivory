@@ -1,4 +1,4 @@
-import Foundation
+import AVFoundation
 @main enum ListenTest {
     static func main() throws {
         setbuf(stdout,nil)
@@ -10,13 +10,62 @@ import Foundation
         guard let grand=Grand.select(bundled ? .modelB:.automatic),!bundled || grand.bank == .modelB else {
             fatalError("Missing sample bank")
         }
-        do {try Polyphony.verify(grand,bundled:bundled)}
+        do {
+            try checkInput()
+            try Polyphony.verify(grand,bundled:bundled)
+        }
         catch {print("FAIL",error);exit(1)}
         try single(grand,bundled:bundled)
         if grand.bank != .modelB,PianoBank.modelB.available {
             guard let model=Grand.select(.modelB),model.bank == .modelB else {fatalError("Missing Model B")}
             try single(model,bundled:true)
         }
+    }
+    private static func checkInput()throws {
+        let recording=try AVAudioFile(forReading:PianoBank.b.appendingPathComponent("60-2-0.flac"))
+        let rate=recording.processingFormat.sampleRate
+        guard let excerpt=AVAudioPCMBuffer(pcmFormat:recording.processingFormat,frameCapacity:24576),
+              excerpt.format.channelCount==2 else {throw ImportError.bad("Expected a stereo Model B recording")}
+        try recording.read(into:excerpt)
+        func channel(_ index:Int)->[Float] {
+            let data=UnsafeBufferPointer(start:excerpt.floatChannelData![index],count:Int(excerpt.frameLength))
+            return [Float](repeating:0,count:8192)+data+[Float](repeating:0,count:16384)
+        }
+        let left=channel(0),right=channel(1),quiet=[Float](repeating:0,count:left.count)
+        func hear(_ inputs:[[Float]],_ poly:Bool)throws->[PitchFollower.Event] {
+            let pickup=AcousticInput.Pickup()
+            let stream=try AcousticInput.Stream(rate,polyphonic:poly)
+            let format=AVAudioFormat(standardFormatWithSampleRate:rate,channels:AVAudioChannelCount(inputs.count))!
+            let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:512)!
+            var events=[PitchFollower.Event]()
+            for offset in stride(from:0,to:inputs[0].count,by:512) {
+                let count=min(512,inputs[0].count-offset)
+                buffer.frameLength=AVAudioFrameCount(count)
+                for (index,signal) in inputs.enumerated() {
+                    signal.withUnsafeBufferPointer { samples in
+                        buffer.floatChannelData![index].update(from:samples.baseAddress!+offset,count:count)
+                    }
+                }
+                let audio=pickup.copy(buffer)
+                events+=stream.feed(audio,start:Double(offset)/rate)
+            }
+            return events.filter{$0.velocity>0}
+        }
+        var failed=false
+        for poly in [false,true] {
+            let mono=try hear([right],poly)
+            let first=try hear([left,quiet],poly)
+            let second=try hear([quiet,right],poly)
+            let opposite=try hear([right,right.map{-$0}],poly)
+            let silence=try hear([quiet,quiet],poly)
+            print("Pickup",poly ? "chord":"single","mono",mono.map(\.key),"first",first.map(\.key),
+                  "second",second.map(\.key),"opposite",opposite.map(\.key),"silence",silence.map(\.key))
+            if mono.map(\.key) != [60] || first.map(\.key) != [60] || !silence.isEmpty ||
+                [second,opposite].contains(where:{$0.map(\.key) != [60] || $0.first?.stamp != mono.first?.stamp}) {
+                failed=true
+            }
+        }
+        guard !failed else {throw ImportError.bad("Lost or shifted piano input across microphone channels")}
     }
     private static func single(_ grand:Grand,bundled:Bool)throws {
         print("Single",grand.bank)

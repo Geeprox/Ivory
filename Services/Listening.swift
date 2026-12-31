@@ -171,7 +171,13 @@ final class AcousticInput {
     private let analysis=DispatchQueue(label:"studio.dailybits.Ivory.pitch",qos:.userInitiated)
     private var generation=0
     private var observer:NSObjectProtocol?
-    private final class Stream {
+    final class Pickup {
+        func copy(_ buffer:AVAudioPCMBuffer)->[Float] {
+            guard let samples=buffer.floatChannelData?[0],buffer.frameLength>0 else {return []}
+            return Array(UnsafeBufferPointer(start:samples,count:Int(buffer.frameLength)))
+        }
+    }
+    final class Stream {
         var detector:PitchFollower
         let chords:ChordFollower?
         init(_ rate:Double,polyphonic:Bool)throws {
@@ -197,9 +203,10 @@ final class AcousticInput {
         guard format.channelCount>0,(8000...192000).contains(format.sampleRate),format.commonFormat == .pcmFormatFloat32,
               !format.isInterleaved else {throw ImportError.bad("没有可用的麦克风输入。请在系统声音设置中选好设备。")}
         let stream=try Stream(format.sampleRate,polyphonic:polyphonic)
+        let pickup=Pickup()
         input.installTap(onBus:0,bufferSize:512,format:nil){[weak self] buffer,when in
-            guard let samples=buffer.floatChannelData?[0],buffer.frameLength>0 else {return}
-            let copy=Array(UnsafeBufferPointer(start:samples,count:Int(buffer.frameLength)))
+            let copy=pickup.copy(buffer)
+            guard !copy.isEmpty else {return}
             let stamp=when.isHostTimeValid ? AVAudioTime.seconds(forHostTime:when.hostTime):CACurrentMediaTime()-Double(copy.count)/format.sampleRate
             self?.analysis.async { [weak self] in
                 let found=stream.feed(copy,start:stamp)
