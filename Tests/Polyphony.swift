@@ -74,7 +74,7 @@ enum Polyphony {
             print(errors.joined(separator:"\n"))
             let heldOut=bank == .steinway || bank == .garage
             guard tp >= (heldOut ? 45:54),fp <= (heldOut ? 10:4),
-                  exact >= (heldOut ? 10:16),(1...175).contains(delay) else {
+                  exact >= (bank == .steinway ? 13:heldOut ? 10:16),(1...175).contains(delay) else {
                 throw ImportError.bad("Polyphony attack regression on "+bank.rawValue)
             }
             let changes=[[48,52,55],[53,57,60],[53,57,60],[50,54,57],[55,59,62]]
@@ -111,6 +111,8 @@ enum Polyphony {
                 }
             }
             try sustained(piano)
+            try octavePairs(piano,reserve:reserve)
+            if bundled {try octavePairs(piano,reserve:true)}
         }
         let quiet=ChordFollower(rate:48000)!
         precondition(quiet.feed([Float](repeating:0,count:96000),start:0).isEmpty)
@@ -165,7 +167,9 @@ enum Polyphony {
         var errors:Int {missing+extra}
         var p95:Int {delays.sorted().dropFirst(delays.count*95/100).first ?? -1}
 
-        mutating func listen(_ input:[Float],rate:Double,keys:[Strike])throws {
+        @discardableResult
+        mutating func listen(_ input:[Float],rate:Double,keys:[Strike])throws->[PitchFollower.Event] {
+            var hits=[PitchFollower.Event]()
             guard let detector=ChordFollower(rate:rate) else {throw ImportError.bad("No chord detector")}
             var pending=keys
             var previous=[Int:Double]()
@@ -181,6 +185,7 @@ enum Polyphony {
                     }
                     previous[e.key]=e.stamp
                     guard e.velocity>0 else {continue}
+                    hits.append(e)
                     guard let j=pending.firstIndex(where:{$0.key==e.key && abs(e.stamp-$0.time)<=0.09}) else {
                         extra+=1
                         continue
@@ -191,8 +196,111 @@ enum Polyphony {
             }
             missing+=pending.count
             if errors==before {exact+=1}
+            return hits
         }
     }
+    private static func play(_ piano:Grand,keys:[Strike],pedal:Bool)->[Float] {
+        piano.reset()
+        var pcm=[Float]()
+        func render(to t:Double) {
+            let count=Int((t*44100).rounded())-pcm.count
+            guard count>0 else {return}
+            var l=[Float](repeating:0,count:count),r=l
+            ivoryRender(piano.piano,&l,&r,Int32(count))
+            for j in l.indices {pcm.append((l[j]+r[j])*0.21)}
+        }
+        let events=keys.enumerated().flatMap{id,n in [(n.time,id,n.level),(n.time+n.length,id,0)]}
+        let end=events.map(\.0).max()!
+        for (t,id,v) in events.sorted(by:{($0.0,$0.1)<($1.0,$1.1)}) {
+            render(to:t)
+            piano.play(id,keys[id].key,v)
+            if pedal && id==0 && v>0 {piano.pedal(127)}
+        }
+        render(to:end+0.13)
+        piano.pedal(0)
+        render(to:end+0.47)
+        return pcm
+    }
+
+    private static func resample(_ pcm:[Float])->[Float] {
+        (0..<Int(Double(pcm.count-1)*48000/44100)).map {j in
+            let x=Double(j)*44100/48000,k=Int(x)
+            return pcm[k]+Float(x-Double(k))*(pcm[k+1]-pcm[k])
+        }
+    }
+
+    private static func reflected(_ dry:[Float])->[Float] {
+        var result=dry
+        var rng:UInt32=891
+        for i in dry.indices {
+            rng=1664525 &* rng &+ 1013904223
+            var sample=dry[i]
+            if i>=331 {sample+=0.30*dry[i-331]}
+            if i>=892 {sample-=0.18*dry[i-892]}
+            if i>=1773 {sample+=0.10*dry[i-1773]}
+            result[i]=0.46*sample+0.0008*(Float(rng)/Float(UInt32.max)-0.5)
+        }
+        return result
+    }
+
+    private static func octavePairs(_ piano:Grand,reserve:Bool)throws {
+        let roots=reserve ? [37,42,48,53,57,63]:[36,40,45,50,55,60]
+        var tally=Tally()
+        var missed=0,phantom=0,correct=0,clean=0
+        for (index,root) in roots.enumerated() {
+            for upper in [false,true] {
+                for pedal in [false,true] {
+                    let t=0.54+Double(index%3)*0.073
+                    let quiet=Strike(key:upper ? root+12:root,time:t+0.009,level:54+index*3,length:0.32)
+                    let chord=[
+                        Strike(key:upper ? root:root+12,time:0.19,level:94,length:pedal ? 0.24:t+0.05),
+                        Strike(key:root+(reserve ? 3:4),time:t,level:77,length:0.36),
+                        Strike(key:root+7,time:t+0.004,level:72,length:0.35)
+                    ]
+                    var heard=[Bool]()
+                    var unique=true
+                    for added in [false,true] {
+                        let keys=added ? chord+[quiet]:chord
+                        let pcm=play(piano,keys:keys,pedal:pedal)
+                        let input=reserve ? resample(reflected(pcm)):pcm
+                        let hits=try tally.listen(input,rate:reserve ? 48000:44100,keys:keys)
+                        let target=hits.filter{$0.key==quiet.key}
+                        if target.count != (added ? 1:0) {unique=false}
+                        heard.append(target.contains{abs($0.stamp-quiet.time)<=0.09})
+                    }
+                    if heard[0] {phantom+=1}
+                    if !heard[1] {missed+=1}
+                    if !heard[0] && heard[1] {
+                        correct+=1
+                        if unique {clean+=1}
+                    }
+                }
+            }
+        }
+        print("Pairs",piano.bank,reserve ? "reflected":"direct","keys",tally.notes,"errors",tally.errors,
+              "FP",tally.extra,"FN",tally.missing,"correct",correct,"phantom",phantom,"missed",missed,
+              "p95",tally.p95,"clean",clean)
+        guard tally.notes==168,tally.trials==48,(0...175).contains(tally.p95) else {
+            throw ImportError.bad("Incomplete or delayed octave detection on "+piano.bank.rawValue)
+        }
+        let limits:(errors:Int,correct:Int,clean:Int,phantom:Int)
+        switch (piano.bank,reserve) {
+        case (.salamander,false):limits=(24,18,16,0)
+        case (.modelB,false):limits=(42,14,12,1)
+        case (.studio,false):limits=(16,24,24,0)
+        case (.steinway,false):limits=(55,11,11,0)
+        case (.salamander,true):limits=(36,16,16,0)
+        case (.modelB,true):limits=(44,16,16,0)
+        case (.studio,true):limits=(16,24,24,0)
+        case (.steinway,true):limits=(40,9,9,0)
+        default:return
+        }
+        guard tally.errors<=limits.errors,
+              correct>=limits.correct,clean>=limits.clean,phantom<=limits.phantom else {
+            throw ImportError.bad("Weak octave or false attack on "+piano.bank.rawValue)
+        }
+    }
+
     private static func exercises(_ piano:Grand,reserve:Bool)throws {
         let roots=reserve ? [38,43,49,52,58,64]:[36,41,46,51,56,61]
         var total=Tally()
@@ -227,29 +335,8 @@ enum Polyphony {
                         }
                     }
                 }
-                piano.reset()
-                var pcm=[Float]()
-                func render(to t:Double) {
-                    let count=Int((t*44100).rounded())-pcm.count
-                    guard count>0 else {return}
-                    var l=[Float](repeating:0,count:count),r=l
-                    ivoryRender(piano.piano,&l,&r,Int32(count))
-                    for j in l.indices {pcm.append((l[j]+r[j])*0.21)}
-                }
-                let events=keys.enumerated().flatMap{id,n in [(n.time,id,n.level),(n.time+n.length,id,0)]}
-                let end=events.map(\.0).max()!
-                for (t,id,v) in events.sorted(by:{($0.0,$0.1)<($1.0,$1.1)}) {
-                    render(to:t)
-                    piano.play(id,keys[id].key,v)
-                    if test=="pedal" && id==0 && v>0 {piano.pedal(127)}
-                }
-                render(to:end+0.13)
-                piano.pedal(0)
-                render(to:end+0.47)
-                let other=(0..<Int(Double(pcm.count-1)*48000/44100)).map {j in
-                    let x=Double(j)*44100/48000,k=Int(x)
-                    return pcm[k]+Float(x-Double(k))*(pcm[k+1]-pcm[k])
-                }
+                let pcm=play(piano,keys:keys,pedal:test=="pedal")
+                let other=resample(pcm)
                 try tally.listen(pcm,rate:44100,keys:keys)
                 try tally.listen(other,rate:48000,keys:keys)
             }
@@ -266,10 +353,10 @@ enum Polyphony {
         }
         let limits:(errors:Int,extra:Int,octaves:Int,repeated:Int,dry:Int,pedal:Int)
         switch (piano.bank,reserve) {
-        case (.salamander,false):limits=(132,32,31,30,23,72)
+        case (.salamander,false):limits=(100,26,31,30,12,56)
         case (.modelB,false):limits=(103,36,27,14,26,55)
         case (.studio,false):limits=(39,27,10,14,4,18)
-        case (.steinway,false):limits=(178,70,38,35,60,77)
+        case (.steinway,false):limits=(150,56,38,35,60,64)
         case (.salamander,true):limits=(113,31,30,20,25,58)
         case (.modelB,true):limits=(130,43,40,23,39,52)
         case (.studio,true):limits=(32,19,7,16,6,9)

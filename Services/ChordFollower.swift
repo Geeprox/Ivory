@@ -25,7 +25,7 @@ final class ChordFollower {
     private var samples:[Float],real=[Float](repeating:0,count:4096),imag=[Float](repeating:0,count:4096)
     private var head=0,step=0,sum:Float=0,phase=0,dc:Float=0
     private var previous:Float=0,strike = -1.0,noise:Float=0.00015
-    private var ringingKey:Int?
+    private var upperOctave:(key:Int,threshold:Float)?
     private var air:Float=0
     private var trebleRises=[Double]()
     private var history=[[Float]]()
@@ -34,7 +34,6 @@ final class ChordFollower {
     private struct Voice {
         var held=false
         var peak:Float=0
-        var beforeStrike:Float=0
         var pending = -1.0
         var score:Float=0
         var last = -1.0
@@ -161,23 +160,24 @@ final class ChordFollower {
             guard bin>=0,i+1<spectrum.count else {return 0}
             return spectrum[i]+(spectrum[i+1]-spectrum[i])*(bin-Float(i))
         }
-        // Two sounding notes may coincide with the second and third
-        // partials of a silent bass. Require its own fundamental as well.
+        let resolution=4096/Float(window.count)
+        // Adjacent semitones can lie inside one analysis band in the bass.
         for k in 0..<88 {
             let i=k*49
             let fundamental=input[i+1],side=max(input[i],input[i+2])
             let third=input[i+7],floor=input[i+4]-0.45
             let supported=result[k]>0.89 && third>floor && max(input[i+13],input[i+19])>floor
-            let narrow=positions[k*48+2]-positions[k*48+1]<4096/Float(window.count)
+            let narrow=positions[k*48+2]-positions[k*48+1]<resolution
             let risingBass=narrow && supported && floor>fundamental && attacks[k]>0.10
-            if risingBass ? fundamental<0.23 : fundamental<0.29 || (k>=15 && fundamental<side-0.055) {
+            let weak=fundamental<0.29 || (k>=15 && fundamental<side-0.055)
+            if fundamental<0.23 || (weak && !risingBass) {
                 result[k]=0
                 continue
             }
             if !voices[k].held, third>0.95, third>fundamental+0.15,
                k+19<result.count, result[k+19]>0.5 {
-                let z=positions[k*48+1],d=4096/Float(window.count)
-                if max(amplitude(z-d),amplitude(z+d))>=0.8*amplitude(z) {
+                let z=positions[k*48+1]
+                if max(amplitude(z-resolution),amplitude(z+resolution))>=0.8*amplitude(z) {
                     result[k]=0
                     continue
                 }
@@ -200,7 +200,11 @@ final class ChordFollower {
         let old=previousLevels.first ?? levels
         if t-strike<0.024 {
             let held=voices.indices.filter {voices[$0].held}
-            ringingKey=held.count==1 ? held.first:nil
+            upperOctave=nil
+            if held.count==1,let bass=held.first,bass+12<probability.count {
+                // At onset the analysis window still contains the ringing bass.
+                upperOctave=(bass+12,max(0.16,4*probability[bass+12]))
+            }
         }
         var active=0
         // A weak attack may not cause a broadband jump when another string
@@ -209,11 +213,12 @@ final class ChordFollower {
             var v=voices[k]
             if v.held {v.peak=max(v.peak,levels[k])}
             let confidence=probability[k]
-            if t-strike<0.024 {v.beforeStrike=confidence}
-            let softUpper=k>=12 && !v.held && ringingKey==k-12 && voices[k-12].held &&
-                voices[k-12].last>v.last && strike-voices[k-12].last>0.18 &&
-                t-strike>=0.05 && t-strike<0.155 &&
-                confidence>max(0.16,4*v.beforeStrike) && oddAttack[k]
+            var softUpper=false
+            if let upperOctave,k==upperOctave.key,!v.held,oddAttack[k],
+               t-strike>=0.05,t-strike<0.155,confidence>upperOctave.threshold {
+                let bass=voices[k-12]
+                softUpper=bass.held && bass.last>v.last && strike-bass.last>0.18
+            }
             if (confidence>0.5 || softUpper) && levels[k]>0.0007 {
                 active+=1
                 let novel=levels[k]>max(0.0016,old[k]*2.4,top*0.065)
@@ -264,7 +269,8 @@ final class ChordFollower {
                     needsTreble=levels[k]<=max(top*0.75,v.peak*0.25)
                     if at-v.last>0.18 {onset=at}
                 }
-                if v.held && fresh && repeated && !local && onset != nil && levels[k]<old[k]*1.25,let spectrum=history.last,
+                // Shared partials alone cannot establish a second strike.
+                if v.held,fresh,repeated,!local,onset != nil,levels[k]<old[k]*1.25,let spectrum=history.last,
                    let (trough,reference)=zip(previousLevels.reversed(),history.dropLast().reversed())
                        .min(by:{$0.0[k]<$1.0[k]}) {
                     let others=probability.indices.filter { q in
