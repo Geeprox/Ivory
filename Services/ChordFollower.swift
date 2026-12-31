@@ -28,6 +28,7 @@ final class ChordFollower {
     private var air:Float=0
     private var history=[[Float]]()
     private var attacks=[Float](repeating:0,count:88)
+    private var oddAttack=[Bool](repeating:false,count:88)
     private struct Voice {
         var held=false
         var pending = -1.0
@@ -115,18 +116,25 @@ final class ChordFollower {
         var input=[Float](repeating:0,count:88*49)
         for k in 0..<88 {
             var level:Float=0,flux:Float=0,partials:Float=0
+            var oddFlux:Float=0,oddLevel:Float=0
             for j in 0..<48 {
                 let z=positions[k*48+j],i=Int(z)
                 guard i+1<spectrum.count else {continue}
                 let value=spectrum[i]+(spectrum[i+1]-spectrum[i])*(z-Float(i))
                 input[k*49+j]=log1pf(80*value/peak)/logf(81)
                 if j%3==1 && j<9 {level+=value}
+                if j%6==1 && j<21,let previous {
+                    let prior=previous[i]+(previous[i+1]-previous[i])*(z-Float(i))
+                    oddLevel+=value
+                    oddFlux+=max(0,value-prior)
+                }
                 if j%3==1,j>=3,j<=22 {
                     partials+=value
                     flux+=max(0,value-1.3*(previous?[i] ?? 0))
                 }
             }
             attacks[k]=flux/max(0.018*peak,partials)
+            oddAttack[k]=previous==nil || oddFlux>0.10*max(0.018*peak,oddLevel)
             input[k*49+48]=Float(k)/87
             levels[k]=level*4/Float(window.count)
         }
@@ -173,10 +181,21 @@ final class ChordFollower {
                 let fresh=t-strike>=0.098 && t-strike<0.155 && strike>v.last+0.136
                 let local=v.pending>v.last+0.14 && t-v.pending<0.15
                 let repeated=fresh && attacks[k]>0.37 && levels[k]>old[k]*1.04 && levels[k]>top*0.12
+                let ringing=v.last>=0 && old[k]>0.0007
+                var onset:Double?
                 if v.stable>=3 && (fresh || local && v.stable>=4) &&
                     (v.score/Float(v.stable)>0.66 || confidence>0.89) &&
-                    (!v.held || local || repeated) && t-v.last>0.18 {
-                    let at=fresh ? strike:v.pending
+                    (!v.held || local || repeated) && t-v.last>0.18 && (!ringing || oddAttack[k]) {
+                    onset=fresh ? strike:v.pending
+                } else if v.held && v.stable>=3 && confidence>0.90 && levels[k]>max(0.0016,top*0.35),
+                          let dip=previousLevels.indices.min(by:{previousLevels[$0][k]<previousLevels[$1][k]}),
+                          dip>0 && previousLevels.count-dip>=2,
+                          min(old[k],levels[k])>previousLevels[dip][k]*1.45 {
+                    let delay=(previousLevels.count-dip)*hop+window.count/2
+                    let at=t-Double(delay*divisor)/rate
+                    if at-v.last>0.18 {onset=at}
+                }
+                if let at=onset {
                     if v.held {events.append(Event(key:k+21,velocity:0,stamp:at))}
                     let velocity=min(116,max(32,Int(89+19*log10(levels[k]/0.04))))
                     events.append(Event(key:k+21,velocity:velocity,stamp:at))

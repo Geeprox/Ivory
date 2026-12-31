@@ -30,6 +30,7 @@ enum Polyphony {
                     [60],[65],[38,45,53,62],[55,62,67],[53,60,69]]
         for bank in banks where bank.available {
             guard let piano=Grand.select(bank,reusing:grand),piano.bank==bank else {fatalError("Missing test bank")}
+            try exercises(piano)
             var tp=0,fp=0,fn=0,exact=0,delays=[Int]()
             var errors=[String]()
             for (j,keys) in shapes.enumerated() {
@@ -107,6 +108,7 @@ enum Polyphony {
                     throw ImportError.bad("Successive chords regression on "+bank.rawValue)
                 }
             }
+            try sustained(piano)
         }
         let quiet=ChordFollower(rate:48000)!
         precondition(quiet.feed([Float](repeating:0,count:96000),start:0).isEmpty)
@@ -116,5 +118,136 @@ enum Polyphony {
             return (Float(rng)/Float(UInt32.max)-0.5)*0.008
         }
         guard quiet.feed(noise,start:2).isEmpty else {throw ImportError.bad("Detected notes in noise")}
+    }
+
+    private static func sustained(_ piano:Grand)throws {
+        var late=0
+        for root in stride(from:36,through:76,by:5) {
+            piano.reset()
+            guard let detector=ChordFollower(rate:44100) else {throw ImportError.bad("No chord detector")}
+            var frame=0
+            func listen(_ count:Int) {
+                var left=[Float](repeating:0,count:count),right=left
+                ivoryRender(piano.piano,&left,&right,Int32(count))
+                for j in left.indices {left[j]=(left[j]+right[j])*0.21}
+                for e in detector.feed(left,start:Double(frame)/44100) where e.velocity>0 && e.stamp>0.42 {
+                    print("Late",piano.bank,root,e.key,e.stamp)
+                    late+=1
+                }
+                frame+=count
+            }
+            listen(8820)
+            piano.play(0,root,82)
+            if root.isMultiple(of:2) {piano.pedal(127)}
+            listen(88200)
+            piano.play(0,root,0)
+            listen(44100)
+            piano.pedal(0)
+            listen(22050)
+        }
+        print("Sustained",piano.bank,"late attacks",late)
+    }
+
+    private struct Strike {
+        let key:Int
+        let time:Double
+        let level:Int
+        let length:Double
+    }
+    private struct Tally {
+        var notes=0,missing=0,extra=0,exact=0,trials=0
+        var delays=[Int]()
+        var errors:Int {missing+extra}
+        var p95:Int {delays.sorted().dropFirst(delays.count*95/100).first ?? -1}
+
+        mutating func listen(_ input:[Float],rate:Double,keys:[Strike])throws {
+            guard let detector=ChordFollower(rate:rate) else {throw ImportError.bad("No chord detector")}
+            var pending=keys
+            let before=errors
+            notes+=keys.count
+            trials+=1
+            for i in stride(from:0,to:input.count,by:512) {
+                let end=min(i+512,input.count)
+                let block=Array(input[i..<end])
+                for e in detector.feed(block,start:Double(i)/rate) where e.velocity>0 {
+                    guard let j=pending.firstIndex(where:{$0.key==e.key && abs(e.stamp-$0.time)<=0.09}) else {
+                        extra+=1
+                        continue
+                    }
+                    let expected=pending.remove(at:j)
+                    delays.append(Int(((Double(end)/rate-expected.time)*1000).rounded()))
+                }
+            }
+            missing+=pending.count
+            if errors==before {exact+=1}
+        }
+    }
+    private static func exercises(_ piano:Grand)throws {
+        let reserve=ProcessInfo.processInfo.environment["IVORY_LISTENER_HOLDOUT"]=="1"
+        let roots=reserve ? [38,43,49,52,58,64]:[36,41,46,51,56,61]
+        var total=Tally()
+        for test in ["octaves","repeated","dry","pedal"] {
+            var tally=Tally()
+            for (i,root) in roots.enumerated() {
+                let loud=reserve ? 92:86,soft=reserve ? 63:56
+                let low=i%2==0 ? loud:soft,high=i%2==0 ? soft:loud
+                let step=reserve ? 0.37:0.42
+                var keys=[Strike]()
+                func add(_ interval:Int,_ time:Double,_ velocity:Int,_ duration:Double) {
+                    keys.append(Strike(key:root+interval,time:0.21+time,level:velocity,length:duration))
+                }
+                switch test {
+                case "octaves":
+                    add(0,0,low,step*1.7)
+                    add(12,step,high,step*0.65)
+                    add(0,2*step,low,step*0.7)
+                    add(12,2*step,high,step*0.7)
+                    add(12,3*step,high,step*1.8)
+                    add(0,4*step,low,step*0.65)
+                case "repeated":
+                    let spacing=reserve ? 0.27:0.295
+                    for j in 0..<4 {add(0,Double(j)*spacing,j%2==0 ? high:low,spacing*0.67)}
+                default:
+                    let shape=reserve ? [0,3,7]:[0,4,7]
+                    for (j,chord) in [shape,[0,5,9],[0,5,9],shape].enumerated() {
+                        for (n,k) in chord.enumerated() {
+                            let roll=Double(i%3)*Double(n)*0.006
+                            add(k,Double(j)*step+roll,n==0 ? low:n==1 ? 74:high,step*0.73)
+                        }
+                    }
+                }
+                piano.reset()
+                var pcm=[Float]()
+                func render(to t:Double) {
+                    let count=Int((t*44100).rounded())-pcm.count
+                    guard count>0 else {return}
+                    var l=[Float](repeating:0,count:count),r=l
+                    ivoryRender(piano.piano,&l,&r,Int32(count))
+                    for j in l.indices {pcm.append((l[j]+r[j])*0.21)}
+                }
+                let events=keys.enumerated().flatMap{id,n in [(n.time,id,n.level),(n.time+n.length,id,0)]}
+                let end=events.map(\.0).max()!
+                for (t,id,v) in events.sorted(by:{($0.0,$0.1)<($1.0,$1.1)}) {
+                    render(to:t)
+                    piano.play(id,keys[id].key,v)
+                    if test=="pedal" && id==0 && v>0 {piano.pedal(127)}
+                }
+                render(to:end+0.13)
+                piano.pedal(0)
+                render(to:end+0.47)
+                let other=(0..<Int(Double(pcm.count-1)*48000/44100)).map {j in
+                    let x=Double(j)*44100/48000,k=Int(x)
+                    return pcm[k]+Float(x-Double(k))*(pcm[k+1]-pcm[k])
+                }
+                try tally.listen(pcm,rate:44100,keys:keys)
+                try tally.listen(other,rate:48000,keys:keys)
+            }
+            total.notes+=tally.notes;total.extra+=tally.extra;total.missing+=tally.missing
+            total.exact+=tally.exact;total.trials+=tally.trials;total.delays+=tally.delays
+            print("Attacks",piano.bank,test,"keys",tally.notes,"FP",tally.extra,"FN",tally.missing,
+                  "exact",tally.exact,"/",tally.trials,"p95",tally.p95)
+        }
+        print("Listening",piano.bank,"keys",total.notes,"errors",total.errors,"FP",total.extra,
+              "FN",total.missing,"complete",total.exact,"/",total.trials,"p95",total.p95)
     }
 }
