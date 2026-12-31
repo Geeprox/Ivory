@@ -5,7 +5,7 @@ import sys
 import numpy as np
 from scipy.fft import rfft, rfftfreq
 from scipy.io import wavfile
-from scipy.ndimage import minimum_filter1d
+from scipy.ndimage import maximum_filter1d, minimum_filter1d
 
 
 def load(root, name):
@@ -224,7 +224,32 @@ def ringing(pcm):
     return spectrum(pcm)[0].max(axis=0)
 
 
-def tonal_change(left,right):
+def tail_change(stronger,weaker,hz,attacks):
+    windows=np.lib.stride_tricks.sliding_window_view
+    level=windows(stronger,9,axis=0)[:,:,4:].min(axis=-1)
+    gap=windows(np.maximum(stronger,-48)-np.maximum(weaker,-48),9,axis=0)
+    early=gap[:,:,:2].max(axis=-1)
+    late=gap[:,:,4:].min(axis=-1)
+    peak=level==maximum_filter1d(level,5,axis=1)
+    change=np.where((level>-24) & peak,late-np.maximum(0,early),0)
+    # A new strike can change the balance of its own partials. Keep
+    # monitoring other pitches even under a moving accompaniment.
+    keys={}
+    for start,pitch in attacks:
+        if pitch not in keys:
+            root=440*2**((pitch-69)/12)
+            harmonic=np.maximum(1,np.rint(hz/root))
+            keys[pitch]=np.flatnonzero(np.abs(hz-root*harmonic)<=8+.012*hz)
+        i=int(np.ceil(start*10-1e-6))
+        change[max(0,i-6):max(0,i),keys[pitch]]=0
+    index,key=np.unravel_index(change.argmax(),change.shape)
+    if change[index,key]<=0:
+        return None
+    return dict(changeDB=float(change[index,key]),start=float((index+4)/10),
+                frequencyHz=int(hz[key]))
+
+
+def tonal_change(left,right,attacks=()):
     # A louder peak elsewhere in the song can mask a new whistle or
     # a fading bass. Compare each aligned second as well as the maxima.
     before,a,old,hz=spectrum(left)
@@ -244,7 +269,10 @@ def tonal_change(left,right):
         index,key=np.unravel_index(region.argmax(),region.shape)
         local[name]=dict(increaseDB=float(max(0,region[index,key])),start=float(index/10),
                          frequencyHz=int(hz[indices][key]))
+    bass=hz<200
     return dict(sustainedPeakChangeDB=dict(zip(names,delta.tolist())),
+                tailLoss=tail_change(old,new,hz,attacks),
+                bassBuildup=tail_change(new[:,bass],old[:,bass],hz[bass],attacks),
                 localPeakChange=local,bodyChangeDB=float(b[0]-a[0]),
                 brightnessChangeDB=float((b[1]-b[0])-(a[1]-a[0])))
 
@@ -270,6 +298,9 @@ def regressions(row, same_take=False):
         for band,peak in row.get("localPeakChange",{}).items():
             if peak["increaseDB"]>1.5:
                 failed.append(f"{band} local peak +{peak['increaseDB']:.2f} dB at {peak['start']:.1f}s")
+        for key in ("tailLoss","bassBuildup"):
+            if (issue:=row.get(key)) and issue["changeDB"]>1.5:
+                failed.append(f"{key} {issue['changeDB']:.2f} dB at {issue['start']:.1f}s, {issue['frequencyHz']} Hz")
         if row.get("bodyChangeDB",0)<-.5:
             failed.append("reduced low-register body")
         if not -1.5 <= row.get("brightnessChangeDB",0) <= .5:
@@ -306,8 +337,9 @@ if __name__ == "__main__":
     results=[]
     for name in paths:
         row=compare(a,b,name,None if name.startswith("right/") else reference)
-        if paired:
-            row.update(tonal_change(load(a,name)[2],load(b,name)[2]))
+        if same_take:
+            _,notes,old=load(a,name)
+            row.update(tonal_change(old,load(b,name)[2],notes[:,[5,1]]))
         results.append(row)
     print(json.dumps(results,indent=2,allow_nan=False))
     if guard:

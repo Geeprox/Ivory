@@ -107,6 +107,8 @@ IVORY_COACH_DEBUG=1 ./script/build_and_run.sh --coach
 
 对照实机播放时，先固定音源、双手编排、速度、踏板、总音量与空间效果。录取系统输出，另用同一套演奏数据从曲首离线渲染。命令行导出的干声需要补上相同的混响与增益，保留前文让混响建立，再统一采样率。用双声道相关性对齐整段，分窗检查时差，避免逐窗重新对齐掩盖跳音。先比较原始电平和目标频段，试听副本再施加共同增益。系统回录无法检查扬声器与房间声学。
 
+`--same-take` 和 `--paired` 同时检查余音。对每个持续的频谱峰，扣除起始 350 毫秒已有的电平差。在随后的 650 毫秒内，若持续损失超过 1.5 dB，或 200 Hz 以下持续增加超过 1.5 dB，报告时间与频率。检测会避开同一频率附近的新触键及其泛音，继续检查其他声部。多个声部共享泛音时仍需听辨。
+
 若默认虚拟设备向显示器原样转发声音，系统回录可能同时收到转发前后两路。先确认系统提示音输出正是同一台显示器、音量由显示器控制且未静音。可用 `IVORY_VERIFY_DISPLAY=当前显示器的数字设备ID ./script/build_and_run.sh --reopen` 让这次验证的播放队列直连该设备。只接受没有输入通道的 HDMI 或 DisplayPort 显示器。验证完再执行不带该变量的 `--reopen` 恢复普通播放。此选项不会改变系统默认设备或音量。
 
 改动演奏引擎后，使用同一组本地 MIDI 验证整曲。分别指定不同的 `IVORY_TASK`，运行 `./script/build_and_run.sh --piano-render e057893 modelB --paired` 和 `./script/build_and_run.sh --piano-render live modelB --paired`，在末尾附加相同的文件路径。用带 NumPy 和 SciPy 的 Python 执行 `python3 -IB Tests/ComparePhrasing.py --paired 旧任务目录/work 新任务目录/work`，一次比较双手和独立右手。要求音符、力度、时序与踏板完全一致，并检查局部跳变、长音衰减和长乐句强弱。踏板修复等改变输入的实验应另做对照。用 `IVORY_TIMED=1 ./script/build_and_run.sh --motion --strict` 加相同的路径检查逐帧动作。

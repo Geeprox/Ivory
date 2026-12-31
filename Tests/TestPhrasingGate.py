@@ -4,10 +4,11 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
-from ComparePhrasing import regressions, ringing, tonal_change
+from ComparePhrasing import compare, regressions, ringing, tonal_change
 
 
 class PhrasingGate(unittest.TestCase):
@@ -49,6 +50,56 @@ class PhrasingGate(unittest.TestCase):
         dip=base.copy()
         dip[3*44100:3*44100+4410]*=.1
         self.assertLess(tonal_change(dip,base)["localPeakChange"]["treble"]["increaseDB"],.1)
+
+    def test_resonance_between_attack_and_release(self):
+        starts=np.r_[np.arange(41)*.125,6,7.625]
+        events=np.zeros((len(starts),12))
+        events[:,0]=np.arange(len(starts))
+        events[:,1]=69
+        events[(starts==5)|(starts==6),1]=64
+        events[:,4]=events[:,5]=starts
+        events[:,6]=events[:,7]=np.r_[starts[1:],7.75]
+        report=dict(melody=0,pedal=[[0,127],[round(7.5*44100),0]])
+        t=np.arange(8*44100)/44100
+        def tone(hz):
+            return np.sin(2*np.pi*hz*t)
+        age=t-starts[np.searchsorted(starts,t,side="right")-1]
+        music=(.26*tone(440)+.15*tone(264)+.055*tone(2440))*(.85+.25*np.sin(t*1.7))
+        music*=.75+.25*np.exp(-15*age)
+        accompaniment=np.arange(6.25,7.51,.25)
+        for onset in accompaniment:
+            elapsed=t-onset
+            music+=.03*tone(880)*np.exp(-20*np.maximum(0,elapsed))*((elapsed>=0)&(elapsed<.18))
+        attacks=np.vstack((events[:,[5,1]],[(onset,81) for onset in accompaniment]))
+        fade=(t>=6)*np.exp(-.42*np.maximum(t-6,0))
+        def chord(gain=1,loss=0,growth=0,length=.95,low=.02):
+            # The mask leaves the attack and last 35 ms intact.
+            mask=np.clip(np.minimum(t-6.3,6.3+length-t)*20,0,1)
+            previous=((t>=5)&(t<6))*np.exp(-.42*(t-5))
+            tail=.045*tone(672)*(previous+fade*gain*(1-mask*loss))+tone(112)*(low+mask*growth)
+            return np.column_stack((music+tail,music-tail)).astype("f")
+        base=chord()
+        def check(pcm,reference=base):
+            with patch("ComparePhrasing.load",side_effect=[(report,events,x) for x in (reference,pcm)]):
+                row=compare(None,None,"take.json")
+            row.update(tonal_change(reference,pcm,attacks))
+            return row
+        # A softer note from its onset keeps the same relative decay.
+        for good in (base,base*.5,chord(gain=.4),chord(loss=.9,growth=.02,length=.1)):
+            self.assertEqual(regressions(check(good),True),[])
+        for pcm,key,hz in ((chord(loss=.6),"tailLoss",672),(chord(growth=.016),"bassBuildup",112)):
+            with self.subTest(key=key):
+                row=check(pcm)
+                self.assertEqual(regressions(row),[])
+                self.assertTrue(regressions(row,True))
+                issue=row.pop(key)
+                self.assertAlmostEqual(issue["frequencyHz"],hz,delta=4)
+                self.assertTrue(6.3<=issue["start"]<=6.6)
+                self.assertEqual(regressions(row,True),[])
+        for low in (0,.002,.01):
+            row=check(chord(low=low,growth=.036-low),chord(low=low))
+            self.assertTrue(row["bassBuildup"])
+            self.assertTrue(regressions(row,True))
 
     @unittest.skipUnless(importlib.util.find_spec("mido"),"requires the MIDI importer")
     def test_incomplete_pedal_stream(self):
