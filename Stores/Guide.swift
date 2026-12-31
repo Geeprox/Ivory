@@ -302,11 +302,11 @@ extension Lesson {
         let touched = !keys.isEmpty && keys.allSatisfy{results.answered.contains($0.id)}
         let timed=plan.current.mode != .wait
         let foot=plan.current == .pedal || (timed && plan.steps.contains(.pedal))
-        let pass=finished && touched && mode==plan.current.mode && part==plan.current.part &&
+        let pass=finished && !results.acoustic && touched && mode==plan.current.mode && part==plan.current.part &&
             results.wrong+results.missed==0 && (!timed || review.steady) &&
             (!foot || (pedalMode == .manual && pedalHits>0 && pedalMisses==0))
         route?.success=pass
-        if pass && plan.current == .memory && !results.acoustic && !results.interrupted {
+        if pass && plan.current == .memory && !results.interrupted {
             mastered.insert(lessonKey(plan))
             store?.set(Array(mastered),forKey:"masteredPhrases")
         }

@@ -349,16 +349,23 @@ struct ContentView:View {
 struct PracticePrompt:View {
     let lesson:Lesson
     var body:some View {
+        let acoustic=lesson.results.acoustic || lesson.micLive
         HStack(spacing:12){
             if lesson.countIn>0 {
                 Text("准备  ·  \(lesson.countIn)").monospacedDigit()
+            } else if lesson.playing && lesson.memory {
+                Text("凭记忆弹奏")
             } else if let event=lesson.pedalTarget {
                 if lesson.route?.current == .pedal,let note=lesson.targets.last(where:{$0.start<=event.time && $0.end>event.time}) {
                     Text("按住 "+note.label)
                 }
                 Text(event.down ? "踩下右踏板  ·  按住 ⇧":"抬起右踏板  ·  松开 ⇧")
             } else if let cue=lesson.waiting {
-                if let tip=lesson.atDifficultSpot ?? lesson.turnTip(cue) {Text(tip).foregroundStyle(.secondary)}
+                if lesson.micLive && cue.pitches.count>1 {
+                    Text("和弦可以逐音弹").foregroundStyle(.secondary)
+                } else if let tip=(acoustic ? nil:lesson.atDifficultSpot) ?? lesson.turnTip(cue) {
+                    Text(tip).foregroundStyle(.secondary)
+                }
                 ForEach(cue.notes) {n in
                     let finger = !lesson.showsFingerNumbers || lesson.motion?.limitedNotes.contains(n.id)==true ? "":" \(n.finger) 指"
                     Text("\(n.left ? "左":"右")手\(finger)  \(n.label)").foregroundStyle(n.left ? Color.frost:.champagne)
@@ -368,12 +375,12 @@ struct PracticePrompt:View {
                     Text("键盘 "+hint).font(.system(size:12,weight:.medium,design:.rounded))
                         .padding(.horizontal,7).padding(.vertical,3).background(.white.opacity(0.1),in:RoundedRectangle(cornerRadius:5))
                 }
-            } else if lesson.playing,let exercise=lesson.exercise,exercise.step == .drill {
+            } else if lesson.playing,!acoustic,let exercise=lesson.exercise,exercise.step == .drill {
                 Text(exercise.prompt)
             } else if lesson.playing {
-                Text(lesson.memory ? "凭记忆弹奏":lesson.reducingHints ? "跟着色条弹":lesson.results.last.isEmpty ? "跟随光点落键":lesson.results.last)
+                Text(lesson.reducingHints ? "跟着色条弹":acoustic || lesson.results.last.isEmpty ? "跟随光点落键":lesson.results.last)
             } else {Text(lesson.segment?.retest==true && lesson.memory ? "复测 · 按空格，听两拍再弹":"按空格开始")}
-            if let p=lesson.mistake,lesson.mode == .wait {Text("刚才是 \(Keys.name(p))").foregroundStyle(.orange)}
+            if !acoustic,let p=lesson.mistake,lesson.mode == .wait {Text("刚才是 \(Keys.name(p))").foregroundStyle(.orange)}
         }.font(.system(size:14,weight:.medium)).padding(.horizontal,18).frame(height:37).background(.black.opacity(0.82),in:Capsule())
             .accessibilityElement(children:.combine)
     }

@@ -93,11 +93,17 @@ extension Lesson {
         replayProgress=0;replayCursor=0
         playbackTrack=ReviewTrack([])
     }
-    func listen(_ kind:Listen) {
+    func listen(_ kind:Listen,point:Review.Point?=nil) {
         let old=listening
         stopReplay()
         guard ready,old != kind,report,!playing,!review.points.isEmpty else {return}
-        if kind.paired {
+        if kind == .check {
+            guard results.acoustic,let selected=point ?? review.focus,selected.heard != nil,
+                  let current=review.points.first(where:{$0.id==selected.id}),
+                  current.heard==selected.heard,current.cue.time==selected.cue.time,current.cue.pitches==selected.cue.pitches,
+                  let track=ReviewTrack(check:current.cue) else {return}
+            playbackTrack=track
+        } else if kind.paired {
             guard let comparison else {return}
             hearingExample=kind == .modelClip
             startClip(hearingExample ? comparison.model:comparison.player)

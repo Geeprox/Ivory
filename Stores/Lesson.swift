@@ -391,6 +391,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
             if oldValue != .auto || pedalMode != .manual {interruptTake()}
         }
     }
+    var directPedal:Bool {pedalMode == .manual && !micLive}
     var pedalPlan=PedalPlan()
     var harmony=HarmonyGuide()
     var pedalLevel=0
@@ -1075,6 +1076,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         guard results.total>0,results.total != savedCount else {return}
         rememberPosition()
         savedCount=results.total
+        guard !results.acoustic else {return}
         let record=Attempt(title:song.title,mark:startTime,end:time,mode:mode.rawValue,count:results.total,score:results.percent,
                            rate:rate,timingMS:results.meanError,focus:segmentName)
         sessions=Array(([record]+sessions).prefix(60))
@@ -1275,7 +1277,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
             advancePulse(t)
             if t<lower {return}
         }
-        if pedalMode == .manual && mode == .wait && pedalCursor<pedalPlan.events.count {
+        if directPedal && mode == .wait && pedalCursor<pedalPlan.events.count {
             let event=pedalPlan.events[pedalCursor]
             if event.time<=t && event.time<upper && (cueCursor>=cues.count || event.time<cues[cueCursor].time) {
                 t=event.time;pedalTarget=event;beatClock=now
@@ -1288,7 +1290,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         }
         if now-lastDraw>=1.0/90 || waiting != nil || pedalTarget != nil || t>=upper {time=t;lastDraw=now}
         updateDamper(t)
-        if pedalMode == .manual && (mode == .tempo || mode == .memory) {
+        if directPedal && (mode == .tempo || mode == .memory) {
             while pedalCursor<pedalPlan.events.count && pedalPlan.events[pedalCursor].time<upper &&
                     (pedalPlan.events[pedalCursor].time<t-0.18*rate || t>=upper) {
                 missPedal(pedalPlan.events[pedalCursor]);pedalCursor+=1

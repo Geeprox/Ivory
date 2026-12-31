@@ -103,12 +103,107 @@ import AVFoundation
               foot.pedalTarget==nil,foot.pedalMisses==0 else {
             throw ImportError.bad("Microphone guesses became grades or blocked a pedal lesson")
         }
+        guard mic.review.points.map(\.heard)==[[60],[72],[]],mic.review.focus?.number==2,
+              mic.comparison==nil,mic.review.maxSync==nil,mic.review.maxGap==nil else {
+            throw ImportError.bad("Acoustic pitch evidence lost or reported as precise performance")
+        }
+        try reportImage(mic,root,"hearing-octave")
+        mic.listen(.check)
+        guard mic.listening == .check,mic.playbackTrack.events.filter({$0.value>0}).map(\.pitch)==[60] else {
+            throw ImportError.bad("Single-note reference followed the guessed octave")
+        }
+        mic.listen(.player)
+        guard mic.listening == .player,mic.playbackTrack.events.filter({$0.value>0}).map(\.pitch)==[60,72] else {
+            throw ImportError.bad("Recognized notes replaced with the reference")
+        }
+        mic.stopReplay()
+        foot.mark=3.25;foot.tick()
+        guard foot.waiting?.pitches==[64],foot.pedalDue != nil else {
+            throw ImportError.bad("Pedal guidance failed to advance to the second note")
+        }
+        foot.pause()
+        let tempo=exercise(.pedal,.tempo,mic:true)
+        perform(tempo,extra:false)
+        guard tempo.review.finished,tempo.pedalHits+tempo.pedalMisses==0,tempo.results.pedalErrors.isEmpty else {
+            throw ImportError.bad("Scored unobservable pedal input")
+        }
+        let manual=exercise(.pedal,.wait,mic:false)
+        manual.mark=0.65;manual.tick();manual.key(60,80)
+        manual.mark=0.89;manual.tick()
+        guard manual.pedalTarget?.down==true else {throw ImportError.bad("Lost manual pedal exercise")}
+        manual.pedalInput(midi:127)
+        guard manual.pedalTarget==nil,manual.pedalHits==1 else {throw ImportError.bad("Pedal event not credited")}
+        manual.pause()
+        let route=exercise(.middle,.wait,mic:true)
+        route.route=LessonRoute(route.cues,pedal:false,title:"听琴")
+        for n in route.targets {
+            route.mark=n.start;route.tick()
+            route.key(n.pitch,72,stamp:CACurrentMediaTime(),acoustic:true)
+            route.key(n.pitch,0,stamp:CACurrentMediaTime(),acoustic:true)
+        }
+        route.mark=route.upper;route.beatClock=CACurrentMediaTime()-0.4;route.tick()
+        guard route.review.finished,route.route?.success==false,route.route?.next != nil else {
+            throw ImportError.bad("Acoustic route awarded mastery or lost manual navigation")
+        }
+        let duo=exercise(.together,.tempo,mic:true)
+        try checkListeningChord(duo,root)
+        guard try saved().isEmpty else {throw ImportError.bad("Stored microphone grades")}
         let midi=exercise(.middle,.tempo,mic:false)
         perform(midi,extra:true)
-        guard midi.review.focus?.issue == .pitch,try saved().count==1 else {
+        guard midi.review.focus?.issue == .pitch,midi.review.focus?.heard==nil,
+              try saved().map(\.score)==[25] else {
             throw ImportError.bad("MIDI feedback or score lost")
         }
+        let mixed=exercise(.middle,.tempo,mic:true)
+        let onset=mixed.beatClock+(0.65-mixed.mark)/mixed.rate
+        mixed.key(60,72,stamp:onset,acoustic:true)
+        mixed.micLive=false
+        mixed.key(60,0,stamp:onset+0.05,midi:true)
+        mixed.key(60,79,stamp:onset+0.09,midi:true)
+        mixed.openReport()
+        guard mixed.results.interrupted,mixed.review.points.count==1,mixed.review.focus?.heard==[60,60],
+              mixed.review.focus?.needsCheck==true,try saved().map(\.score)==[25] else {
+            throw ImportError.bad("An interrupted microphone take overwrote existing grades")
+        }
+        let silent=exercise(.middle,.tempo,mic:true)
+        silent.results.acoustic=true
+        silent.mark=silent.upper;silent.beatClock=CACurrentMediaTime()-0.4;silent.tick()
+        guard silent.review.finished,silent.review.points.count==3,
+              silent.review.points.allSatisfy({$0.heard==[]}),try saved().map(\.score)==[25] else {
+            throw ImportError.bad("Silence became an acoustic grade")
+        }
+        try reportImage(silent,root,"hearing-silence")
         print("PASS acoustic review, ungraded history, pedal guidance and MIDI scoring")
+    }
+    @MainActor static func checkListeningChord(_ app:Lesson,_ root:URL) throws {
+        guard let piano=Grand.select(.modelB),piano.bank == .modelB,
+              let ear=ChordFollower(rate:44100) else {throw ImportError.bad("Missing listening test instrument")}
+        let start=app.beatClock+(0.65-app.mark)/app.rate
+        piano.play(0,60,82)
+        for block in 0..<65 {
+            if block==30 {piano.play(0,60,0)}
+            var left=[Float](repeating:0,count:512),right=left
+            ivoryRender(piano.piano,&left,&right,512)
+            for j in left.indices {left[j]=(left[j]+right[j])*0.21}
+            for hit in ear.feed(left,start:start+Double(block*512)/44100) {
+                app.key(hit.key,hit.velocity,stamp:hit.stamp,acoustic:true)
+            }
+        }
+        app.mark=app.upper;app.beatClock=CACurrentMediaTime()-0.4;app.tick()
+        guard let first=app.review.focus,first.number==1,first.needsCheck,first.heard==[60],
+              first.issue==nil,app.review.maxSync==nil,app.review.maxGap==nil else {
+            throw ImportError.bad("Model B single key did not yield a partial octave to verify")
+        }
+        try reportImage(app,root,"hearing-chord")
+        app.listen(.check,point:first)
+        let hits=app.playbackTrack.events.filter{$0.value>0}
+        guard hits.count==4,hits[0].pitch==48,hits[1].pitch==60,hits[1].time>hits[0].time,
+              hits[2].time>hits[1].time,hits[2].time==hits[3].time,Set(hits.suffix(2).compactMap(\.pitch))==[48,60] else {
+            throw ImportError.bad("Expected bass, treble, then the written chord")
+        }
+        app.listen(.check,point:first)
+        guard app.listening==nil else {throw ImportError.bad("Check replay did not stop")}
+        print("PASS acoustic Model B to chord review and split-then-together reference")
     }
     @MainActor static func checkCoach(_ root:URL,phrasingOnly:Bool=false) throws {
         func student(_ study:Study,_ mode:Mode = .tempo)->Lesson {

@@ -61,7 +61,7 @@ extension Lesson {
     var pedalDue:PedalEvent? {
         guard pedalMode != .off && !original && !memory else {return nil}
         if let pedalTarget {return pedalTarget}
-        let manual=pedalMode == .manual && mode != .show
+        let manual=directPedal && mode != .show
         let points=manual ? pedalPlan.events:pedalPlan.cues
         let i=manual ? (playing ? pedalCursor:firstPedalAction(time)):pedalPlan.cueIndex(time)
         guard i<points.count,points[i].time<upper else {return nil}
@@ -86,7 +86,7 @@ extension Lesson {
         else {level=shiftPedal || mousePedal ? 127:midiPedal}
         if level != pedalLevel {
             pedalLevel=level
-            if ready && (!sequenced || pedalMode != .auto) {audio.pedal(level)}
+            if ready && !micLive && (!sequenced || pedalMode != .auto) {audio.pedal(level)}
             if playing && mode != .show {results.record(nil,level,at:stamp)}
         }
     }
@@ -108,13 +108,13 @@ extension Lesson {
         let t=mode == .wait ? time:mark+(stamp-beatClock)*rate
         updateDamper(t,stamp:stamp)
         let down=pedalLevel>=64
-        guard playing,pedalMode == .manual,old != down,mode != .show else {return}
+        guard playing,directPedal,old != down,mode != .show else {return}
         let evaluation=memory && pedalCursor<pedalPlan.events.count && pedalPlan.events[pedalCursor].time<upper ? pedalPlan.events[pedalCursor]:pedalDue
         if let due=evaluation,down==due.down,waiting==nil,
            pedalTarget != nil || abs(due.time-t)<(mode == .wait ? 0.09:0.18)*rate {
             pedalCursor+=1
             let teaching=song.study?.usesPedal==true || route?.current == .pedal
-            if teaching && !micLive,let note=targets.last(where:{$0.start<=due.time}),
+            if teaching,let note=targets.last(where:{$0.start<=due.time}),
                down || ((song.study == .change || route?.current == .pedal) && note.end>due.time),
                !targets.contains(where:{$0.start<=due.time && $0.end>due.time && pressed.contains($0.pitch) && results.answered.contains($0.id)}) {
                 pedalMisses+=1
@@ -127,7 +127,7 @@ extension Lesson {
         }
     }
     var studied:Bool {
-        guard let study=song.study,bassStudy?.needsChoice==nil,
+        guard let study=song.study,!results.acoustic,bassStudy?.needsChoice==nil,
               study != .harmonize || (bassStudy?.study == study && hasTwoHands),
               mode != .show,!loop,part == .both,results.wrong==0,results.missed==0,
               results.hits==song.notes.count else {return false}
@@ -135,7 +135,7 @@ extension Lesson {
     }
     func finishStudy() {
         guard testItem==nil else {return}
-        if let study=song.study,studied,segment==nil,review.finished,!results.interrupted,!results.acoustic {
+        if let study=song.study,studied,segment==nil,review.finished,!results.interrupted {
             if review.steady && review.expressionTip==nil && mode == .memory && rate>=1 {
                 independentStudies.insert(study.id)
                 store?.set(independentStudies.sorted(),forKey:"independentStudies")

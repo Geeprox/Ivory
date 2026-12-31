@@ -28,11 +28,11 @@ struct Report:View {
     private var point:Review.Point? {review.points.first{$0.id==(selected ?? lesson.comparison?.target ?? lesson.coaching?.target)} ?? review.focus}
     private var timed:Bool {lesson.mode == .tempo || lesson.memory}
     private var heading:String {
+        if take.acoustic {return "听琴回顾"}
         if !review.finished {return "这次练习"}
         if let plan=lesson.coaching {return plan.heading}
         if lesson.testResult==true {return (lesson.testItem?.kind == .read ? "视奏":"听后模仿")+"通过"}
         if take.hits+take.wrong==0 {return "还没收到按键"}
-        if take.acoustic {return "核对一下听到的音"}
         if !take.mistimed.isEmpty {return "跟着拍子再弹一遍"}
         if take.wrong+take.missed>0 {return "再听一遍这几个音"}
         if lesson.pedalMisses>0 {return "把落键和换踏连起来"}
@@ -73,7 +73,7 @@ struct Report:View {
         return VStack(alignment:.leading,spacing:17) {
             HStack(spacing:9) {
                 Text(lesson.song.displayTitle).truncationMode(.middle).lineLimit(1)
-                if let target,plan != nil || finding != nil {
+                if let target,take.acoustic || plan != nil || finding != nil {
                     Text("·   第 \(target.number) 组").fixedSize()
                 }
                 Spacer()
@@ -83,7 +83,13 @@ struct Report:View {
             VStack(alignment:.leading,spacing:6) {
                 Text(title)
                     .font(.system(size:20,weight:.semibold)).lineLimit(2)
-                if let finding {
+                if take.acoustic,let target {
+                    let heard=target.needsCheck ? "     "+target.detail:""
+                    Text("谱面  "+target.notes+heard)
+                        .font(.callout).foregroundStyle(Color.champagne).lineLimit(2)
+                    Text(target.cue.pitches.count>1 ? "先听单音，再听它们合在一起。":"先听这个音，再在琴上找一找。")
+                        .foregroundStyle(Color.milk)
+                } else if let finding {
                     if let change=finding.change {
                         Text(change).foregroundStyle(Color.champagne).monospacedDigit().font(.callout)
                     }
@@ -93,14 +99,18 @@ struct Report:View {
                     Text(plan.prompt).foregroundStyle(Color.milk).fixedSize(horizontal:false,vertical:true)
                 } else if let note=lesson.reviewNote {
                     Text(note).foregroundStyle(.secondary)
-                } else if take.acoustic {
-                    Text("麦克风识别仅供回听").foregroundStyle(.secondary)
                 }
             }
             if let pair,plan==nil || finding != nil {
                 ListeningStrip(lesson:lesson,pair:pair)
             }
-            if let plan {
+            if take.acoustic,let target {
+                HStack {
+                    play(.check,point:target)
+                    Spacer()
+                    Button("再弹一遍"){lesson.retry(lesson.mode)}.buttonStyle(.borderedProminent)
+                }.disabled(!lesson.ready).controlSize(.large)
+            } else if let plan {
                 if finding==nil {
                     let passage=review.points.filter{(pair?.span ?? plan.span).contains($0.id)}
                     FocusLine(points:passage,plan:plan,playTime:playTime(plan),
@@ -205,13 +215,18 @@ struct Report:View {
                 Text("开始练习后，在这里回听演奏。").foregroundStyle(.secondary)
                 if lesson.ready {actions}
             } else {
-                metrics.help(timed ? "起音偏差 ≤ 90 ms，双手相差 ≤ 70 ms，连奏空隙或重叠 ≤ 120 ms。"+transferNote:"找键时不评节拍和同步。")
+                if !take.acoustic {
+                    metrics.help(timed ? "起音偏差 ≤ 90 ms，双手相差 ≤ 70 ms，连奏空隙或重叠 ≤ 120 ms。"+transferNote:"找键时不评节拍和同步。")
+                }
                 if let point {
-                    NoteStrip(review:review,current:point.id,timed:timed){selected=$0}
+                    NoteStrip(review:review,current:point.id,timed:timed,acoustic:take.acoustic){id in
+                        if id != point.id && lesson.listening == .check {lesson.stopReplay()}
+                        selected=id
+                    }
                     detail(point)
                 }
                 listening
-                if let evidence=lesson.coaching?.evidence,!evidence.isEmpty {
+                if !take.acoustic,let evidence=lesson.coaching?.evidence,!evidence.isEmpty {
                     Text(evidence).foregroundStyle(Color.champagne)
                 }
                 Divider()
@@ -249,36 +264,45 @@ struct Report:View {
                 else {Text(Keys.position(point.cue.time)).monospacedDigit().foregroundStyle(.secondary)}
             }
             Text(point.detail).lineLimit(2).help(point.detail)
-                .foregroundStyle(point.priority>0 ? Color.orange:Color.milk)
+                .foregroundStyle(!take.acoustic && point.priority>0 ? Color.orange:Color.milk)
         }.frame(maxWidth:.infinity,minHeight:48,alignment:.topLeading)
     }
     private var listening:some View {
         HStack(spacing:12){
-            if lesson.comparison != nil {compare}
-            play(.player,label:lesson.comparison == nil ? nil:"整遍回放").disabled(!take.take.contains{$0.pitch != nil && $0.value>0})
-            play(.example,label:lesson.comparison == nil ? nil:"整遍示范")
-            if let plan=lesson.coaching {play(.focus,label:String(format:"短练 %g×",plan.rate))}
+            let canReplay=take.take.contains{$0.pitch != nil && $0.value>0}
+            if take.acoustic {
+                play(.check,point:point)
+                if canReplay {play(.player,label:"识别回放")}
+                play(.example,label:"整遍示范")
+            } else {
+                if lesson.comparison != nil {compare}
+                play(.player,label:lesson.comparison == nil ? nil:"整遍回放").disabled(!canReplay)
+                play(.example,label:lesson.comparison == nil ? nil:"整遍示范")
+                if let plan=lesson.coaching {play(.focus,label:String(format:"短练 %g×",plan.rate))}
+            }
             if lesson.isolatedPlayer != nil {play(.piano)}
             if lesson.listening != nil {
                 ProgressView(value:lesson.replayProgress).progressViewStyle(.linear).tint(Color.champagne)
             } else if lesson.comparison==nil {
                 Spacer()
-                Text("按键回放仅保留到下次练习").font(.caption).foregroundStyle(.secondary)
+                if !take.acoustic {Text("按键回放仅保留到下次练习").font(.caption).foregroundStyle(.secondary)}
             }
         }
     }
-    private func play(_ kind:Listen,label:String?=nil)->some View {
+    private func play(_ kind:Listen,label:String?=nil,point:Review.Point?=nil)->some View {
         let active=lesson.listening==kind
-        return Button{lesson.listen(kind)} label:{
+        return Button{lesson.listen(kind,point:point)} label:{
             Label(active ? "停止试听":label ?? kind.rawValue,systemImage:active ? "stop.fill":"play.fill")
                 .foregroundStyle(active ? Color.champagne:Color.milk)
-        }
+        }.disabled(!lesson.ready)
     }
     @ViewBuilder private var actions:some View {
         if let route=lesson.route {
             HStack(spacing:14) {
                 Button("回到乐曲"){lesson.leaveRoute()}
-                Text(route.success ? (route.next==nil ? "已独立背奏":"这一步已通过"):"再练一次 · "+route.current.rawValue).foregroundStyle(Color.champagne)
+                if !take.acoustic {
+                    Text(route.success ? (route.next==nil ? "已独立背奏":"这一步已通过"):"再练一次 · "+route.current.rawValue).foregroundStyle(Color.champagne)
+                }
                 Spacer()
                 Button("重练"){lesson.rehearse(route.current)}
                 if let next=route.next {
@@ -495,12 +519,12 @@ private struct FocusLine:View {
 }
 
 private struct NoteStrip:View {
-    let review:Review, current:Int, timed:Bool
+    let review:Review, current:Int, timed:Bool, acoustic:Bool
     let choose:(Int)->Void
     var body:some View {
         VStack(alignment:.leading,spacing:6) {
             HStack(spacing:10) {
-                Text(timed ? "上方偏早，下方偏晚":"每个落点").fontWeight(.medium)
+                Text(acoustic ? "○ 可再听":timed ? "上方偏早，下方偏晚":"每个落点").fontWeight(.medium)
                 Text("● 左手").foregroundStyle(Color.frost)
                 Text("● 右手").foregroundStyle(Color.champagne)
                 Spacer()
@@ -532,21 +556,25 @@ private struct NoteStrip:View {
         }
     }
     private func cell(_ pt:Review.Point)->some View {
-        VStack(spacing:4) {
-            Text("\(pt.number)").foregroundStyle(pt.priority>0 ? Color.orange:Color.secondary)
+        let flagged = !acoustic && pt.priority>0
+        return VStack(spacing:4) {
+            Text("\(pt.number)").foregroundStyle(flagged ? Color.orange:Color.secondary)
             ZStack {
-                Rectangle().fill(.white.opacity(0.18)).frame(height:1)
+                if !acoustic {Rectangle().fill(.white.opacity(0.18)).frame(height:1)}
                 ForEach(Array(pt.cue.notes.enumerated()),id:\.element.id) {i,n in
                     let x=(CGFloat(i)-CGFloat(pt.cue.notes.count-1)*0.5)*11
-                    let dy=CGFloat(pt.signed[n.id] ?? 0)/180*18
-                    if pt.hits.contains(n.id) {
-                        Circle().fill(n.left ? Color.frost:.champagne).frame(width:8,height:8).offset(x:x,y:dy)
+                    let tint=n.left ? Color.frost:Color.champagne
+                    if acoustic && pt.needsCheck {
+                        Circle().strokeBorder(tint,lineWidth:1.5).frame(width:8,height:8).offset(x:x)
+                    } else if acoustic || pt.hits.contains(n.id) {
+                        let dy=acoustic ? 0:CGFloat(pt.signed[n.id] ?? 0)/180*18
+                        Circle().fill(tint).frame(width:8,height:8).offset(x:x,y:dy)
                     } else {
                         Image(systemName:"xmark").foregroundStyle(Color.orange).offset(x:x)
                     }
                 }
             }.frame(height:42)
-            Text(pt.notes).lineLimit(1).minimumScaleFactor(0.74).foregroundStyle(pt.priority>0 ? Color.orange:Color.milk)
+            Text(pt.notes).lineLimit(1).minimumScaleFactor(0.74).foregroundStyle(flagged ? Color.orange:Color.milk)
         }.font(.system(size:11,weight:.medium,design:.rounded)).padding(.vertical,5)
             .frame(width:max(570/CGFloat(max(1,review.points.count))-2,compact ? 0:pt.cue.notes.count>1 ? 60:32))
             .background(.white.opacity(pt.id==current ? 0.115:0),in:RoundedRectangle(cornerRadius:7))

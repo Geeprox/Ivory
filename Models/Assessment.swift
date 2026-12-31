@@ -19,6 +19,11 @@ struct Review {
         let id:Int, number:Int, cue:Cue
         var signed=[Int:Int]()
         var hits=Set<Int>()
+        var heard:[Int]?
+        var needsCheck:Bool {
+            guard let heard else {return false}
+            return heard != cue.notes.map(\.pitch).sorted()
+        }
         var problems=[String]()
         var priority=0
         var issue:TrainingSkill?
@@ -51,6 +56,11 @@ struct Review {
             }.joined(separator:"    ")
         }
         var detail:String {
+            if let heard {
+                guard !heard.isEmpty else {return "没听清"}
+                let names=heard.prefix(4).map(Keys.name).joined(separator:"、")
+                return "听到 "+names+(heard.count>4 ? " 等 \(heard.count) 个音":"")
+            }
             if !problems.isEmpty {return problems.joined(separator:" · ")}
             if signed.isEmpty {return hits.count==cue.notes.count ? "音高正确":"这组音还没弹完"}
             return cue.notes.map {n in
@@ -81,14 +91,16 @@ struct Review {
     var longestTransfer=0
     var finished=false
     var steady=false
-    var focus:Point? {points.max{$0.priority<$1.priority}}
+    var focus:Point? {
+        if points.first?.heard != nil {return points.first(where:\.needsCheck) ?? points.first}
+        return points.max{$0.priority<$1.priority}
+    }
     var firstTime:Double {points.first?.cue.time ?? 0}
     var lastTime:Double {points.last?.cue.notes.map(\.end).max() ?? 0}
 
     init() {}
     init(_ take:Practice,cues:[Cue],section:Range<Double>,study:Study?,finished:Bool) {
         self.finished=finished
-        let legato=study == .rightScale || study == .leftScale || study == .together || study == .leftFive || study == .rightFive
         let ids=cues.indices.filter{section.contains(cues[$0].time)}
         guard !ids.isEmpty else {return}
         // Attach a wrong key to the chord that was nearest in score time.
@@ -102,6 +114,22 @@ struct Review {
             return ids[l]
         }
         let wrong=Dictionary(grouping:take.miskeys){nearest($0.time)}
+        if take.acoustic {
+            for i in ids {
+                let cue=cues[i]
+                var pt=Point(id:i,number:i-ids[0]+1,cue:cue)
+                var heard=wrong[i]?.map(\.pitch) ?? []
+                for n in cue.notes where take.touches[n.id] != nil {
+                    pt.hits.insert(n.id)
+                    heard.append(n.pitch)
+                }
+                guard !heard.isEmpty || cue.notes.contains(where:{take.omissions.contains($0.id)}) else {continue}
+                pt.heard=heard.sorted()
+                points.append(pt)
+            }
+            return
+        }
+        let legato=study == .rightScale || study == .leftScale || study == .together || study == .leftFive || study == .rightFive
         let foot=Dictionary(grouping:take.pedalErrors){nearest($0.time)}
         var prior=[Bool:(index:Int,note:Note,touch:Touch)]()
         for i in ids {
@@ -172,7 +200,7 @@ struct Review {
         steady=finished && !take.interrupted && take.total>0 && take.wrong==0 && take.missed==0 &&
             take.pedalErrors.isEmpty && points.count==ids.count &&
             points.allSatisfy{$0.priority==0 && $0.signed.count==$0.cue.notes.count}
-        guard steady,!take.acoustic,let study else {return}
+        guard steady,let study else {return}
         // Durations are measured in score seconds. Free play, microphone
         // guesses and extra/missed attacks cannot establish articulation.
         func held(_ n:Note)->Double? {
@@ -215,6 +243,7 @@ struct Review {
 
 enum Listen:String {
     case player="我的演奏",example="示范",piano="分离钢琴",focus="听这一段"
+    case check="听这一组"
     case compare="对比听",takeClip="我弹的",modelClip="片段示范"
     var paired:Bool {self == .compare || self == .takeClip || self == .modelClip}
 }
@@ -237,6 +266,26 @@ struct ReviewTrack {
         let offset=ordered.first?.time ?? 0
         events=ordered.map{PerformanceEvent(time:$0.time-offset,pitch:$0.pitch,value:$0.value)}
         duration=(events.last?.time ?? 0)+0.85
+    }
+    init?(check cue:Cue) {
+        let pitches=cue.pitches.filter{(21...108).contains($0)}.sorted()
+        guard !pitches.isEmpty else {return nil}
+        var events=[PerformanceEvent]()
+        func sound(_ pitch:Int,at start:Double,for length:Double) {
+            events.append(PerformanceEvent(time:start,pitch:pitch,value:64))
+            events.append(PerformanceEvent(time:start+length,pitch:pitch,value:0))
+        }
+        var start=0.0
+        if pitches.count>1 {
+            let spacing=min(0.42,3.0/Double(pitches.count))
+            for pitch in pitches {
+                sound(pitch,at:start,for:spacing*0.8)
+                start+=spacing
+            }
+            start+=0.22
+        }
+        for pitch in pitches {sound(pitch,at:start,for:0.74)}
+        self.init(events)
     }
     init(_ review:Review,pedal:PedalPlan?,rate:Double,voiced:[Int:Note]=[:],timing:PhraseClock=PhraseClock()) {
         var events=[PerformanceEvent]()

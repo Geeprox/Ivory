@@ -186,8 +186,9 @@ struct PedalStrip:View {
     var body:some View {
         let active=lesson.pedalLevel>=64
         let muted=lesson.original ? "录音试听":lesson.memory ? "背奏":lesson.pedalMode == .off ? "已关闭":lesson.pedalPlan.playback.isEmpty && lesson.pedalMode == .auto ? "本课不用":nil
+        let manual=lesson.directPedal || (lesson.pedalMode == .manual && lesson.pedalLevel>0)
         let cue=PedalCue(plan:lesson.pedalPlan,time:lesson.time,rate:lesson.rate,limit:lesson.upper,
-                         manual:lesson.pedalMode == .manual || muted != nil ? lesson.pedalLevel:nil,
+                         manual:manual || muted != nil ? lesson.pedalLevel:nil,
                          target:lesson.pedalTarget,due:lesson.pedalDue,holdForKey:lesson.waiting != nil,
                          hiddenText:muted,reduced:reduced)
         HStack(spacing:8) {
