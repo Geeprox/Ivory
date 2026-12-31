@@ -295,6 +295,39 @@ final class ChordFollower {
                     }
                     if shared && gain<=0.10*max(0.018*(spectrum.max() ?? 0),own) {onset=nil}
                 }
+                if onset==nil,v.held,v.stable>=3,confidence>0.90,
+                   history.count==7,oddAttack[k],levels[k]>max(0.0016,top*0.12,v.peak*0.25) {
+                    let at=t-Double((3*hop+window.count/2)*divisor)/rate
+                    let prior=previousLevels[previousLevels.count-6]
+                    if at-v.last>0.18,prior[k]>max(0.0007,v.peak*0.25),
+                       trebleRises.contains(where:{abs($0-at)<=0.024}) {
+                        let others=voices.indices.filter {q in
+                            q != k && ((probability[q]>0.5 && levels[q]>top*0.065) ||
+                                       (voices[q].held && prior[q]>top*0.065))
+                        }
+                        let floor=0.018*(history[6].max() ?? 0)
+                        var bend:Float=0,total:Float=0,count=0
+                        for j in stride(from:1,through:22,by:3) {
+                            let z=positions[k*48+j],i=Int(z)
+                            guard i+1<history[6].count,!others.contains(where:{q in
+                                let f=positions[q*48+1]
+                                return abs(z-f*max(1,(z/f).rounded()))<8192/Float(window.count)
+                            }) else {continue}
+                            func value(_ n:Int)->Float {
+                                let s=history[n]
+                                return s[i]+(s[i+1]-s[i])*(z-Float(i))
+                            }
+                            let a=value(0),b=value(3),c=value(6)
+                            bend+=max(0,(a+c)*0.5-b)
+                            total+=max(a,c)
+                            if min(a,c)>max(b,floor) {count+=1}
+                        }
+                        if count>=2,bend>0.20*(total+floor) {
+                            onset=at
+                            needsTreble=true
+                        }
+                    }
+                }
                 if let estimate=onset, !needsTreble || trebleRises.contains(where:{abs($0-estimate)<=0.048}) {
                     let at=max(estimate,v.released)
                     if v.held {events.append(Event(key:k+21,velocity:0,stamp:at))}
