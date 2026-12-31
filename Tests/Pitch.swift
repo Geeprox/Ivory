@@ -13,6 +13,7 @@ import AVFoundation
         do {
             try checkInput()
             try checkOverlap()
+            if !bundled {try checkTransitions()}
             try checkNoise()
             if !bundled {try checkRecordings()}
             try Polyphony.verify(grand,bundled:bundled)
@@ -38,7 +39,7 @@ import AVFoundation
         return (channel(0),channel(1))
     }
 
-    private static func hear(_ inputs:[[Float]],_ poly:Bool,rate:Double=44100,block:Int=512)throws->[PitchFollower.Event] {
+    private static func hear(_ inputs:[[Float]],_ poly:Bool,rate:Double=44100,block:Int=512,arrival:((Double)->Void)?=nil)throws->[PitchFollower.Event] {
         let pickup=AcousticInput.Pickup(channels:inputs.count)
         let stream=try AcousticInput.Stream(rate,polyphonic:poly)
         guard let first=inputs.first,inputs.allSatisfy({$0.count==first.count}),
@@ -59,7 +60,9 @@ import AVFoundation
             }
             let audio=pickup.copy(buffer)
             guard audio.count==count else {throw ImportError.bad("Dropped microphone frames")}
-            events+=stream.feed(audio,start:Double(offset)/rate)
+            let batch=stream.feed(audio,start:Double(offset)/rate)
+            for event in batch where event.velocity>0 {arrival?(Double(offset+count)/rate)}
+            events+=batch
         }
         return events
     }
@@ -129,6 +132,78 @@ import AVFoundation
         }
     }
 
+    private struct MelodyCheck {
+        var trials=0,exact=0,missed=0,extra=0,late=0
+        var delays=[Int]()
+        var p95:Int {delays.sorted().dropFirst(delays.count*95/100).first ?? -1}
+
+        mutating func listen(_ inputs:[[Float]],_ keys:[Int],delay:Int,rate:Double,block:Int)throws {
+            var arrivals=[Double]()
+            let events=try hear(inputs,false,rate:rate,block:block){arrivals.append($0)}
+            let attacks=events.filter{$0.velocity>0}
+            var targets=keys.enumerated().map{($0.element,Double(8192+$0.offset*delay)/44100)}
+            let prior=extra+missed+late
+            trials+=1
+            var held:Int?,last = -1.0
+            for e in events {
+                guard e.stamp>=last,(e.velocity>0 ? held==nil : held==e.key) else {
+                    throw ImportError.bad("Overlapping or out-of-order melody events")
+                }
+                held=e.velocity>0 ? e.key:nil
+                last=e.stamp
+            }
+            guard held==nil,attacks.count==arrivals.count else {throw ImportError.bad("Unfinished melody")}
+            for (event,end) in zip(attacks,arrivals) {
+                guard let i=targets.firstIndex(where:{$0.0==event.key && abs($0.1-event.stamp)<=0.09}) else {
+                    extra+=1;continue
+                }
+                let wait=end-targets.remove(at:i).1
+                delays.append(Int((wait*1000).rounded()))
+                if wait<0 || wait>0.15 {late+=1}
+            }
+            missed+=targets.count
+            let clean=prior==extra+missed+late && attacks.map(\.key)==keys
+            if clean {exact+=1}
+            else if ProcessInfo.processInfo.environment["IVORY_TRACE_MELODY"]=="1" {
+                print("Mismatch",keys,"heard",attacks.map{[$0.key,Int(1000*$0.stamp)]})
+            }
+        }
+        func report(_ name:String) {
+            print("Melody",name,"trials",trials,"exact",exact,"missed",missed,"extra",extra,"late",late,"p95",p95)
+        }
+    }
+
+    private static func checkTransitions()throws {
+        let reserve=ProcessInfo.processInfo.environment["IVORY_LISTENER_HOLDOUT"]=="1"
+        let rate:Double=reserve ? 48000:44100,block=reserve ? 960:512
+        var pairs=MelodyCheck(),singles=MelodyCheck()
+        func input(_ samples:[Float])->[Float] {
+            reserve ? Polyphony.resample(Polyphony.reflected(samples)):samples
+        }
+        for (row,a) in stride(from:reserve ? 46:44,through:82,by:4).enumerated() {
+            let (first,_)=try recording(PianoBank.b.appendingPathComponent("\(a)-2-1.flac"))
+            for (index,step) in [-12,-8,-6,-4,-2,0,2,4,6,8,12].enumerated() {
+                let b=a+step
+                guard (36...96).contains(b) else {continue}
+                let delay=[10240,12900,16000][(row+index)%3]
+                let layer=1+(row+2*index)%3
+                let pad=[Float](repeating:0,count:delay)
+                let (second,_)=try recording(PianoBank.b.appendingPathComponent("\(b)-\(layer)-0.flac"))
+                let signal=zip(first+pad,pad+second).map(+)
+                try pairs.listen([input(signal)],[a,b],delay:delay,rate:rate,block:block)
+            }
+        }
+        for a in stride(from:36,through:96,by:2) {
+            for velocity in 1...3 {
+                for pedal in 0...1 {
+                    let (first,_)=try recording(PianoBank.b.appendingPathComponent("\(a)-\(velocity)-\(pedal).flac"))
+                    try singles.listen([input(first)],[a],delay:0,rate:rate,block:block)
+                }
+            }
+        }
+        pairs.report("pairs");singles.report("isolated")
+    }
+
     private static func checkNoise()throws {
         // A small noise floor keeps both physical inputs non-zero even
         // between phrases. A previous overlap must not cancel a later note.
@@ -140,6 +215,7 @@ import AVFoundation
         let hits=try hear([l,r],true).filter{$0.velocity>0}.map(\.key)
         print("Pickup after noise",hits)
         guard hits==[60,64,60] else {throw ImportError.bad("Residual input canceled the next piano phrase")}
+        var melody=MelodyCheck(),omitted=MelodyCheck()
         for (a,b) in [(48,56),(52,60),(56,62),(60,66),(64,70),(68,76),(72,80)] {
             let (_,first)=try recording(PianoBank.b.appendingPathComponent("\(a)-2-1.flac"))
             let (_,second)=try recording(PianoBank.b.appendingPathComponent("\(b)-2-0.flac"))
@@ -147,6 +223,10 @@ import AVFoundation
             let left=Polyphony.resample(Polyphony.reflected(first+delay))
             let right=Polyphony.resample(Polyphony.reflected(delay+second,seed:15))
             let both=zip(left,right).map(+)
+            try omitted.listen([left],[a],delay:0,rate:48000,block:960)
+            for inputs in [[both],[left,right],[right,left]] {
+                try melody.listen(inputs,[a,b],delay:delay.count,rate:48000,block:960)
+            }
             let reference=try hear([both],true,rate:48000,block:960)
             guard reference.filter({$0.velocity>0}).map(\.key)==[a,b],
                   reference.filter({$0.velocity==0}).map(\.key)==[a,b] else {
@@ -158,6 +238,10 @@ import AVFoundation
                     $0.key==$1.key && ($0.velocity>0)==($1.velocity>0) && abs($0.stamp-$1.stamp)<0.020
                 }) else {throw ImportError.bad("Reflected piano pair changed across channels")}
             }
+        }
+        melody.report("overlap");omitted.report("omitted")
+        guard melody.exact==melody.trials,omitted.exact==omitted.trials else {
+            throw ImportError.bad("Melody changed under pedal or on a missing second note")
         }
     }
 
