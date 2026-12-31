@@ -6,13 +6,24 @@ import Foundation
             try Polyphony.exportNotes(URL(fileURLWithPath:CommandLine.arguments[1]))
             return
         }
-        guard let grand=Grand.select(.automatic) else {fatalError("Missing sample bank")}
-        do {try Polyphony.verify(grand)}
+        let bundled=CommandLine.arguments.last=="--bundled"
+        guard let grand=Grand.select(bundled ? .modelB:.automatic),!bundled || grand.bank == .modelB else {
+            fatalError("Missing sample bank")
+        }
+        do {try Polyphony.verify(grand,bundled:bundled)}
         catch {print("FAIL",error);exit(1)}
+        try single(grand,bundled:bundled)
+        if grand.bank != .modelB,PianoBank.modelB.available {
+            guard let model=Grand.select(.modelB),model.bank == .modelB else {fatalError("Missing Model B")}
+            try single(model,bundled:true)
+        }
+    }
+    private static func single(_ grand:Grand,bundled:Bool)throws {
+        print("Single",grand.bank)
         let dir=URL(fileURLWithPath:CommandLine.arguments[1])
         let file=dir.appendingPathComponent("line.json")
         let phrase:[Int]
-        if FileManager.default.fileExists(atPath:file.path) {
+        if !bundled && FileManager.default.fileExists(atPath:file.path) {
             let rows=try JSONDecoder().decode([[Double]].self,from:Data(contentsOf:file))
             let excerpt=rows.firstIndex{abs($0[0]-43.35)<0.05}!
             phrase=rows[excerpt..<(excerpt+5)].map{Int($0[2])}
@@ -58,12 +69,13 @@ import Foundation
         let a=check(phrase,duration:0.354,pedal:false),b=check(phrase,duration:0.354,pedal:false,rate:48000)
         let fast=check(phrase,duration:0.176,pedal:false)
         let wet=check(phrase,duration:0.354,pedal:true)
+        let wet48=check(phrase,duration:0.354,pedal:true,rate:48000)
         let repeatLine=[48,50,52,53,55,55,55,67,79,81]
         let repeated=check(repeatLine,duration:0.39,pedal:false)
         let error=check([62,65,66,62,69],duration:0.40,pedal:false)
         let scale=Array(62...69)
         let chromatic=check(scale,duration:0.35,pedal:false)
-        guard a==phrase && b==phrase && fast==phrase && wet==phrase && error==[62,65,66,62,69] &&
+        guard a==phrase && b==phrase && fast==phrase && wet==phrase && wet48==phrase && error==[62,65,66,62,69] &&
             repeated==repeatLine && chromatic==scale else {
             print("FAIL pitch recognition across rates, tempo, pedal and changed note")
             exit(1)

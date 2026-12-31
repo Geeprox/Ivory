@@ -192,6 +192,8 @@ if mode=="--release-test" and not entry.get("steps"):
     entry.update(command=" ".join(flags+[subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:])]),
                  purpose="Offline piano timing, pedal and release energy checks",
                  outputs=[str(work/"ReleaseTest")])
+holdout=mode=="--pitch" and not train_ear and os.getenv("IVORY_LISTENER_HOLDOUT")=="1"
+if holdout:entry["command"]="IVORY_LISTENER_HOLDOUT=1 "+entry["command"]
 for flag in ("IVORY_COACH_DEBUG","IVORY_VERIFY_EPHEMERAL","IVORY_TUTOR_ONLY","IVORY_BAND_COMPARE"):
     if os.getenv(flag)=="1":
         entry["command"]=flag+"=1 "+entry["command"]
@@ -215,7 +217,7 @@ def inputs():
     h=hashlib.sha256()
     files=[Path("script")/s for s in ("build.py","Icon.swift","PersonalScores.py")]
     files.extend(Path("Tests")/s for s in ("Release.swift","Movement.swift","PracticeFiles.swift","CoachTests.swift","BeatDynamics.py","BeatDynamics.csv",
-                                         "ComparePhrasing.py","TestPhrasingGate.py"))
+                                         "ComparePhrasing.py","TestPhrasingGate.py","Pitch.swift","Polyphony.swift"))
     for folder in ("App","Services","Stage","Stores","Views","Models","Resources"):
         for f in Path(folder).rglob("*"):
             if f.name.startswith(".") or f.name=="Hand.glb":continue
@@ -306,7 +308,7 @@ def cleanup():
     # Reopening a signed app or reusing a build produces no compiler files.
     last=max((p.stat().st_mtime for p in work.rglob("*") if p.exists()),default=work.stat().st_mtime)
     entry.update(lastRun=prior.get("command"),lastStatus=prior.get("status"),lastWrite=last)
-    for name in ("launchSeconds","reuse","privateScores","coreChecks","spectralChecks","coachingChecks"):
+    for name in ("launchSeconds","reuse","privateScores","coreChecks","spectralChecks","coachingChecks","listeningChecks"):
         if name in prior:entry[name]=prior[name]
     shutil.rmtree(work)
     assert not work.exists()
@@ -582,13 +584,16 @@ def main():
         run(*compiler,"-O","-whole-module-optimization",*bridge,"Services/Grand.swift","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Services/SongReader.swift","Services/Isolation.swift","Services/PianoLine.swift","Services/PianoEvidence.swift","Services/PianoConsensus.swift","Tests/Mixtures.swift","Tests/MixChecks.swift","-o",work/"Mixtures")
         run(work/"Mixtures",work,mode)
         return
-    if mode=="--pitch":
+    if mode in ("--pitch","--verify"):
         run(*compiler,"-O","-whole-module-optimization",*bridge,"Services/Grand.swift","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Services/Listening.swift","Services/ChordFollower.swift","Tests/Pitch.swift","Tests/Polyphony.swift","-o",work/"Pitch")
         if train_ear:
             run(work/"Pitch",work,"--export-notes")
             run(runtime/"python/bin/python","-IB","Tests/TrainListener.py",work)
-        else:run(work/"Pitch",work)
-        return
+        else:
+            bundled=mode=="--verify"
+            run(work/"Pitch",work,*(["--bundled"] if bundled else []))
+            entry["listeningChecks"]="bundled" if bundled else "holdout" if holdout else "available"
+        if mode=="--pitch":return
     if mode in ("--release-test","--core-test") or build_inputs is not None:
         # Check the public, pitch-free fit before starting the compiler.
         fit=json.loads(subprocess.check_output([sys.executable,"-IB","Tests/BeatDynamics.py"]))

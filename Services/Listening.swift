@@ -14,6 +14,7 @@ struct PitchFollower {
     private var position=0,decimate=0,hop=0
     private var floor:Float=0.0006,previous:Float=0,peak:Float=0
     private var pending=0,streak=0,silent=0,current=0
+    private var agreedAtOnset=false
     private var strike = -1.0, last = -1.0, onset=0.0
     private let basis:[Float]
     private let window=(0..<512).map{0.5-0.5*cosf(Float($0)*2*Float.pi/511)}
@@ -90,7 +91,8 @@ struct PitchFollower {
             // an octave early. Wait for one window, retaining the strike time.
             if t-strike<0.044 {continue}
             let emerging=spectralPitch>0 && t-spectralTime<0.042 && spectralTime-last>0.115
-            var candidate=estimate(buf,rate:sampleRate/Double(divisor))
+            let yin=estimate(buf,rate:sampleRate/Double(divisor))
+            var candidate=yin
             if emerging,current>0,spectralPitch != current, t-last>0.132,t-strike<0.085,strike>last+0.107 {
                 // Adjacent notes ringing under pedal can beat loudly enough
                 // to cross the amplitude threshold without a new hammer.
@@ -103,10 +105,17 @@ struct PitchFollower {
                     candidate=spectralPitch
                 }
             }
+            if emerging,current>0,spectralPitch != current,pending==spectralPitch,
+               streak>0,agreedAtOnset,t-onset<0.085,candidate==nil || candidate==spectralPitch-24 {
+                candidate=spectralPitch
+            }
             guard let pitch=candidate else {streak=0;continue}
             if current>0 && t-strike>0.105 && !emerging && pitch != current {streak=0;continue}
             if pending != pitch {pending=pitch;streak=0}
-            if streak==0 {onset=t-0.024}
+            if streak==0 {
+                onset=t-0.024
+                agreedAtOnset=emerging && yin==spectralPitch
+            }
             streak+=1
             let fresh=strike>last+0.053 && t-strike<0.105
             let shifted=abs(current-pitch)

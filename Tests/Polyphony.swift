@@ -22,15 +22,17 @@ enum Polyphony {
             try data.write(to:dir.appendingPathComponent(bank.rawValue+".f32"))
         }
     }
-    static func verify(_ grand:Grand)throws {
-        let banks:[PianoBank]=[.salamander,.modelB,.studio,.steinway,.garage]
+    static func verify(_ grand:Grand,bundled:Bool)throws {
+        let banks:[PianoBank]=bundled ? [.modelB,.studio]:[.salamander,.modelB,.studio,.steinway,.garage]
+        let reserve = !bundled && ProcessInfo.processInfo.environment["IVORY_LISTENER_HOLDOUT"]=="1"
         let shapes=[[48,52,55],[50,53,57],[53,57,60],[55,59,62],[60,64,67],
                     [57,60,64],[60,63,67],[59,62,65,69],[60,65,69],[64,67,72],
                     [48,55],[60,72],[52,59,64],[45,52,60,64],[48,55,64,72],
                     [60],[65],[38,45,53,62],[55,62,67],[53,60,69]]
         for bank in banks where bank.available {
             guard let piano=Grand.select(bank,reusing:grand),piano.bank==bank else {fatalError("Missing test bank")}
-            try exercises(piano)
+            try exercises(piano,reserve:reserve)
+            if bundled {try exercises(piano,reserve:true)}
             var tp=0,fp=0,fn=0,exact=0,delays=[Int]()
             var errors=[String]()
             for (j,keys) in shapes.enumerated() {
@@ -146,6 +148,9 @@ enum Polyphony {
             listen(22050)
         }
         print("Sustained",piano.bank,"late attacks",late)
+        if piano.bank != .garage && late>0 {
+            throw ImportError.bad("Phantom attack on sustained notes, "+piano.bank.rawValue)
+        }
     }
 
     private struct Strike {
@@ -163,13 +168,19 @@ enum Polyphony {
         mutating func listen(_ input:[Float],rate:Double,keys:[Strike])throws {
             guard let detector=ChordFollower(rate:rate) else {throw ImportError.bad("No chord detector")}
             var pending=keys
+            var previous=[Int:Double]()
             let before=errors
             notes+=keys.count
             trials+=1
             for i in stride(from:0,to:input.count,by:512) {
                 let end=min(i+512,input.count)
                 let block=Array(input[i..<end])
-                for e in detector.feed(block,start:Double(i)/rate) where e.velocity>0 {
+                for e in detector.feed(block,start:Double(i)/rate) {
+                    if let prior=previous[e.key],e.stamp<prior {
+                        throw ImportError.bad("Out-of-order press or release on key \(e.key) at \(e.stamp)")
+                    }
+                    previous[e.key]=e.stamp
+                    guard e.velocity>0 else {continue}
                     guard let j=pending.firstIndex(where:{$0.key==e.key && abs(e.stamp-$0.time)<=0.09}) else {
                         extra+=1
                         continue
@@ -182,10 +193,10 @@ enum Polyphony {
             if errors==before {exact+=1}
         }
     }
-    private static func exercises(_ piano:Grand)throws {
-        let reserve=ProcessInfo.processInfo.environment["IVORY_LISTENER_HOLDOUT"]=="1"
+    private static func exercises(_ piano:Grand,reserve:Bool)throws {
         let roots=reserve ? [38,43,49,52,58,64]:[36,41,46,51,56,61]
         var total=Tally()
+        var errorsByTask=[String:Int]()
         for test in ["octaves","repeated","dry","pedal"] {
             var tally=Tally()
             for (i,root) in roots.enumerated() {
@@ -244,10 +255,33 @@ enum Polyphony {
             }
             total.notes+=tally.notes;total.extra+=tally.extra;total.missing+=tally.missing
             total.exact+=tally.exact;total.trials+=tally.trials;total.delays+=tally.delays
+            errorsByTask[test]=tally.errors
             print("Attacks",piano.bank,test,"keys",tally.notes,"FP",tally.extra,"FN",tally.missing,
                   "exact",tally.exact,"/",tally.trials,"p95",tally.p95)
         }
         print("Listening",piano.bank,"keys",total.notes,"errors",total.errors,"FP",total.extra,
               "FN",total.missing,"complete",total.exact,"/",total.trials,"p95",total.p95)
+        guard total.notes==408,total.trials==48,(0...175).contains(total.p95) else {
+            throw ImportError.bad("Incomplete or delayed attack detection on "+piano.bank.rawValue)
+        }
+        let limits:(errors:Int,extra:Int,octaves:Int,repeated:Int,dry:Int,pedal:Int)
+        switch (piano.bank,reserve) {
+        case (.salamander,false):limits=(132,32,31,30,23,72)
+        case (.modelB,false):limits=(103,36,27,14,26,55)
+        case (.studio,false):limits=(39,27,10,14,4,18)
+        case (.steinway,false):limits=(178,70,38,35,60,77)
+        case (.salamander,true):limits=(113,31,30,20,25,58)
+        case (.modelB,true):limits=(130,43,40,23,39,52)
+        case (.studio,true):limits=(32,19,7,16,6,9)
+        case (.steinway,true):limits=(199,70,40,26,77,92)
+        default:return
+        }
+        guard total.errors<=limits.errors,total.extra<=limits.extra,
+              errorsByTask["pedal",default: Int.max]<=limits.pedal,
+              errorsByTask["dry",default: Int.max]<=limits.dry,
+              errorsByTask["octaves",default: Int.max]<=limits.octaves,
+              errorsByTask["repeated",default: Int.max]<=limits.repeated else {
+            throw ImportError.bad("Missed or extra attacks on "+piano.bank.rawValue)
+        }
     }
 }
