@@ -209,7 +209,9 @@ final class ChordFollower {
 
     private func hasIndependentDip(_ k:Int,audible:[Int],floor:Float)->Bool {
         // The Hann main lobe extends two resolution bands on either side.
-        let width=2*(4096/Float(window.count))
+        let resolution=4096/Float(window.count)
+        let width=2*resolution
+        if audible.count>1 && positions[k*48+2]-positions[k*48+1]<resolution {return false}
         var bend:Float=0,total:Float=0,count=0
         for j in stride(from:1,through:22,by:3) {
             let z=positions[k*48+j],i=Int(z)
