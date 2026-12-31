@@ -225,6 +225,31 @@ final class ChordFollower {
                     needsTreble=levels[k]<=max(top*0.75,v.peak*0.25)
                     if at-v.last>0.18 {onset=at}
                 }
+                if v.held && fresh && repeated && !local && onset != nil && levels[k]<old[k]*1.25,let spectrum=history.last,
+                   let (trough,reference)=zip(previousLevels.reversed(),history.dropLast().reversed())
+                       .min(by:{$0.0[k]<$1.0[k]}) {
+                    let others=probability.indices.filter { q in
+                        q != k && probability[q]>0.5 && levels[q]>max(top*0.065,trough[q]*2.4)
+                    }
+                    var gain:Float=0,own:Float=0,shared=false
+                    for j in stride(from:1,through:19,by:6) {
+                        let z=positions[k*48+j],i=Int(z)
+                        guard i+1<spectrum.count else {continue}
+                        if others.contains(where:{ q in
+                            let f=positions[q*48+1]
+                            return abs(z-f*max(1,(z/f).rounded()))<4096/Float(window.count)
+                        }) {
+                            shared=true
+                            continue
+                        }
+                        let a=z-Float(i)
+                        let value=spectrum[i]+a*(spectrum[i+1]-spectrum[i])
+                        let before=reference[i]+a*(reference[i+1]-reference[i])
+                        own+=value
+                        gain+=max(0,value-before)
+                    }
+                    if shared && gain<=0.10*max(0.018*(spectrum.max() ?? 0),own) {onset=nil}
+                }
                 if let estimate=onset, !needsTreble || trebleRises.contains(where:{abs($0-estimate)<=0.048}) {
                     let at=max(estimate,v.released)
                     if v.held {events.append(Event(key:k+21,velocity:0,stamp:at))}
