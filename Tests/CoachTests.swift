@@ -124,6 +124,18 @@ import AVFoundation
             print("MIDI lift tick first",timerFirst,"hits",app.pedalHits,"level",app.pedalLevel)
             check(app.pedalHits==2 && app.pedalMisses==0 && app.pedalTarget==nil && app.pedalLevel==0,
                   "A valid early lift was lost at the timer boundary")
+            let early=lesson(.pedal,.wait)
+            let start=early.beatClock
+            early.midi.receive([0x90,60,96],stamp:start+0.65)
+            early.midi.receive([0xb0,64,127],stamp:start+0.88)
+            early.midi.receive([0x80,60,0],stamp:start+1.33)
+            if timerFirst {early.tick(now:start+2.72)}
+            early.midi.receive([0xb0,64,0],stamp:start+2.60)
+            early.tick(now:start+3.26)
+            early.midi.receive([0x90,64,87],stamp:start+3.27)
+            print("MIDI early lift tick first",timerFirst,"errors",early.pedalMisses,"key hits",early.results.hits)
+            check(early.pedalHits==1 && early.pedalMisses==1 && early.pedalTarget==nil && early.results.hits==2,
+                  "An early lift blocked the next note or counted twice")
         }
         let swap=lesson(.pedal,.wait)
         swap.midi.receive([0x90,60,92,0xb0,64,127],stamp:swap.beatClock+0.65,source:1)
@@ -139,6 +151,18 @@ import AVFoundation
         idle.play()
         idle.midi.receive([0x80,60,0],stamp:idle.beatClock+0.15)
         check(idle.pressed.isEmpty && idle.results.total==0,"A key held before play stayed lit after release")
+        let carry=lesson(.pedal,.wait)
+        carry.pause()
+        carry.midi.receive([0x90,60,62,0xb0,64,127],source:1)
+        carry.play()
+        let began=carry.beatClock
+        carry.midi.receive([0x80,60,0,0xb0,64,0],stamp:began-0.001,source:1)
+        check(carry.pressed.isEmpty && carry.pedalLevel==0 && carry.pedalMisses==0 && carry.results.total==0,
+              "An idle note or pedal leaked into the next take")
+        carry.midi.receive([0x90,60,71],stamp:began+0.65,source:2)
+        carry.midi.receive([0xb0,64,127],stamp:began+0.88,source:2)
+        carry.midi.receive([0x80,60,0,0xb0,64,0],stamp:began-0.001,source:2)
+        check(carry.pressed==[60] && carry.pedalLevel==127 && carry.pedalHits==1,"Stale input muted a new strike")
         let link=lesson(.pedal,.wait)
         let start=link.beatClock
         link.midi.receive([0x90,60,78],stamp:start+0.65,source:1)
