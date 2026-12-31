@@ -5,6 +5,94 @@ import Metal
 import AVFoundation
 
 @main enum CoachTests {
+    @MainActor static func checkMIDIPractice() throws {
+        func lesson(_ study:Study,_ mode:Mode,rate:Double=1)->Lesson {
+            let app=Lesson(store:nil)
+            app.song=study.score;app.focus=[0];app.ready=true;app.rate=rate
+            app.studyRun(mode)
+            return app
+        }
+        var failures=[String]()
+        func check(_ ok:Bool,_ reason:String) {
+            if !ok {failures.append(reason);print("FAIL MIDI",reason)}
+        }
+        let chord:[UInt8]=[0x90,48,54,60,82]
+        for rate in [0.5,1.0] {
+            for tickFirst in [false,true] {
+                let app=lesson(.together,.wait,rate:rate)
+                let due=CACurrentMediaTime()-0.01
+                app.beatClock=due-0.65/rate
+                if tickFirst {app.tick()}
+                app.midi.receive(chord,stamp:due)
+                app.tick()
+                print("MIDI chord",rate,"tick first",tickFirst,"hits",app.results.hits,"waiting",app.waiting?.pitches.sorted() ?? [])
+                check(app.results.hits==2 && app.results.wrong==0 && app.waiting==nil &&
+                      app.results.take.map(\.value)==[54,82],"On-time chord depended on a timer")
+                app.midi.receive([0x80,48,0,60,0],stamp:due+0.25)
+                check(app.pressed.isEmpty,"A released chord stayed down")
+                app.midi.receive([0x90,50,58],stamp:due+0.76/rate)
+                check(app.waiting?.pitches==[62] && app.results.hits==3,"Split hands lost the next beat")
+                app.midi.receive([0x90,62,86],stamp:due+0.76/rate+0.025)
+                check(app.waiting==nil && app.results.hits==4,"Second hand failed to finish a chord")
+            }
+        }
+        let early=lesson(.together,.wait)
+        let first=CACurrentMediaTime()-0.02
+        early.beatClock=first-0.65;early.tick()
+        early.midi.receive(chord,stamp:first-0.01)
+        check(early.results.hits==0 && early.waiting?.pitches==[48,60],"An early packet passed after a late tick")
+        for extraFirst in [false,true] {
+            let app=lesson(.together,.wait)
+            app.beatClock=first-0.65;app.tick()
+            let extra:[UInt8]=[0x90,67,64]
+            app.midi.receive(extraFirst ? extra+chord:chord+extra,stamp:first)
+            app.openReport()
+            print("MIDI extra first",extraFirst,"wrong",app.results.wrong,"review",app.review.focus?.detail ?? "")
+            check(app.results.wrong==1 && app.results.hits==2 && app.review.focus?.issue == .pitch,"Unheard extra in one packet")
+        }
+        for mode in [Mode.tempo,.memory] {
+            let app=lesson(.middle,mode)
+            let origin=CACurrentMediaTime()-0.85
+            app.beatClock=origin+app.mark;app.tick()
+            check(app.results.missed==1,"Omission not detected")
+            app.midi.receive([0x90,60,88],stamp:origin+0.65)
+            print("MIDI delayed",mode.rawValue,"hits",app.results.hits,"missed",app.results.missed,"wrong",app.results.wrong,app.results.last)
+            check(app.results.hits==1 && app.results.missed==0 && app.results.wrong==0 &&
+                  app.results.touches[0]?.velocity==88 && app.results.meanError==0,"Delivery time overruled the key timestamp")
+        }
+        let foot=lesson(.pedal,.tempo)
+        foot.changePedal(.auto)
+        let origin=foot.beatClock-foot.mark
+        foot.midi.receive([0x90,60,82],stamp:origin+0.65)
+        for (t,v) in [(0.92,UInt8(110)),(2.75,UInt8(0))] {
+            foot.time=t;foot.updateDamper(t,stamp:origin+t)
+            foot.midi.receive([0xb0,64,v],stamp:origin+t)
+        }
+        let pedal=foot.results.take.filter{$0.pitch==nil}.map(\.value)
+        print("MIDI takeover hits",foot.pedalHits,"misses",foot.pedalMisses,"pedal",pedal)
+        check(foot.pedalHits==2 && foot.pedalMisses==0 && pedal.filter{$0==0}.count==1,"First real pedal introduced a false lift")
+        for controller:UInt8 in [64,123,120] {
+            let app=lesson(.change,.memory)
+            let start=app.beatClock-app.mark
+            var input=[(Double,[UInt8])]()
+            for n in app.targets {
+                input.append((n.start,[0x90,UInt8(n.pitch),76]))
+                input.append((n.end,[0x80,UInt8(n.pitch),0]))
+            }
+            for (i,event) in app.pedalPlan.events.enumerated() {
+                input.append((event.time,[0xb0,i==9 ? controller:64,UInt8(event.level)]))
+            }
+            for (time,packet) in input.sorted(by:{$0.0<$1.0}) {
+                app.midi.receive(packet,stamp:start+time)
+            }
+            app.mark=app.upper;app.beatClock=CACurrentMediaTime();app.tick()
+            let passed=app.independentStudies.contains(Study.change.id)
+            print("MIDI final lift CC",controller,"pedal hits",app.pedalHits,"independent",passed)
+            check(app.pedalHits==(controller==64 ? 10:9) && passed==(controller==64),"Pedal exam confused a reset with a lift")
+        }
+        guard failures.isEmpty else {throw ImportError.bad("MIDI practice failed \(failures.count) checks")}
+        print("PASS MIDI practice follows the packet clock, extra notes, pedal takeover and the independent exam")
+    }
     @MainActor static func checkRecentScores() {
         let suite="Ivory.history."+UUID().uuidString
         let preferences=UserDefaults(suiteName:suite)!
@@ -2866,7 +2954,7 @@ import AVFoundation
     @MainActor static func main() throws {
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
-        do {try checkListeningReview(root)}
+        do {try checkMIDIPractice();try checkListeningReview(root)}
         catch {print("FAIL:",error);exit(1)}
         if CommandLine.arguments.dropFirst(2).first=="--phrasing" {
             do {try checkRecital(root);try checkProgression(root);try checkCoach(root,phrasingOnly:true)}

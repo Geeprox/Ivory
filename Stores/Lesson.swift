@@ -249,6 +249,9 @@ struct RecentScore:Codable,Identifiable,Equatable {
                 store?.set(cleaned,forKey:"technique")
             }
         }
+        midi.onChange={ [weak self] names in self?.devices=names }
+        midi.onKey={ [weak self] p,v in self?.key(p,v,stamp:self?.midi.timestamp ?? CACurrentMediaTime(),midi:true) }
+        midi.onPedal={ [weak self] value in self?.pedalInput(midi:value,stamp:self?.midi.timestamp ?? CACurrentMediaTime()) }
     }
     var a=0.0
     var b=0.0
@@ -503,9 +506,6 @@ struct RecentScore:Codable,Identifiable,Equatable {
                 self.pause();self.prepareAudio()
             }
         }
-        midi.onChange={ [weak self] names in self?.devices=names }
-        midi.onKey={ [weak self] p,v in self?.key(p,v,stamp:self?.midi.timestamp ?? CACurrentMediaTime(),midi:true) }
-        midi.onPedal={ [weak self] value in self?.pedalInput(midi:value,stamp:self?.midi.timestamp ?? CACurrentMediaTime()) }
         if revision==0 && !loading {audio.warm(pianoBank)}
         midi.start()
         if LaunchCheck.nonce != nil {checkWindow()}
