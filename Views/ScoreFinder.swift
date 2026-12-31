@@ -225,8 +225,12 @@ struct ScoreFinder:View {
         let bass=lesson.technique.beginner && saved?.goal==nil ? entry?.bass:nil
         let practice=item.practiceEntry || scope == .pop || saved != nil
         let action=backing != nil ? "复测伴奏":saved == nil ? "练习":saved?.goal?.recall != nil ? "复测":saved?.goal?.issue != nil ? "练难点":"继续"
-        let detail=backing?.task.title ?? bass.map{$0.title+" · 低音练习"} ??
-            saved?.position.title ?? item.subtitle(comparing:comparing || alternate)
+        let path=saved?.goal==nil ? entry?.journey:nil
+        let recap=path.flatMap{p in p.pending.map{scope in
+            scope == .whole && p.completed != nil && p.speed>=1 ? "已完成原速背奏":scope.title+String(format:" · %g×",p.speed)
+        }}
+        let progress=backing?.task.title ?? bass.map{$0.title+" · 低音练习"} ?? recap
+        let detail=progress ?? saved?.position.title ?? item.subtitle(comparing:comparing || alternate)
         let playLabel=item.needsDownload ? "下载并演奏":item.downloaded != nil ? "离线演奏":item.needsAnalysis ? "本机转谱并演奏":"演奏"
         let spoken=(practice ? action:playLabel)+item.title+"，"+detail
         let hint:String

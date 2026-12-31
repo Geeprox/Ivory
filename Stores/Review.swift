@@ -32,6 +32,10 @@ extension Lesson {
         if let route {return "分步练习 · "+route.current.rawValue}
         guard let segment else {return nil}
         if let accompaniment {return "左手伴奏 · "+accompaniment.pattern.rawValue}
+        if let recital=segment.recital {
+            if recital == .whole && !isRecital {return "整曲 · "+part.rawValue}
+            return recital.title
+        }
         if let next=segment.joining,let previous=segment.phrase {return "第 \(previous+1)–\(next+1) 句衔接"}
         if segment.recovering,let i=segment.phrase {return "第 \(i+1) 句 · 难点"}
         if segment.retest,let i=segment.phrase {return "第 \(i+1) 句 · 复测"}
@@ -215,6 +219,30 @@ extension Lesson {
         rebuild(keepTail:keepTail);play(keepTail:keepTail)
     }
 
+    var canRecite:Bool {
+        song.canPhrase && route==nil && testItem==nil && accompaniment==nil && part == .both &&
+        hasTwoHands && (version == .original || version == .playable) && !phrases.isEmpty &&
+        !notes.contains{$0.reading?.check==true}
+    }
+
+    func recitalSegment(_ kind:RecitalScope)->Segment? {
+        guard canRecite else {return nil}
+        switch kind {
+        case .whole:
+            return Segment(span:cues.indices,phrase:nil,preservedRange:0..<song.duration,recital:kind)
+        case .section(let ids),.repair(let ids):
+            guard let first=ids.first,let last=ids.last,phrases.indices.contains(first),phrases.indices.contains(last) else {return nil}
+            let span=phrases[first].span.lowerBound..<phrases[last].span.upperBound
+            return Segment(span:span,phrase:nil,recital:kind)
+        }
+    }
+
+    func beginRecital(_ kind:RecitalScope,rate:Double) {
+        guard let section=recitalSegment(kind) else {return}
+        if segment==nil {phraseReturn=PhraseReturn(mode:mode,rate:self.rate)}
+        begin(section,mode:.memory,rate:rate)
+    }
+
     // The finder already has a fresh set of cues. Pick the phrase in that
     // same pass so the hands, backing and pedals are prepared only once.
     func positionForPractice(_ resume:SongResume?=nil) {
@@ -222,6 +250,10 @@ extension Lesson {
             let phrase=phrases[resume.position.phrase]
             if !phrase.reinforced {preferRepeated=false}
             phraseReturn=PhraseReturn(mode:.show,rate:rate,guided:resume.guided)
+            if let recital=resume.recital,let section=recitalSegment(recital) {
+                position(section,mode:.memory,rate:resume.position.rate)
+                return
+            }
             let selection=resume.section(phrase)
             position(selection,mode:resume.retest ? .memory:.wait,rate:resume.position.rate)
             if !resume.retest {time=cues[selection.span.lowerBound].time}

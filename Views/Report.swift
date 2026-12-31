@@ -36,6 +36,15 @@ struct Report:View {
         if !take.mistimed.isEmpty {return "跟着拍子再弹一遍"}
         if take.wrong+take.missed>0 {return "再听一遍这几个音"}
         if lesson.pedalMisses>0 {return "把落键和换踏连起来"}
+        if lesson.isRecital {
+            if !lesson.eligibleTake {return "从头再来，试着一口气弹完"}
+            if review.steady,lesson.songStep != nil {
+                if lesson.segment?.recital == .whole {
+                    return lesson.rate>=1 ? "整曲背奏完成":"整首连起来了"
+                }
+                return "这几句接稳了"
+            }
+        }
         if let hint=review.expressionTip {return hint}
         if lesson.songStep == .bass {return "右手这一句能背下来了"}
         if lesson.accompaniment?.isPhraseBass==true,lesson.backingStep != nil {
@@ -56,7 +65,8 @@ struct Report:View {
     private var summary:some View {
         let plan=lesson.coaching
         let pair=lesson.comparison
-        let finding=pair?.finding
+        let movingOn=lesson.isRecital && lesson.songStep != nil
+        let finding=movingOn ? nil:pair?.finding
         let target=review.points.first{$0.id==(finding?.target ?? plan?.target)} ?? review.focus
         let advice=plan?.step == .drill ? plan?.diagnosis ?? target?.problems.first ?? heading:heading
         let title=finding?.feedback ?? advice
@@ -108,7 +118,7 @@ struct Report:View {
                     if pair != nil {compare}
                     else {play(.player).disabled(take.hits+take.wrong==0)}
                     Spacer()
-                    if let next=pair?.next {
+                    if let next=pair?.next,!movingOn {
                         Button(next.label){
                             lesson.polishPhrase()
                         }.disabled(!lesson.ready).buttonStyle(.borderedProminent)
@@ -116,8 +126,8 @@ struct Report:View {
                         Button("换一句 · "+lesson.firstTake.next.name){lesson.startFirstTake()}.buttonStyle(.borderedProminent)
                     } else if let title=lesson.backingStep {
                         Button(title){lesson.followBackingStep()}.buttonStyle(.borderedProminent).disabled(!lesson.ready)
-                    } else if let step=lesson.songStep {
-                        Button(step.title){lesson.followSongStep()}.buttonStyle(.borderedProminent).disabled(!lesson.ready)
+                    } else if lesson.songStep != nil || lesson.isRecital {
+                        continueSong
                     } else if review.expressionTip != nil,lesson.song.study != nil {
                         Button("再试一遍"){lesson.studyRun(lesson.mode)}.buttonStyle(.borderedProminent)
                     } else if let study=lesson.song.study,lesson.segment==nil,review.steady,lesson.rate>=1,
@@ -134,6 +144,18 @@ struct Report:View {
                 }.controlSize(.large)
             }
         }.padding(24).frame(width:488,alignment:.leading).tint(Color.champagne)
+    }
+    private func stepLabel(_ step:SongStep)->String {
+        if case .recital(.whole,let speed)=step,lesson.segment?.recital == .whole {
+            return speed>lesson.rate ? String(format:"提速到 %g×",speed):"再弹一遍"
+        }
+        return step.title
+    }
+    private var continueSong:some View {
+        Button(lesson.songStep.map(stepLabel) ?? "重新背奏") {
+            if lesson.songStep != nil {lesson.followSongStep()}
+            else {lesson.retry(.memory)}
+        }.buttonStyle(.borderedProminent).disabled(!lesson.ready)
     }
     private func playTime(_ plan:Coaching)->Double? {
         let elapsed=lesson.replayProgress*lesson.playbackTrack.duration
@@ -277,7 +299,9 @@ struct Report:View {
             Spacer()
             let faster=review.steady && lesson.rate<1 && lesson.coaching==nil
             let speed=nextRate
-            if lesson.coaching==nil {
+            if lesson.isRecital && lesson.coaching==nil {
+                continueSong
+            } else if lesson.coaching==nil {
                 Button(faster ? String(format:"提速到 %g×",speed):"跟节拍弹"){lesson.retry(.tempo,speed:speed)}
                     .buttonStyle(.borderedProminent)
             } else {Button("跟节拍弹"){lesson.retry(.tempo)}}

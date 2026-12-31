@@ -332,7 +332,9 @@ struct PanelView:View {
                     }
                 }
             }.padding(3).background(.black.opacity(0.18),in:Capsule())
-            if lesson.song.study != nil || lesson.segment != nil {Toggle("跟弹和背奏时打拍",isOn:$lesson.clicks)}
+            if lesson.song.study != nil || lesson.segment != nil {
+                Toggle(lesson.isRecital ? "预备拍声音":"跟弹和背奏时打拍",isOn:$lesson.clicks)
+            }
         }
     }
     var sound:some View {

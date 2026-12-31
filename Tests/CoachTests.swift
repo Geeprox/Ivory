@@ -1518,7 +1518,7 @@ import AVFoundation
         p.pause()
         print("Mid-pedal entry skipped only the previous lift and required the next real press")
     }
-    @MainActor static func playPhrase(_ app:Lesson,_ keys:[Note])throws {
+    @MainActor static func playPhrase(_ app:Lesson,_ keys:[Note],pedal:[PedalEvent]=[])throws {
         guard app.playing,app.mode != .show else {throw ImportError.bad("Inactive practice")}
         if app.mode == .wait {
             let start=app.beatClock
@@ -1532,11 +1532,16 @@ import AVFoundation
             }
         } else {
             func stamp(_ t:Double)->Double {app.beatClock+(t-app.mark)/app.rate}
-            let events=keys.flatMap{n in [
+            var events=keys.flatMap{n in [
                 (stamp(n.start),n.pitch,n.left ? 44:72),(stamp(n.end),n.pitch,0)
             ]}
+            events+=pedal.map{(stamp($0.time),-1,$0.level)}
             for (time,pitch,level) in events.sorted(by:{($0.0,$0.2)<($1.0,$1.2)}) {
-                app.key(pitch,level,stamp:time,midi:true)
+                if pitch<0 {
+                    app.time=app.mark+(time-app.beatClock)*app.rate
+                    app.updateDamper(app.time,stamp:time)
+                    app.pedalInput(midi:level,stamp:time)
+                } else {app.key(pitch,level,stamp:time,midi:true)}
             }
         }
         app.mark=app.upper;app.beatClock=CACurrentMediaTime();app.tick()
@@ -1557,6 +1562,21 @@ import AVFoundation
         app.rebuild()
         guard app.allowsPhraseBass else {return}
         let source=app.notes,identity=app.practiceKey
+        if app.canRecite {
+            app.startActivity(.memory)
+            guard app.isRecital,app.stream.isEmpty,app.stage.notes.isEmpty,sameNotes(app.targets,source) else {
+                throw ImportError.bad("The whole-song challenge changed the score or supplied accompaniment")
+            }
+            try playPhrase(app,source)
+            print("Whole take",file.lastPathComponent,"notes",source.count,"hits",app.results.hits,
+                  "misses",app.results.missed,"wrong",app.results.wrong,"groups",app.review.points.count,
+                  "steady",app.review.steady,"issues",app.review.points.filter{$0.issue != nil}.count)
+            guard app.eligibleTake,app.results.hits==source.count,app.review.points.count==app.cues.count,
+                  app.book.songs.first?.journey?.completed != nil else {
+                throw ImportError.bad("Full score could not pass its own recall test: "+file.lastPathComponent)
+            }
+            app.exitSegment()
+        }
         var split=0,reduced=0,first:Int?
         for phrase in app.phrases {
             guard app.guidedPhrase(phrase,rate:1).position.hand == .right else {continue}
@@ -1596,6 +1616,199 @@ import AVFoundation
               sameNotes(app.notes,source),range==app.lower..<app.upper else {throw ImportError.bad("Score restoration")}
         app.pause()
         print("PASS same phrase back to both hands",line.count,practice.scoreNotes.count,line.count)
+    }
+
+    @MainActor static func checkRecital(_ root:URL) throws {
+        func check(_ ok:Bool,_ reason:String)throws {
+            if !ok {throw ImportError.bad("Recital: "+reason)}
+        }
+        var score=Study.together.score
+        score.study=nil;score.title="双手练习"
+        score.notes=[]
+        score.initialTracks=[0,1]
+        score.tracks=[0,1].map{Track(id:$0,name:"Piano",instrument:.piano,count:24,sourceName:"Piano")}
+        score.tempos=[Tempo(beat:0,time:0.4,bpm:90),Tempo(beat:12,time:8.4,bpm:110)]
+        score.duration=score.time(beat:24)+0.25
+        score.printed=PrintedScore(left:[0:false,1:true],order:[0,1],bars:(0..<6).map{score.time(beat:Double(4*$0))})
+        for i in 0..<24 {
+            let t=score.time(beat:Double(i))
+            for pitch in [65+i%3,44+i%2] {
+                score.notes.append(Note(id:score.notes.count,track:pitch>60 ? 0:1,pitch:pitch,velocity:62,
+                                        start:t,end:t+0.39,release:t+0.39))
+            }
+        }
+        score.tracks.append(Track(id:2,name:"Backing",instrument:.piano,count:1,sourceName:"Backing"))
+        score.notes.append(Note(id:48,track:2,pitch:77,velocity:55,start:1,end:2,release:2))
+        score.notes.sort{$0.start<$1.start}
+        func open(_ book:PracticeBook?=nil,source:Score?=nil,delay:Double=0)throws->Lesson {
+            let app=Lesson(store:nil)
+            app.song=source ?? score;app.volume=0;app.focus=app.song.initialTracks;app.version = .playable
+            if let book {app.book=PracticeBook(try JSONEncoder().encode(book.songs))}
+            app.prepareSongSelection(restore:book != nil)
+            app.rebuild(startPractice:book != nil,resumeAt:book==nil ? nil:Date().addingTimeInterval(delay))
+            app.ready=true
+            return app
+        }
+        func play(_ app:Lesson)throws {
+            let range=app.lower..<app.upper
+            try playPhrase(app,app.targets.filter{range.contains($0.start)})
+        }
+        let app=try open()
+        let original=app.notes
+        app.time=4
+        app.startActivity(.memory)
+        try check(app.segment?.span==app.cues.indices && app.lower==0 && app.upper==app.song.duration &&
+                  app.countIn==2 && app.phrases.count==6 && app.isRecital,"whole range and count-in")
+        try check(app.stream.isEmpty && app.stage.notes.isEmpty && app.stage.opacity==0 &&
+                  app.pedalDue==nil && sameNotes(app.targets,original),"no visual hints, no playback")
+        app.advancePulse(app.countTarget)
+        let next=app.nextClick
+        app.advancePulse(next+0.1)
+        try check(app.countIn==0 && app.nextClick==next,"metronome continued beyond count-in")
+        try playPhrase(app,original)
+        try check(app.eligibleTake && app.review.steady && app.book.songs.first?.journey?.completed != nil,
+                  "one uninterrupted original-speed run should complete")
+        try reportImage(app,root,"recital")
+        let reopened=try open(app.book)
+        try check(reopened.segment?.recital == .whole && reopened.mode == .memory &&
+                  reopened.book.songs.first?.journey?.completed != nil,"whole-song resume")
+        var other=score;other.notes[0].pitch+=1
+        let replaced=try open(app.book,source:other)
+        try check(replaced.practiceKey != app.practiceKey && replaced.segment?.recital==nil,"replacement score inherited completion")
+        app.exitSegment()
+        try check(app.mode == .show && app.stream.contains{$0.track==2} && app.clicks,"exit lost previous backing or clicks")
+        let switched=try open()
+        switched.startActivity(.memory)
+        switched.changePart(.right)
+        try check(!switched.isRecital && switched.segment?.recital == .whole && switched.segmentName != "五音练习",
+                  "hand projection lost the scope")
+        switched.changePart(.both)
+        try check(switched.isRecital && switched.stream.isEmpty && switched.countIn==2 && switched.lower==0,
+                  "return to two hands retained the backing or lacked a fresh start")
+        try play(switched)
+        try check(switched.book.songs.first?.journey?.completed != nil,"return to both hands could not finish")
+        var pedaled=score
+        pedaled.pedalEvents=[PedalEvent(time:0.46,level:103),PedalEvent(time:2.64,level:0)]
+        let foot=try open(source:pedaled)
+        let events=foot.pedalPlan.events
+        foot.startActivity(.memory)
+        try check(events.count==2 && foot.pedalPlan.events.elementsEqual(events,by:{$0.time==$1.time && $0.level==$1.level}),
+                  "whole score changed the pedal")
+        try playPhrase(foot,foot.targets,pedal:events.map{PedalEvent(time:$0.time+0.04,level:$0.level)})
+        try check(foot.pedalMode == .manual && foot.pedalHits==2 && foot.book.songs.first?.journey?.completed != nil,
+                  "first real pedal input invalidated the whole run")
+        let lifts=foot.results.take.filter{$0.pitch==nil && $0.value==0}
+        try check(lifts.count==1,"taking over an active damper inserted a false lift")
+        let missedFoot=try open(source:pedaled)
+        missedFoot.changePedal(.manual)
+        missedFoot.startActivity(.memory)
+        try play(missedFoot)
+        try check(missedFoot.pedalMisses==2 && missedFoot.book.songs.first?.journey?.completed==nil,"missed footwork passed")
+        let late=try open(source:pedaled)
+        late.startActivity(.memory)
+        try playPhrase(late,late.targets,pedal:events.map{PedalEvent(time:$0.time+0.21,level:$0.level)})
+        try check(late.pedalMisses>0 && late.book.songs.first?.journey?.completed==nil,"late pedal was accepted")
+        for reason in ["pause","seek","tempo","pedal","acoustic","last note"] {
+            let a=try open()
+            a.startActivity(.memory)
+            switch reason {
+            case "pause":a.pause();a.play()
+            case "seek":a.seek(0.1)
+            case "tempo":a.changeRate(0.75);a.changeRate(1)
+            case "pedal":a.changePedal(.manual);a.changePedal(.auto)
+            case "acoustic":a.results.acoustic=true
+            default:break
+            }
+            try playPhrase(a,reason=="last note" ? Array(original.dropLast()):original)
+            try check(a.book.songs.first?.journey?.wholeRate==nil && a.songStep==nil,"unearned pass from "+reason)
+        }
+        let slow=try open()
+        slow.changeRate(0.75);slow.startActivity(.memory)
+        try play(slow)
+        try check(slow.book.songs.first?.journey?.wholeRate==0.75 && slow.book.songs.first?.journey?.completed==nil &&
+                  slow.songStep == .recital(.whole,1),"slow rehearsal should offer a new take")
+        try reportImage(slow,root,"recital-slow")
+        slow.followSongStep()
+        try check(slow.countIn==2 && slow.isRecital && slow.rate==1,"speed promotion lost recall")
+        try playPhrase(slow,original)
+        try check(slow.book.songs.first?.journey?.completed != nil,"promotion not credited")
+        let skip=try open()
+        skip.practicePhrase(5,mode:.memory,rate:1)
+        try play(skip)
+        try check(skip.songStep == .next(0) && skip.book.songs.first?.journey?.completed==nil,"jump to end")
+        let chain=try open()
+        for id in 0..<6 {
+            chain.practicePhrase(id,mode:.memory,rate:0.75)
+            try play(chain)
+            if id==3 || id==5 {
+                let ids=id==3 ? 0..<4:4..<6
+                try check(chain.songStep == .recital(.section(ids),0.75),"no section after phrase \(id)")
+                if id==3 {
+                    try reportImage(chain,root,"recital-join")
+                    let pending=try open(chain.book)
+                    try check(pending.segment?.recital == .section(ids) && pending.rate==0.75,"section resume")
+                    let due=try open(chain.book,delay:86401)
+                    try check(due.segment?.retest==true && due.segment?.recital==nil,"due recall displaced by section")
+                    due.play();try play(due)
+                    try check(due.songStep == .recital(.section(ids),0.75),"lost pending section after recall")
+                    var book=chain.book
+                    guard var entry=book.songs.first else {throw ImportError.bad("Missing song progress")}
+                    let right=SongProgress.Position(phrase:2,hand:.right,rate:0.75)
+                    entry.goals=[.init(position:right,recall:Date().addingTimeInterval(-86401))]
+                    book.save(entry,to:nil)
+                    let hand=try open(book)
+                    try check(hand.part == .right && hand.segment?.retest==true,"due right-hand test skipped")
+                    hand.play();try play(hand)
+                    hand.followSongStep()
+                    try check(hand.part == .both && hand.isRecital && hand.segment?.recital == .section(ids) &&
+                              hand.targets.count==original.count && hand.stream.isEmpty,"hand retest lost the pending section")
+                    try play(hand)
+                    try check(hand.review.steady && hand.results.hits==32 && hand.songStep == .next(4),
+                              "reprojected test didn't score both hands")
+                }
+                chain.followSongStep()
+                try check(chain.segment?.recital == .section(ids) && chain.countIn==2 && chain.stream.isEmpty,"bad section start")
+                try play(chain)
+                if id==3 {try check(chain.songStep == .next(4),"second section not offered")}
+            }
+        }
+        let progress=chain.book.songs.first?.journey
+        try check(progress?.sections.count==2 && progress?.wholeRate==nil && chain.songStep == .recital(.whole,0.75),
+                  "stitched sections should only unlock a full rehearsal")
+        chain.followSongStep()
+        try check(chain.segment?.recital == .whole && chain.rate==0.75 && chain.lower==0,"section to full")
+        chain.pause()
+        let failed=try open()
+        failed.startActivity(.memory)
+        let missed=failed.cues[10].notes[0].id
+        try playPhrase(failed,original.filter{$0.id != missed})
+        try check(failed.coaching?.context.section.recital == .repair(1..<4) && failed.coaching?.step == .drill,
+                  "miss should lead to neighboring phrases")
+        try reportImage(failed,root,"recital-miss")
+        for _ in 0..<5 where failed.coaching != nil {
+            failed.followCoach()
+            try play(failed)
+        }
+        try check(failed.segment?.recital == .repair(1..<4) && failed.rate==1 &&
+                  failed.book.songs.first?.journey?.completed==nil && failed.songStep == .recital(.whole,1),
+                  "local repair should return to the beginning")
+        try reportImage(failed,root,"recital-repair")
+        failed.followSongStep()
+        try playPhrase(failed,original)
+        try check(failed.book.songs.first?.journey?.completed != nil,"recovery never returned to original")
+        var long=SongProgress(key:123,last:.init(phrase:96,hand:.both,rate:0.75))
+        long.journey = .init()
+        for id in 0..<97 {
+            let item=SongProgress.Position(phrase:id,hand:.both,rate:0.75)
+            _=long.record(item,issue:nil,group:nil,recalled:true,at:Date())
+            long.journey?.phrases[id]=item.rate
+        }
+        var book=PracticeBook()
+        book.save(long,to:nil)
+        let decoded=PracticeBook(try JSONEncoder().encode(book.songs)).songs.first
+        try check(decoded?.goals.count==64 && decoded?.journey?.phrases.count==97 &&
+                  SongProgress.Journey.block(96,count:97)==92..<97,"long song progress lost with expiring goals")
+        print("PASS whole recall, count-in, no assistance, interruptions, restart, slow rehearsal, sections and local correction")
     }
 
     @MainActor static func checkProgression(_ root:URL) throws {
@@ -2378,7 +2591,7 @@ import AVFoundation
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
         if CommandLine.arguments.dropFirst(2).first=="--phrasing" {
-            do {try checkProgression(root);try checkCoach(root,phrasingOnly:true)}
+            do {try checkRecital(root);try checkProgression(root);try checkCoach(root,phrasingOnly:true)}
             catch {print("FAIL:",error);exit(1)}
             return
         }
@@ -2388,6 +2601,7 @@ import AVFoundation
             try checkStageControls()
             try checkRetention()
             try checkMelodyHarmony(root)
+            try checkRecital(root)
             try checkProgression(root)
             try checkRepertoire()
             try checkPracticeFlow()

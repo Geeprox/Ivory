@@ -129,6 +129,18 @@ struct PhraseReturn {
     var guided=false
 }
 
+enum RecitalScope:Equatable,Codable {
+    case section(Range<Int>),whole,repair(Range<Int>)
+
+    var title:String {
+        switch self {
+        case .section(let ids):return "连弹第 \(ids.lowerBound+1)–\(ids.upperBound) 句"
+        case .whole:return "整曲背奏"
+        case .repair(let ids):return "复弹第 \(ids.lowerBound+1)–\(ids.upperBound) 句"
+        }
+    }
+}
+
 struct Segment {
     let span:Range<Int>
     let phrase:Int?
@@ -138,6 +150,7 @@ struct Segment {
     var joining:Int?
     var recovering=false
     var retest=false
+    var recital:RecitalScope?
     /// Start after the preceding chord and end strictly before the next attack.
     /// Leave enough real time for the last release when the phrase ends in a rest.
     func bounds(_ cues:[Cue],duration:Double)->Range<Double> {

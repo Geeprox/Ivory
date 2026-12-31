@@ -64,8 +64,12 @@ extension Lesson {
         if !keepGuidance {phraseReturn?.guided=false}
         part=new
         if previous != nil {segment=nil;time=start}
-        rebuild()
-        if let previous {remapSegment(previous,in:start..<end)}
+        if new == .both,let scope=previous?.recital,mode == .memory {
+            rebuild(advancing:SongResume(scope,rate:rate))
+        } else {
+            rebuild()
+            if let previous {remapSegment(previous,in:start..<end)}
+        }
         rememberPosition()
         if was {play()}
     }
@@ -74,8 +78,10 @@ extension Lesson {
         guard let first=cues.firstIndex(where:{range.contains($0.time)}),
               let last=cues.lastIndex(where:{range.contains($0.time)}) else {loop=false;return}
         let phrase=previous.phrase.flatMap{_ in phrases.first{$0.span.contains(first)}?.id}
-        segment=Segment(span:first..<(last+1),phrase:phrase,drill:previous.drill,preservedRange:range)
-        pedalPlan=phrasePedal(notes.filter{range.contains($0.start)},until:range.upperBound)
+        segment=Segment(span:first..<(last+1),phrase:phrase,drill:previous.drill,preservedRange:range,recital:previous.recital)
+        if previous.recital != .whole {
+            pedalPlan=phrasePedal(notes.filter{range.contains($0.start)},until:range.upperBound)
+        }
         if mode == .wait {time=cues[first].time}
     }
 
@@ -94,6 +100,10 @@ extension Lesson {
         }
         if value != .show && needsHarmony() {return}
         if let segment {begin(segment,mode:value,rate:rate);return}
+        if value == .memory && !loop && canRecite {
+            beginRecital(.whole,rate:rate)
+            return
+        }
         if song.study != nil && part == .both && !loop {studyRun(value);return}
         pause();save();route=nil;original=false;mode=value
         if song.study != nil || loop || time>=upper-0.033 {time=lower}

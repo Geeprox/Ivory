@@ -32,6 +32,7 @@ extension Lesson {
     }
     func advancePulse(_ t:Double) {
         if countIn>0 && t>=countTarget {countIn=0}
+        if isRecital && countIn==0 {return}
         if let half=halfBeat,t>=half {
             halfBeat=nil
             if subdividing && t<nextClick && t-half<0.07*rate {audio.click(accent:false)}
@@ -95,11 +96,15 @@ extension Lesson {
     }
     func pedalInput(midi:Int?=nil,shift:Bool?=nil,mouse:Bool?=nil,stamp:Double=CACurrentMediaTime()) {
         if original || report || curriculum || desk {return}
-        if pedalMode == .auto && ((midi ?? 0)>0 || shift==true || mouse==true) {changePedal(.manual)}
+        let firstPress=pedalMode == .auto && ((midi ?? 0)>0 || shift==true || mouse==true)
+        if firstPress {
+            if playing && isRecital {pedalMode = .manual}
+            else {changePedal(.manual)}
+        }
         if let midi {midiPedal=midi}
         if let shift {shiftPedal=shift}
         if let mouse {mousePedal=mouse}
-        let old=pedalLevel>=64
+        let old = !firstPress && pedalLevel>=64
         let t=mode == .wait ? time:mark+(stamp-beatClock)*rate
         updateDamper(t,stamp:stamp)
         let down=pedalLevel>=64
@@ -108,12 +113,10 @@ extension Lesson {
         if let due=evaluation,down==due.down,waiting==nil,
            pedalTarget != nil || abs(due.time-t)<(mode == .wait ? 0.09:0.18)*rate {
             pedalCursor+=1
-            let note=targets.last(where:{$0.start<=due.time})
             let teaching=song.study?.usesPedal==true || route?.current == .pedal
-            let needsContact=down || ((song.study == .change || route?.current == .pedal) && (note?.end ?? 0)>due.time)
-            let active=targets.filter{$0.start<=due.time && $0.end>due.time}
-            let held=active.contains{pressed.contains($0.pitch) && results.answered.contains($0.id)}
-            if teaching && !micLive && needsContact && !held,let note {
+            if teaching && !micLive,let note=targets.last(where:{$0.start<=due.time}),
+               down || ((song.study == .change || route?.current == .pedal) && note.end>due.time),
+               !targets.contains(where:{$0.start<=due.time && $0.end>due.time && pressed.contains($0.pitch) && results.answered.contains($0.id)}) {
                 pedalMisses+=1
                 results.pedalErrors.append((note.start,"先弹 "+note.label+"，按住琴键再"+(down ? "踩下":"抬起")+"踏板"))
             } else {pedalHits+=1}

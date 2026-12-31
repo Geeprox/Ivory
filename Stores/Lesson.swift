@@ -136,7 +136,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
     var targets=[Note]()
     var cues=[Cue]()
     var time=0.0
-    var rate=1.0 {didSet {if oldValue != rate {pendingExpression?.comparable=false}}}
+    var rate=1.0 {didSet {if oldValue != rate {pendingExpression?.comparable=false;interruptTake()}}}
     var playing=false
     @ObservationIgnored var sequenced=false
     @ObservationIgnored private var sequenceStart=0.0
@@ -183,6 +183,19 @@ struct RecentScore:Codable,Identifiable,Equatable {
     var finderSource:UInt64?
     var practiceSource:UInt64?
     var songStep:SongStep?
+    private enum TakeState {case ready,playing,interrupted,finished}
+    private var takeState=TakeState.ready
+    var isRecital:Bool {mode == .memory && part == .both && segment?.recital != nil}
+    var eligibleTake:Bool {
+        guard takeState == .finished,isRecital,!original,!results.interrupted,!results.acoustic,
+              stream.isEmpty,let segment,let recital=segment.recital,let expected=recitalSegment(recital),
+              segment.span==expected.span,!segment.drill,
+              recital != .whole || (lower==0 && upper==song.duration) else {return false}
+        return pedalMode != .manual || pedalHits==max(0,pedalPlan.nextIndex(upper.nextDown)-firstPedalAction(lower))
+    }
+    private func interruptTake() {
+        if takeState == .playing {takeState = .interrupted}
+    }
     var accompaniment:Accompaniment?
     private(set) var canHarmonize=false
     var harmonyRecall=[String]()
@@ -371,7 +384,13 @@ struct RecentScore:Codable,Identifiable,Equatable {
     var independentStudies=Set<Int>()
     var earPreview=false
     var recommendedStudy:Study {dailyTask().study}
-    var pedalMode=PedalMode.auto {didSet {if oldValue != pedalMode {pendingExpression?.comparable=false}}}
+    var pedalMode=PedalMode.auto {
+        didSet {
+            guard oldValue != pedalMode else {return}
+            pendingExpression?.comparable=false
+            if oldValue != .auto || pedalMode != .manual {interruptTake()}
+        }
+    }
     var pedalPlan=PedalPlan()
     var harmony=HarmonyGuide()
     var pedalLevel=0
@@ -879,8 +898,8 @@ struct RecentScore:Codable,Identifiable,Equatable {
         if version != .original {_=plan.pace(rate)}
         notes=plan.apply(notes)
         hasTwoHands=notes.contains{$0.left} && notes.contains{!$0.left}
-        targets=notes.filter(part.accepts)
-        cues=Cue.group(song.canPhrase ? notes:targets)
+        targets=song.canPhrase ? notes:notes.filter(part.accepts)
+        cues=Cue.group(targets)
         canHarmonize=song.canPhrase && !cues.isEmpty && cues.allSatisfy{$0.notes.count==1} &&
             (version == .line || version == .easy || !hasTwoHands || Set(notes.map(\.track)).count==1)
         if let printed=song.printed {phrases=Phrase.notated(cues,bars:printed.bars)}
@@ -911,7 +930,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         if song.hasHarmony,version == .playable,let melody=song.melodyTrack,focus==song.initialTracks {
             harmony=HarmonyGuide(notes:notes,melodyTrack:melody,plan:pedalPlan)
         } else {harmony=HarmonyGuide()}
-        if segment != nil {
+        if segment != nil && segment?.recital != .whole {
             pedalPlan=phrasePedal(notes.filter{(a..<b).contains($0.start)},until:b)
         }
         var sound=version == .line ? []:song.notes.filter{!focus.contains($0.track) && !muted.contains($0.track)}
@@ -932,7 +951,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         } else {
             sound+=notes.filter{mode == .show || !part.accepts($0)}.map{mode == .show ? voiced[$0.id] ?? $0:$0}
         }
-        stream=sound.sorted{$0.start<$1.start}
+        stream=isRecital ? []:sound.sorted{$0.start<$1.start}
         // Opening or resuming a phrase chooses a speed after the initial
         // fingering pass. Show the correct holds even before the first key.
         if startPractice || resume != nil {paceHands(live:false)}
@@ -1062,6 +1081,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         store?.set(try? JSONEncoder().encode(sessions),forKey:"history")
     }
     func resetPractice() {
+        takeState = .ready
         stopReplay();comparison=nil;pendingExpression=nil
         freshTest=false;testResult=nil
         transferAttempt=nil;halfBeat=nil
@@ -1153,6 +1173,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         if playing {pause();save()} else {play()}
     }
     func pause(finishing:Bool=false) {
+        interruptTake()
         if !finishing {freshTest=false;pendingTest=nil}
         if harmonyAudition {stopExample()}
         barPreview=nil;melodyPreview=false
@@ -1175,6 +1196,9 @@ struct RecentScore:Codable,Identifiable,Equatable {
             return
         }
         if results.total==0 {startTime=time}
+        if isRecital && takeState == .ready {
+            takeState=time==lower && !original && results.total==0 ? .playing:.interrupted
+        }
         if ready && !keepTail {audio.silence()}
         sounding=[:]
         if original,let source=playback {
@@ -1294,6 +1318,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         if drained {
             let echo=earPreview,firstEcho=freshTest && testItem?.kind == .ear
             let excerpt=barPreview
+            if takeState == .playing {takeState = .finished}
             pause(finishing:true);save()
             if let excerpt {time=excerpt.lowerBound;return}
             if echo {studyRun(.memory);freshTest=firstEcho && playing;return}

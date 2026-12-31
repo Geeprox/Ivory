@@ -54,6 +54,14 @@ extension Lesson {
 
     func contextForPractice(at id:Int,within range:Range<Int>,including passage:Range<Int>?=nil)->Coaching.Context {
         if let exercise {return exercise.context}
+        if isRecital,segment?.recital == .whole,
+           let first=phrases.first(where:{$0.span.contains(passage?.lowerBound ?? id)}),
+           let last=phrases.first(where:{$0.span.contains(passage?.last ?? id)}) {
+            let nearby=(max(first.id-1,0)..<min(last.id+2,phrases.count))
+            if nearby != phrases.indices,let repair=recitalSegment(.repair(nearby)) {
+                return Coaching.Context(section:repair,wholeStudy:false,mode:mode,rate:rate)
+            }
+        }
         if let segment {return Coaching.Context(section:segment,wholeStudy:false,mode:mode,rate:rate)}
         if let passage {
             if loop {

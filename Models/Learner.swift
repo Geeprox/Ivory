@@ -130,7 +130,9 @@ struct Coaching {
         switch step {
         case .drill:return skill.title
         case .confirm:return "这段弹对了，再试一次"
-        case .restore:return "短练已稳，放回"+(context.wholeStudy ? "整课":"原句")
+        case .restore:
+            if context.section.recital != nil {return "把刚才这处接回前后乐句"}
+            return "短练已稳，放回"+(context.wholeStudy ? "整课":"原句")
         }
     }
     var action:String {
@@ -139,7 +141,7 @@ struct Coaching {
             let name=trial?.method == .pulse ? "分拍练":trial?.method == .connect ? "连起来练":skill.retryMode == .wait ? "慢练":"跟拍练"
             return name+" \(span.count) 组"
         case .confirm:return "再练一遍"
-        case .restore:return context.wholeStudy ? "回到整课":"回到原句"
+        case .restore:return context.section.recital?.title ?? (context.wholeStudy ? "回到整课":"回到原句")
         }
     }
 }

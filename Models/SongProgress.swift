@@ -27,6 +27,26 @@ struct SongProgress:Codable {
             return date.timeIntervalSince(recall)>=RecallSpacing.delay(stage)
         }
     }
+    struct Journey:Codable {
+        var phrases=[Int:Double]()
+        var sections=[Int:Double]()
+        var wholeRate:Double?
+        var completed:Date?
+        var pending:RecitalScope?
+        var speed=1.0
+
+        static func block(_ id:Int,count:Int)->Range<Int> {
+            var start=id/4*4
+            if start>0 && count-start==1 {start-=4}
+            return start..<(count-start<=5 ? count:start+4)
+        }
+        func nextBlock(after block:Range<Int>,count:Int)->Range<Int>? {
+            if block.count>1,sections[block.lowerBound]==nil,block.allSatisfy({phrases[$0] != nil}) {return block}
+            return stride(from:0,to:count,by:4).lazy.map{Self.block($0,count:count)}.first {
+                $0.count>1 && sections[$0.lowerBound]==nil
+            }
+        }
+    }
     let key:UInt64
     var source:UInt64?
     var selection:Selection?
@@ -34,6 +54,7 @@ struct SongProgress:Codable {
     var guided:Bool?
     var bass:Position?
     var goals=[Goal]()
+    var journey:Journey?
 
     func next(at date:Date)->(position:Position,goal:Goal?) {
         if let due=goals.filter({$0.due(date)}).min(by:{
@@ -48,7 +69,7 @@ struct SongProgress:Codable {
         // A slower attempt can still help, but must not lower the test speed.
         if let previous,position.rate+0.0001<previous.position.rate {return nil}
         if let issue,let group {
-            if bass != nil && previous?.due(date)==true && !position.matches(last) {
+            if (bass != nil || journey?.pending != nil) && previous?.due(date)==true && !position.matches(last) {
                 last=position
                 bass=nil
             }
@@ -85,6 +106,14 @@ struct PracticeBook {
             var clean=entry
             if let bass=entry.bass,!bass.valid || bass.hand == .right || entry.last.hand != .right ||
                 bass.phrase != entry.last.phrase {clean.bass=nil}
+            if var path=entry.journey {
+                path.phrases=path.phrases.filter{(0..<1_000_000).contains($0.key) && (0.25...1.5).contains($0.value)}
+                path.sections=path.sections.filter{(0..<1_000_000).contains($0.key) && (0.25...1.5).contains($0.value)}
+                if !(0.25...1.5).contains(path.speed) {path.pending=nil;path.speed=1}
+                if !(0.25...1.5).contains(path.wholeRate ?? 0) {path.wholeRate=nil}
+                if (path.wholeRate ?? 0)<1 {path.completed=nil}
+                clean.journey=path
+            }
             clean.goals=Array(entry.goals.prefix(64).filter {
                 $0.position.valid && ($0.recall != nil || ($0.issue != nil && (0..<8).contains($0.group ?? -1)))
             })

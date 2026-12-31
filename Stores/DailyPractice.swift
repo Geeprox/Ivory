@@ -14,6 +14,7 @@ extension Lesson {
 
     func recordEvidence(at date:Date) {
         guard review.finished,!results.acoustic,!results.interrupted,!original,mode != .show,
+              !isRecital || eligibleTake,
               !review.points.isEmpty,results.hits+results.wrong>0,
               !review.points.contains(where:{$0.cue.notes.contains{$0.reading?.check==true}}) else {return}
         let independent=mode == .memory && rate>=1 && segment?.drill != true &&
