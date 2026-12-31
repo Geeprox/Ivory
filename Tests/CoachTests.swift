@@ -235,7 +235,7 @@ import AVFoundation
               let buffer=AVAudioPCMBuffer(pcmFormat:Grand.format,frameCapacity:512) else {
             throw ImportError.bad("Missing listening test instrument")
         }
-        let pickup=AcousticInput.Pickup()
+        let pickup=AcousticInput.Pickup(channels:Int(buffer.format.channelCount))
         let ear=try AcousticInput.Stream(44100,polyphonic:true)
         buffer.frameLength=512
         let input=buffer.floatChannelData!

@@ -173,29 +173,66 @@ final class AcousticInput {
     private var generation=0
     private var observer:NSObjectProtocol?
     final class Pickup {
+        // RMS thresholds are in normalized PCM, independent of the output volume.
+        private let quiet:Float=0.0003,attack:Float=0.001
         private var selected=0
+        private var tail:Int?
+        private var recent:[Float]
+
+        init(channels:Int) {
+            recent=[Float](repeating:0,count:channels)
+        }
 
         func copy(_ buffer:AVAudioPCMBuffer)->[Float] {
             let frames=Int(buffer.frameLength),count=Int(buffer.format.channelCount)
-            guard frames>0,count>0,let channels=buffer.floatChannelData else {return []}
+            guard frames>0,count>0,count==recent.count,!buffer.format.isInterleaved,
+                  let channels=buffer.floatChannelData else {return []}
             func rms(_ index:Int)->Float {
                 var level:Float=0
                 vDSP_rmsqv(channels[index],1,&level,vDSP_Length(frames))
                 return level
             }
-            if selected>=count {selected=0}
             let current=selected,level=rms(current)
-            // Keep one waveform, even with opposite polarities. Below both
-            // onset floors, require a 4x advantage to switch a valid input.
-            if !level.isFinite || level<0.001 {
-                var best=level.isFinite ? level*4 : -1
-                for index in 0..<count where index != current {
-                    let other=rms(index)
-                    if other.isFinite && other>best {selected=index;best=other}
+            let active=level.isFinite && level>0
+            let onset=active && level>max(attack,2*recent[current])
+            let sustained=active && !onset && recent[current]>attack
+            // A stereo tail can dip briefly on one side. Keep a 100 ms peak
+            // half-life so a change in balance alone cannot switch the input.
+            let decay=Float(exp2(-Double(frames)/(0.1*buffer.format.sampleRate)))
+            var best:Float=level.isFinite ? 0:-1,tailLevel:Float=0
+            for index in 0..<count {
+                let other=index==current ? level:rms(index)
+                guard other.isFinite else {recent[index]=0;continue}
+                if index==tail {tailLevel=other}
+                if index != current && other>best && !onset {
+                    let newSource=sustained && recent[index]<quiet && other>attack
+                    if !active || newSource || (other>4*level && other>2*recent[index]) {
+                        best=other;selected=index
+                    }
                 }
-                if best<0 {return [Float](repeating:0,count:frames)}
+                recent[index]=max(other,recent[index]*decay)
             }
-            return Array(UnsafeBufferPointer(start:channels[selected],count:frames))
+            if !level.isFinite && best<0 {tail=nil;return [Float](repeating:0,count:frames)}
+            if selected != current {
+                tail=sustained ? current:nil
+                tailLevel=level
+            }
+            // End an overlap at the noise floor, without waiting for digital zero.
+            // Check polarity at attacks. Unrelated notes can briefly line up in decay.
+            if tailLevel<quiet {tail=nil}
+            if let old=tail,selected != current || onset {
+                var dot:Float=0
+                vDSP_dotpr(channels[selected],1,channels[old],1,&dot,vDSP_Length(frames))
+                let primary=selected==current ? level:best
+                if abs(dot)>=0.98*Float(frames)*primary*tailLevel {
+                    selected=current;tail=nil
+                }
+            }
+            var samples=Array(UnsafeBufferPointer(start:channels[selected],count:frames))
+            if let old=tail {
+                vDSP_vadd(channels[selected],1,channels[old],1,&samples,1,vDSP_Length(frames))
+            }
+            return samples
         }
     }
     final class Stream {
@@ -224,7 +261,7 @@ final class AcousticInput {
         guard format.channelCount>0,(8000...192000).contains(format.sampleRate),format.commonFormat == .pcmFormatFloat32,
               !format.isInterleaved else {throw ImportError.bad("没有可用的麦克风输入。请在系统声音设置中选好设备。")}
         let stream=try Stream(format.sampleRate,polyphonic:polyphonic)
-        let pickup=Pickup()
+        let pickup=Pickup(channels:Int(format.channelCount))
         input.installTap(onBus:0,bufferSize:512,format:nil){[weak self] buffer,when in
             let copy=pickup.copy(buffer)
             guard !copy.isEmpty else {return}

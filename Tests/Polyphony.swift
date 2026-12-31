@@ -225,16 +225,16 @@ enum Polyphony {
         return pcm
     }
 
-    private static func resample(_ pcm:[Float])->[Float] {
+    static func resample(_ pcm:[Float])->[Float] {
         (0..<Int(Double(pcm.count-1)*48000/44100)).map {j in
             let x=Double(j)*44100/48000,k=Int(x)
             return pcm[k]+Float(x-Double(k))*(pcm[k+1]-pcm[k])
         }
     }
 
-    private static func reflected(_ dry:[Float])->[Float] {
+    static func reflected(_ dry:[Float],seed:UInt32=891)->[Float] {
         var result=dry
-        var rng:UInt32=891
+        var rng=seed
         for i in dry.indices {
             rng=1664525 &* rng &+ 1013904223
             var sample=dry[i]

@@ -12,6 +12,9 @@ import AVFoundation
         }
         do {
             try checkInput()
+            try checkOverlap()
+            try checkNoise()
+            if !bundled {try checkRecordings()}
             try Polyphony.verify(grand,bundled:bundled)
         }
         catch {print("FAIL",error);exit(1)}
@@ -21,51 +24,184 @@ import AVFoundation
             try single(model,bundled:true)
         }
     }
-    private static func checkInput()throws {
-        let recording=try AVAudioFile(forReading:PianoBank.b.appendingPathComponent("60-2-0.flac"))
-        let rate=recording.processingFormat.sampleRate
-        guard let excerpt=AVAudioPCMBuffer(pcmFormat:recording.processingFormat,frameCapacity:24576),
-              excerpt.format.channelCount==2 else {throw ImportError.bad("Expected a stereo Model B recording")}
-        try recording.read(into:excerpt)
+    private static func recording(_ file:URL)throws->([Float],[Float]) {
+        let source=try AVAudioFile(forReading:file)
+        guard let excerpt=AVAudioPCMBuffer(pcmFormat:source.processingFormat,frameCapacity:24576),
+              excerpt.format.channelCount==2,excerpt.format.sampleRate==44100 else {
+            throw ImportError.bad("Expected a stereo Model B recording at 44100 Hz")
+        }
+        try source.read(into:excerpt)
         func channel(_ index:Int)->[Float] {
             let data=UnsafeBufferPointer(start:excerpt.floatChannelData![index],count:Int(excerpt.frameLength))
             return [Float](repeating:0,count:8192)+data+[Float](repeating:0,count:16384)
         }
-        let left=channel(0),right=channel(1),quiet=[Float](repeating:0,count:left.count)
-        func hear(_ inputs:[[Float]],_ poly:Bool)throws->[PitchFollower.Event] {
-            let pickup=AcousticInput.Pickup()
-            let stream=try AcousticInput.Stream(rate,polyphonic:poly)
-            let format=AVAudioFormat(standardFormatWithSampleRate:rate,channels:AVAudioChannelCount(inputs.count))!
-            let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:512)!
-            var events=[PitchFollower.Event]()
-            for offset in stride(from:0,to:inputs[0].count,by:512) {
-                let count=min(512,inputs[0].count-offset)
-                buffer.frameLength=AVAudioFrameCount(count)
-                for (index,signal) in inputs.enumerated() {
-                    signal.withUnsafeBufferPointer { samples in
-                        buffer.floatChannelData![index].update(from:samples.baseAddress!+offset,count:count)
-                    }
-                }
-                let audio=pickup.copy(buffer)
-                events+=stream.feed(audio,start:Double(offset)/rate)
-            }
-            return events.filter{$0.velocity>0}
+        return (channel(0),channel(1))
+    }
+
+    private static func hear(_ inputs:[[Float]],_ poly:Bool,rate:Double=44100,block:Int=512)throws->[PitchFollower.Event] {
+        let pickup=AcousticInput.Pickup(channels:inputs.count)
+        let stream=try AcousticInput.Stream(rate,polyphonic:poly)
+        guard let first=inputs.first,inputs.allSatisfy({$0.count==first.count}),
+              let layout=AVAudioChannelLayout(layoutTag:kAudioChannelLayoutTag_DiscreteInOrder | UInt32(inputs.count)) else {
+            throw ImportError.bad("Invalid microphone channel layout")
         }
+        let format=AVAudioFormat(standardFormatWithSampleRate:rate,channelLayout:layout)
+        guard let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(block)),
+              let channels=buffer.floatChannelData else {throw ImportError.bad("Missing microphone test buffer")}
+        var events=[PitchFollower.Event]()
+        for offset in stride(from:0,to:first.count,by:block) {
+            let count=min(block,first.count-offset)
+            buffer.frameLength=AVAudioFrameCount(count)
+            for (index,signal) in inputs.enumerated() {
+                signal.withUnsafeBufferPointer { samples in
+                    channels[index].update(from:samples.baseAddress!+offset,count:count)
+                }
+            }
+            let audio=pickup.copy(buffer)
+            guard audio.count==count else {throw ImportError.bad("Dropped microphone frames")}
+            events+=stream.feed(audio,start:Double(offset)/rate)
+        }
+        return events
+    }
+
+    private static func same(_ a:[PitchFollower.Event],_ b:[PitchFollower.Event])->Bool {
+        a.elementsEqual(b){$0.key==$1.key && $0.velocity==$1.velocity && $0.stamp==$1.stamp}
+    }
+
+    private static func checkInput()throws {
+        let (left,right)=try recording(PianoBank.b.appendingPathComponent("60-2-0.flac"))
+        let quiet=[Float](repeating:0,count:left.count)
         var failed=false
         for poly in [false,true] {
-            let mono=try hear([right],poly)
-            let first=try hear([left,quiet],poly)
-            let second=try hear([quiet,right],poly)
-            let opposite=try hear([right,right.map{-$0}],poly)
-            let silence=try hear([quiet,quiet],poly)
+            func attacks(_ channels:[[Float]])throws->[PitchFollower.Event] {
+                try hear(channels,poly).filter{$0.velocity>0}
+            }
+            let mono=try attacks([right])
+            let first=try attacks([left,quiet])
+            let second=try attacks([quiet,right])
+            let opposite=try attacks([right,right.map{-$0}])
+            let lateCopy=right.indices.map{$0<16384 ? Float(0):-right[$0]}
+            guard try same(hear([right],poly),hear([right,lateCopy],poly)) else {
+                throw ImportError.bad("Reversed polarity changed an active piano voice")
+            }
+            let invalid=[Float](repeating:.nan,count:quiet.count)
+            let backup=try attacks([invalid,quiet,quiet,right])
+            let silence=try attacks([quiet,quiet])
+            let dropped=try attacks([invalid,invalid])
             print("Pickup",poly ? "chord":"single","mono",mono.map(\.key),"first",first.map(\.key),
                   "second",second.map(\.key),"opposite",opposite.map(\.key),"silence",silence.map(\.key))
-            if mono.map(\.key) != [60] || first.map(\.key) != [60] || !silence.isEmpty ||
-                [second,opposite].contains(where:{$0.map(\.key) != [60] || $0.first?.stamp != mono.first?.stamp}) {
+            if mono.map(\.key) != [60] || first.map(\.key) != [60] || !silence.isEmpty || !dropped.isEmpty ||
+                [second,opposite,backup].contains(where:{$0.map(\.key) != [60] || $0.first?.stamp != mono.first?.stamp}) {
                 failed=true
             }
         }
         guard !failed else {throw ImportError.bad("Lost or shifted piano input across microphone channels")}
+        let (l,r)=try recording(PianoBank.b.appendingPathComponent("96-2-0.flac"))
+        let tail=try hear([l],true)
+        guard try same(tail,hear([l,r],true)),tail.contains(where:{$0.velocity==0}) else {
+            throw ImportError.bad("Stereo piano tail changed the detected release")
+        }
+    }
+
+    private static func checkOverlap()throws {
+        let (_,c)=try recording(PianoBank.b.appendingPathComponent("60-2-0.flac"))
+        let (_,e)=try recording(PianoBank.b.appendingPathComponent("64-2-0.flac"))
+        let offset=[Float](repeating:0,count:c.count/3)
+        for gain:Float in [0.16,0.5,1] {
+            let right=c.map{$0*gain}+offset,left=offset+e
+            let both=zip(left,right).map(+)
+            for poly in [false,true] {
+                for size in [128,512,960,4410] {
+                    let expected=try hear([both],poly,block:size)
+                    guard expected.filter({$0.velocity>0}).map(\.key)==[60,64],
+                          expected.filter({$0.velocity==0}).map(\.key)==[60,64] else {
+                        throw ImportError.bad("Missing overlapping piano attacks or releases")
+                    }
+                    for inputs in [[left,right],[right,left]] {
+                        let hits=try hear(inputs,poly,block:size)
+                        guard same(expected,hits) else {
+                            print("Pickup overlap",gain,poly,size,expected,hits)
+                            throw ImportError.bad("Changed piano events over another channel's decay")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static func checkNoise()throws {
+        // A small noise floor keeps both physical inputs non-zero even
+        // between phrases. A previous overlap must not cancel a later note.
+        let (_,c)=try recording(PianoBank.b.appendingPathComponent("60-2-0.flac"))
+        let (_,e)=try recording(PianoBank.b.appendingPathComponent("64-2-0.flac"))
+        let space=[Float](repeating:0,count:16384)
+        let a=c+space+c,b=space+e+c.map{-$0}
+        let l=Polyphony.reflected(a),r=Polyphony.reflected(b,seed:15)
+        let hits=try hear([l,r],true).filter{$0.velocity>0}.map(\.key)
+        print("Pickup after noise",hits)
+        guard hits==[60,64,60] else {throw ImportError.bad("Residual input canceled the next piano phrase")}
+        for (a,b) in [(48,56),(52,60),(56,62),(60,66),(64,70),(68,76),(72,80)] {
+            let (_,first)=try recording(PianoBank.b.appendingPathComponent("\(a)-2-1.flac"))
+            let (_,second)=try recording(PianoBank.b.appendingPathComponent("\(b)-2-0.flac"))
+            let delay=[Float](repeating:0,count:13700)
+            let left=Polyphony.resample(Polyphony.reflected(first+delay))
+            let right=Polyphony.resample(Polyphony.reflected(delay+second,seed:15))
+            let both=zip(left,right).map(+)
+            let reference=try hear([both],true,rate:48000,block:960)
+            guard reference.filter({$0.velocity>0}).map(\.key)==[a,b],
+                  reference.filter({$0.velocity==0}).map(\.key)==[a,b] else {
+                throw ImportError.bad("Reflected pair was not recognized on the direct input")
+            }
+            for inputs in [[left,right],[right,left]] {
+                let routed=try hear(inputs,true,rate:48000,block:960)
+                guard reference.elementsEqual(routed,by:{
+                    $0.key==$1.key && ($0.velocity>0)==($1.velocity>0) && abs($0.stamp-$1.stamp)<0.020
+                }) else {throw ImportError.bad("Reflected piano pair changed across channels")}
+            }
+        }
+    }
+
+    private static func checkRecordings()throws {
+        let files=try FileManager.default.contentsOfDirectory(at:PianoBank.b,includingPropertiesForKeys:nil)
+            .filter{$0.pathExtension=="flac"}.sorted{$0.path<$1.path}
+        guard files.count==252 else {throw ImportError.bad("Missing Model B microphone test recordings")}
+        for rate:Double in [44100,48000] {
+            var exact=0,matched=0,stereo=0,swapped=0,missed=0,extra=0
+            let block=rate==44100 ? 512:960
+            for file in files {
+                guard let pitch=Int(file.lastPathComponent.split(separator:"-")[0]) else {
+                    throw ImportError.bad("Missing pitch for "+file.lastPathComponent)
+                }
+                let (l,r)=try recording(file)
+                let left=rate==44100 ? l:Polyphony.resample(l)
+                let right=rate==44100 ? r:Polyphony.resample(r)
+                let quiet=[Float](repeating:0,count:right.count)
+                let reference=try hear([right],true,rate:rate,block:block)
+                let secondary=try hear([quiet,right],true,rate:rate,block:block)
+                let primary=try hear([left],true,rate:rate,block:block)
+                let pair=try hear([left,right],true,rate:rate,block:block)
+                let reverse=try hear([right,left],true,rate:rate,block:block)
+                let keys=secondary.filter{$0.velocity>0}.map(\.key)
+                let hasPitch=keys.contains(pitch)
+                if keys==[pitch] {exact+=1}
+                if !hasPitch {missed+=1}
+                extra+=keys.count-(hasPitch ? 1:0)
+                if same(reference,reverse) {swapped+=1} else {print("Pickup swapped mismatch",file.lastPathComponent)}
+                if same(reference,secondary) {matched+=1}
+                if same(primary,pair) {stereo+=1} else {print("Pickup mismatch",file.lastPathComponent)}
+            }
+            print("Pickup recordings",rate,"total",files.count,"right matches",matched,"stereo matches",stereo,"swapped",swapped,
+                  "right exact",exact,"missed",missed,"extra",extra)
+            guard matched==files.count,stereo==files.count,swapped==files.count else {
+                throw ImportError.bad("Recorded piano events changed with the input channel")
+            }
+            // Matching two empty event streams proves nothing about piano recognition.
+            // Bound missed keys and extra attacks independently at each sample rate.
+            let baseline=rate==44100 ? (exact:166,extra:100):(exact:167,extra:97)
+            guard exact>=baseline.exact,missed<=16,extra<=baseline.extra else {
+                throw ImportError.bad("More errors on isolated Model B key recordings")
+            }
+        }
     }
     private static func single(_ grand:Grand,bundled:Bool)throws {
         print("Single",grand.bank)
