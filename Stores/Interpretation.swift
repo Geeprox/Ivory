@@ -45,19 +45,22 @@ extension Lesson {
         }
         let keys=cues[span].flatMap(\.notes).map{voiced[$0.id] ?? $0}
         let model=PerformancePair.example(keys,target:cues[center],finding:finding,plan:coaching,
-                                           melody:song.melodyTrack,rate:rate,take:results)
-        comparison=PerformancePair(take:results,review:review,cues:cues,range:lower..<upper,
-            rate:rate,target:center,span:span,free:mode == .wait,reference:model,
-            pedal:damper,timing:demonstrationClock,finding:finding,melody:song.melodyTrack)
+                                           rate:rate,take:results) {levels in
+            !checksVoiceBalance || review.keepsBalance(results,melody:song.melodyTrack,span:span,levels:levels)
+        }
+        func pair(_ notes:[Note],_ advice:Expression?)->PerformancePair? {
+            PerformancePair(take:results,review:review,cues:cues,range:lower..<upper,
+                rate:rate,target:center,span:span,free:mode == .wait,reference:notes,
+                pedal:damper,timing:advice?.kind == .line ? PhraseClock():demonstrationClock,finding:advice)
+        }
+        comparison=pair(model,finding)
+        if comparison==nil,finding?.kind == .line {comparison=pair(keys,nil)}
     }
 
-    // A short polishing pass keeps the parent phrase intact. The old key
-    // stream is discarded by begin(). Only one scalar and its landmarks
-    // are carried across; they are never persisted as a raw performance.
     func polishPhrase() {
         guard report,ready,let pair=comparison,let f=pair.finding,coaching==nil,
               let first=review.points.first,let last=review.points.last else {return}
-        let context=expressionRetry?.context ?? contextForPractice(at:f.target,within:first.id..<(last.id+1))
+        let context=expressionRetry?.context ?? contextForPractice(at:f.target,within:first.id..<(last.id+1),including:pair.span)
         if f.reached {
             if context.wholeStudy {rate=context.rate;studyRun(context.mode)}
             else {begin(context.section,mode:context.mode,rate:context.rate)}

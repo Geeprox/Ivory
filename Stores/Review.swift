@@ -37,6 +37,7 @@ extension Lesson {
         if segment.retest,let i=segment.phrase {return "第 \(i+1) 句 · 复测"}
         if let exercise {return exercise.skill.title+" · \(exercise.span.count) 组"}
         if let touchDrill {return touchDrill.rawValue+"练习"}
+        if let retry=expressionRetry {return retry.finding.kind == .line ? "力度练习":"乐句练习"}
         if segment.drill {return "分段慢练"}
         if let i=segment.phrase {
             if preferRepeated && offersSelection,let rank=practiceList.firstIndex(where:{$0.id==i}) {
@@ -47,13 +48,18 @@ extension Lesson {
         return "五音练习"
     }
 
+    var checksVoiceBalance:Bool {
+        route==nil && part == .both && !original && (song.study == .voicing || song.melodyTrack != nil)
+    }
     func assess(finished:Bool,at date:Date=Date()) {
         guard !review.finished else {return}
         review=Review(results,cues:cues,section:lower..<upper,study:song.study,finished:finished)
-        if song.study?.usesPedal == true && route==nil &&
-            (pedalMode != .manual || pedalMisses>0 || pedalHits != pedalPlan.events.count) {review.steady=false}
+        if song.study?.usesPedal == true && route==nil {
+            let expected=max(0,pedalPlan.nextIndex(upper.nextDown)-firstPedalAction(lower))
+            if pedalMode != .manual || pedalMisses>0 || pedalHits != expected {review.steady=false}
+        }
         if finished {
-            if route==nil,part == .both,!original,song.study == .voicing || song.melodyTrack != nil {
+            if checksVoiceBalance {
                 review.compareVoices(results,melody:song.melodyTrack)
             }
             recordEvidence(at:date)

@@ -4,14 +4,15 @@ extension Review {
     /// One comparison per clean, paired attack. Skip ambiguous textures,
     /// computer keys, fixed velocity and one-off bass accents. A general
     /// piece needs stronger evidence than a lesson explicitly on voicing.
-    mutating func compareVoices(_ take:Practice,melody:Int?) {
+    mutating func compareVoices(_ take:Practice,melody:Int?,replacing:[Int:Int]=[:]) {
         guard steady,!take.acoustic,!take.interrupted,finished else {return}
         var pairs=[Int:Balance]()
         for (i,p) in points.enumerated() {
             let notes=p.cue.notes
             guard notes.count==2,let l=notes.first(where:\.left),let r=notes.first(where:{!$0.left}),
                   l.pitch<r.pitch,melody==nil || (r.track==melody && l.track != melody),
-                  let a=take.touches[l.id]?.velocity,let b=take.touches[r.id]?.velocity,
+                  let a=replacing[l.id] ?? take.touches[l.id]?.velocity,
+                  let b=replacing[r.id] ?? take.touches[r.id]?.velocity,
                   (1...127).contains(a),(1...127).contains(b) else {continue}
             pairs[i]=Balance(left:a,right:b)
         }
@@ -27,6 +28,21 @@ extension Review {
             points[i].flag(.balance,reason,200+level.difference)
             steady=false
         }
+    }
+    // The first and last few attacks have different neighbours in a short
+    // drill. A suggested contour must work both alone and in the original.
+    func keepsBalance(_ take:Practice,melody:Int?,span:Range<Int>,levels:[Int:Int])->Bool {
+        guard let first=points.first else {return false}
+        let section=(span.lowerBound-first.id)..<(span.upperBound-first.id)
+        guard section.clamped(to:points.indices)==section else {return false}
+        func balanced(_ bounds:Range<Int>)->Bool {
+            var check=Review()
+            check.finished=true;check.steady=true
+            check.points=Array(points[bounds])
+            check.compareVoices(take,melody:melody,replacing:levels)
+            return check.steady
+        }
+        return balanced(section) && (section==points.indices || balanced(points.indices))
     }
     func balanceSummary(in span:Range<Int>)->String? {
         let pairs=points.filter{span.contains($0.id)}.compactMap(\.dynamics)

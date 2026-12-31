@@ -52,9 +52,21 @@ extension Lesson {
         return scope.utf8.reduce(UInt64(14695981039346656037)){($0 ^ UInt64($1)) &* 1099511628211}
     }
 
-    func contextForPractice(at id:Int,within range:Range<Int>)->Coaching.Context {
+    func contextForPractice(at id:Int,within range:Range<Int>,including passage:Range<Int>?=nil)->Coaching.Context {
         if let exercise {return exercise.context}
         if let segment {return Coaching.Context(section:segment,wholeStudy:false,mode:mode,rate:rate)}
+        if let passage {
+            if loop {
+                let current=Segment(span:range,phrase:nil,preservedRange:lower..<upper)
+                return Coaching.Context(section:current,wholeStudy:false,mode:mode,rate:rate)
+            }
+            if let start=phrases.first(where:{$0.span.contains(passage.lowerBound)}),
+               let end=phrases.first(where:{$0.span.contains(passage.upperBound-1)}),
+               song.study==nil,start.id != end.id {
+                let joined=(start.span.lowerBound..<end.span.upperBound).clamped(to:range)
+                return Coaching.Context(section:Segment(span:joined,phrase:nil),wholeStudy:false,mode:mode,rate:rate)
+            }
+        }
         let phrase=phrases.first{$0.span.contains(id)}
         let wholeStudy=song.study != nil && !loop && part == .both
         let span=wholeStudy ? range:phrase?.span.clamped(to:range) ?? range

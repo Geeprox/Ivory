@@ -170,6 +170,8 @@ if mode in ("--coach","--pitch") or "--personal-pop" in sys.argv:
     if mode in ("--coach","--pitch") and not train_ear:
         entry.update(purpose="Offline practice regression with synthetic test material",
                      outputs=[str(work/("CoachTest" if mode=="--coach" else "Pitch"))])
+        if mode=="--coach" and len(sys.argv)>3 and sys.argv[2]=="--phrasing":
+            entry["purpose"]="Offline phrase comparison and retry with simulated dynamics on supplied scores"
 if mode=="--motion" and not entry.get("steps"):
     flags=[k+"=1" for k in ("IVORY_TIMED","IVORY_KINEMATICS","IVORY_DIGITS") if os.getenv(k)=="1"]
     if os.getenv("IVORY_SLOW"):flags.append("IVORY_SLOW="+str(float(os.environ["IVORY_SLOW"])))
@@ -212,7 +214,7 @@ def inputs():
     # opening an unchanged build. Hash sources as well as optional bank files.
     h=hashlib.sha256()
     files=[Path("script")/s for s in ("build.py","Icon.swift","PersonalScores.py")]
-    files.extend(Path("Tests")/s for s in ("Release.swift","Movement.swift","PracticeFiles.swift","BeatDynamics.py","BeatDynamics.csv",
+    files.extend(Path("Tests")/s for s in ("Release.swift","Movement.swift","PracticeFiles.swift","CoachTests.swift","BeatDynamics.py","BeatDynamics.csv",
                                          "ComparePhrasing.py","TestPhrasingGate.py"))
     for folder in ("App","Services","Stage","Stores","Views","Models","Resources"):
         for f in Path(folder).rglob("*"):
@@ -304,7 +306,7 @@ def cleanup():
     # Reopening a signed app or reusing a build produces no compiler files.
     last=max((p.stat().st_mtime for p in work.rglob("*") if p.exists()),default=work.stat().st_mtime)
     entry.update(lastRun=prior.get("command"),lastStatus=prior.get("status"),lastWrite=last)
-    for name in ("launchSeconds","reuse","privateScores","coreChecks","spectralChecks"):
+    for name in ("launchSeconds","reuse","privateScores","coreChecks","spectralChecks","coachingChecks"):
         if name in prior:entry[name]=prior[name]
     shutil.rmtree(work)
     assert not work.exists()
@@ -469,7 +471,7 @@ def main():
     if mode in ("--prepare","--prepare-keys","--prepare-separator"):return
     sources=sorted(str(f) for folder in ("Models","Services","Stage","Stores","Views") for f in Path(folder).glob("*.swift"))
     compiler=["xcrun","swiftc","-swift-version","5","-module-cache-path",work/"modules","-target","arm64-apple-macos14.0","-parse-as-library"]
-    if mode in ("--scores","--hosted","--editions","--coach","--stage","--test","--motion",
+    if mode in ("--scores","--hosted","--editions","--stage","--test","--motion",
                 "--isolate","--second","--check-song","--benchmark","--song"):
         compiler.append("Tests/PracticeFiles.swift")
     plugins=Path(subprocess.check_output(["xcode-select","-p"],text=True).strip())/"Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins"
@@ -620,12 +622,15 @@ def main():
         run(*compiler,"-Onone","-whole-module-optimization",*sources,"Tests/EditionPreview.swift","-o",work/"EditionPreview")
         run(work/"EditionPreview",work,sys.argv[2])
         return
-    if mode=="--coach":
-        run("/usr/bin/python3","-B","Tests/ScoreFixture.py",work)
-        level="-Onone" if os.getenv("IVORY_COACH_DEBUG")=="1" else "-O"
-        run(*compiler,level,"-whole-module-optimization",*sources,"Tests/CoachTests.swift","-o",work/"CoachTest")
-        run(work/"CoachTest",work)
-        return
+    if mode in ("--coach","--verify"):
+        args=["--phrasing"] if mode=="--verify" else sys.argv[2:]
+        if args and args[0]!="--phrasing":sys.exit("Use --coach [--phrasing [scores...]]")
+        if not args:run("/usr/bin/python3","-B","Tests/ScoreFixture.py",work)
+        level="-Onone" if mode=="--verify" or os.getenv("IVORY_COACH_DEBUG")=="1" else "-O"
+        run(*compiler,level,"-whole-module-optimization",*sources,"Tests/PracticeFiles.swift","Tests/CoachTests.swift","-o",work/"CoachTest")
+        run(work/"CoachTest",work,*args)
+        entry["coachingChecks"]="phrasing" if args else "full"
+        if mode=="--coach":return
     if mode=="--stage":
         compiler.append("-DSTAGE_ONLY")
         sources=[s for s in sources if not str(s).startswith("Views/")]

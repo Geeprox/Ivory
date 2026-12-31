@@ -12,10 +12,12 @@ struct Expression {
     let measured:Int
     let aim:Int
     var previous:Int?
+    var melodyIDs=[Int]()
+    var shape:Swell.Shape?
 
     var reached:Bool {
         switch kind {
-        case .line:return measured>=aim && measured<=aim+18
+        case .line:return shape == .shaped
         case .link:return measured<=aim && measured >= -100
         case .breath:return measured>=aim
         case .pedal:return measured<=aim
@@ -25,40 +27,107 @@ struct Expression {
         if reached {return result}
         if previous != nil {
             if kind == .line {
-                if measured>aim+18 {return "这次重音有点突出"}
-                return "把力度变化连成一条线"
+                switch shape {
+                case .accent:return "圈出的音突然重了"
+                case .excess:return "这次的强弱反差有点大"
+                case .entry:return "先轻一点，再慢慢加重"
+                case .ending:return "句尾还没有收下来"
+                case .uneven:return "试着让强弱变化更连贯"
+                default:return title
+                }
             }
             if kind == .link && measured < -100 {return "这次两个音重叠得有点久"}
         }
         return title
     }
     var action:String {
-        if reached {return "把这处变化放回原来的乐句里，再听一遍。"}
-        if kind == .line && measured>aim+18 {return "保留起伏，把最响的音弹轻一点。听听它和前后两音能否连成一句。"}
+        if reached {return "回到原来的乐句，试着再弹出这处变化。"}
+        switch shape {
+        case .accent:return "把圈出的音弹轻一点，前后几个音也跟着渐强、渐弱。"
+        case .excess:return "保留这个起伏，把最响的几个音弹轻一点。"
+        case .entry:return "让前面几个音逐渐变响，到圈出的音最响。"
+        case .ending:return "过了圈出的音就逐渐收轻，最后一个音仍然弹满。"
+        default:break
+        }
         if kind == .link && measured < -100 {return "第二个音一响就松开前一个，听两音衔接处是否清楚。"}
         return cue
     }
     var change:String? {
         guard let previous else {return nil}
-        let units=kind == .line ? "":" ms"
         let name:String
         switch kind {
-        case .line:name="重音与两端的力度差"
+        case .line:return nil
         case .link:
             func length(_ value:Int)->String {value<0 ? "重叠 \(abs(value)) ms":"间隔 \(value) ms"}
             return length(previous)+"  →  "+length(measured)
         case .breath:name="句间留白"
         case .pedal:name="旧音延续"
         }
-        return "\(name)  \(previous) → \(measured)\(units)"
+        return "\(name)  \(previous) → \(measured) ms"
     }
     var result:String {
         switch kind {
-        case .line:return "旋律的强弱拉开了"
+        case .line:return "听得出渐强和收尾了"
         case .link:return "这两个音接上了"
         case .breath:return "两句之间留出了呼吸"
         case .pedal:return "这次换踏更干净了"
         }
+    }
+}
+
+struct Swell {
+    enum Shape {case flat,accent,entry,ending,excess,uneven,shaped}
+    let peak:Int,measured:Int,aim:Int
+    let shape:Shape
+
+    init?(_ reference:[Int],played:[Int]) {
+        let count=reference.count
+        guard (5...16).contains(count),played.count==count,
+              (reference+played).allSatisfy({(1...127).contains($0)}),
+              let high=played.max(),let low=played.min(),high>low,
+              let top=reference.max(),let k=reference.firstIndex(of:top) else {return nil}
+        let long=count>=9
+        let side=long ? 3:1
+        guard k>=side,k<count-side,top-max(reference[0],reference[count-1]) >= (long ? 8:6) else {return nil}
+        func contrast(_ v:[Int])->(rise:Int,fall:Int) {
+            if !long {return (v[k]-v[0],v[k]-v[count-1])}
+            let center=v[(k-1)...(k+1)].sorted()[1]
+            return (center-(v[0]+v[1])/2,center-(v[count-1]+v[count-2])/2)
+        }
+        let model=contrast(reference)
+        if long {
+            guard min(model.rise,model.fall)>=5,top-min(reference[k-1],reference[k+1])<=7,
+                  !reference.indices.contains(where:{abs($0-k)>2 && reference[$0]>=top-1}) else {return nil}
+        }
+        let actual=contrast(played)
+        peak=k
+        aim=min(12,max(long ? 4:5,min(model.rise,model.fall)*2/3))
+        measured=min(actual.rise,actual.fall)
+        if high-low<=5 && measured<aim {shape = .flat;return}
+        let support=max(played[k-1],played[k+1])
+        if played[k]-support>max(6,top-max(reference[k-1],reference[k+1])+3) ||
+           (played[k]==high && support<=low+1) {
+            shape = .accent;return
+        }
+        if actual.rise<aim {shape = .entry;return}
+        if actual.fall<aim {shape = .ending;return}
+        if measured>aim+18 {shape = .excess;return}
+        if played[k]<high-5 {shape = .uneven;return}
+        func gradual(_ notes:[Int])->Bool {
+            guard notes.count>2 else {return true}
+            let start=long ? (notes[0]+notes[1])/2:notes[0]
+            let end=long ? notes.suffix(3).sorted()[1]:notes[notes.count-1]
+            let margin=max(1,(end-start)/5)
+            var previous=start,between=false
+            for i in 1..<(notes.count-1) {
+                let level=long ? notes[(i-1)...(i+1)].sorted()[1]:notes[i]
+                if previous-level>4 {return false}
+                previous=max(previous,level)
+                if start+margin<=level && level<=end-margin {between=true}
+            }
+            return between
+        }
+        shape=gradual(Array(played[...k])) && gradual(Array(played[k...].reversed())) ? .shaped:.uneven
     }
 }
 
@@ -144,7 +213,7 @@ struct ExpressionReader {
         guard review.steady,review.expressionTip==nil,
               study==nil || single || melody != nil || study == .voicing || study == .recital || study == .waltz || study == .heldBass
         else {return best}
-        var line=[(id:Int,n:Note,t:Touch)]()
+        var line=[(id:Int,n:Note,t:Touch)](),phrases=[Int:Expression]()
         for row in rows {
             guard let n=voice(row),let t=take.touches[n.id] else {
                 if single || row.cue.notes.contains(where:{!$0.left}) {line.removeAll(keepingCapacity:true)}
@@ -177,34 +246,38 @@ struct ExpressionReader {
                     }
                 }
                 if interval>2.2 || n.start-old.n.end>0.24 || n.left != old.n.left ||
+                    (study == .recital && row.id-old.id>1) ||
                     n.start<old.n.end-0.12 {line.removeAll(keepingCapacity:true)}
             }
             line.append((row.id,n,t))
-            if line.count>7 {line.removeFirst()}
-            guard line.count>=5,study==nil || study == .voicing || study == .recital || study == .waltz || study == .song else {continue}
-            // Require a supported interior summit, not just the highest
-            // pitch. Compare relative dynamics, irrespective of input gain.
+            if line.count>16 {line.removeFirst()}
+            guard best==nil,line.count>=5,retry==nil || retry?.kind == .line,
+                  study==nil || study == .voicing || study == .recital || study == .waltz || study == .song else {continue}
             for width in 5...line.count {
                 let window=Array(line.suffix(width))
-                guard let a=window.first,let b=window.last,b.id-a.id<9,
-                      (b.n.start-a.n.start)/rate<=6.6 else {continue}
+                guard let a=window.first,let b=window.last else {continue}
+                var end=b.id+1
+                if study == .recital,end==last.id,last.cue.notes.allSatisfy(\.left) {end+=1}
+                // A held melody note can ring past a bass attack omitted on retry.
+                // Limit the distance between attacks, independent of that next cue.
+                guard (rows[end-1-first.id].cue.time-rows[a.id-first.id].cue.time)/rate<=13.4 else {continue}
                 let levels=window.compactMap{$0.t.velocity}
-                guard levels.count==width,Set(levels).count>1,levels.allSatisfy({(1...127).contains($0)}) else {continue}
                 let model=window.map{example[$0.n.id]?.velocity ?? $0.n.velocity}
-                guard let k=model.indices.max(by:{model[$0]<model[$1]}),k>0,k<width-1 else {continue}
-                let rise=model[k]-max(model[0],model[width-1])
-                guard rise>=6 else {continue}
-                let delta=levels[k]-(levels[0]+levels[width-1])/2
-                let spread=(levels.max() ?? 0)-(levels.min() ?? 0)
-                let goal=min(12,max(5,rise*2/3))
-                let key=window[k].n.label
-                let who=window[k].n.left ? "左手":"右手"
-                let strength=spread<=5 && delta<goal-1 ? 1+Double(rise+width)/100:0
-                consider(.line,window[k].id,a.id..<(b.id+1),who+"这几个音几乎一样响",
-                         "听第 \(k+1) 个音 "+key+"。从 "+a.n.label+" 轻轻起步，渐强到 "+key+"，再收轻到 "+b.n.label+"。",
-                         delta,goal,strength)
+                guard let arc=Swell(model,played:levels) else {continue}
+                let peak=window[arc.peak],span=a.id..<end
+                if let retry {
+                    guard retry.target==peak.id,retry.span==span,retry.melodyIDs==window.map({$0.n.id}) else {continue}
+                } else if let old=phrases[peak.id],old.melodyIDs.count>=width {continue}
+                let who=peak.n.left ? "左手":"右手"
+                phrases[peak.id]=Expression(kind:.line,target:peak.id,span:span,title:who+"这句的强弱很接近",
+                    cue:"从 "+a.n.label+" 轻轻起步，渐强到圈出的 "+peak.n.label+"，再收轻到 "+b.n.label+"。",
+                    measured:arc.measured,aim:arc.aim,previous:retry?.measured,melodyIDs:window.map{$0.n.id},shape:arc.shape)
             }
         }
-        return best
+        if let best {return best}
+        if let retry {return phrases[retry.target]}
+        return phrases.values.filter{$0.shape == .flat}.max {
+            ($0.melodyIDs.count,$0.aim,-$0.target)<($1.melodyIDs.count,$1.aim,-$1.target)
+        }
     }
 }

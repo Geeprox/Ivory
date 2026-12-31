@@ -139,11 +139,13 @@ struct Report:View {
     }
     private var compare:some View {
         let active=lesson.listening == .compare
-        let title=active ? (lesson.hearingExample ? "示范":"我弹的"):"对比听"
+        let title=active ? (lesson.hearingExample ? lesson.comparison?.modelTitle ?? "示范":"我弹的"):"对比听"
         return Button{lesson.listen(.compare)} label:{
             Label(title,systemImage:active ? "stop.fill":"play.fill")
                 .foregroundStyle(active ? Color.champagne:Color.milk)
-        }.help("先听自己的按键，再听 Ivory 用同一音色演奏的示范。示范参考钢琴家的演奏统计。")
+        }.help(lesson.comparison?.finding?.kind == .line
+            ? "先听原来的一遍，再听相同节奏、伴奏和踏板下的旋律强弱变化。"
+            : "先听自己的按键，再听 Ivory 用同一音色演奏的示范。示范参考钢琴家的演奏统计。")
             .disabled(!lesson.ready)
     }
     private var nextRate:Double {
@@ -311,6 +313,10 @@ struct Report:View {
     }
 }
 
+private extension PerformancePair {
+    var modelTitle:String {contour.isEmpty ? "示范":"力度示范"}
+}
+
 private struct ListeningStrip:View {
     let lesson:Lesson,pair:PerformancePair
     var body:some View {
@@ -322,7 +328,7 @@ private struct ListeningStrip:View {
     private func strip(_ model:Bool)->some View {
         let kind:Listen=model ? .modelClip:.takeClip
         let active=lesson.listening?.paired==true && lesson.hearingExample==model
-        let label=model ? "示范":"我弹的"
+        let label=model ? pair.modelTitle:"我弹的"
         let tint:Color=model ? .champagne:.milk
         let clip=model ? pair.model:pair.player
         let duration=max(0.1,pair.player.length,pair.model.length)
@@ -332,7 +338,7 @@ private struct ListeningStrip:View {
                 HStack(spacing:6) {
                     Image(systemName:active ? "stop.fill":"play.fill").font(.system(size:9))
                     Text(label).font(.callout.weight(.medium))
-                }.frame(width:62,alignment:.leading).foregroundStyle(tint)
+                }.frame(width:pair.contour.isEmpty ? 62:74,alignment:.leading).foregroundStyle(tint)
                 Canvas {context,size in
                     if !pair.contour.isEmpty {
                         drawContour(&context,size:size,model:model,time:time,tint:tint)
@@ -362,12 +368,12 @@ private struct ListeningStrip:View {
         let low=levels.min() ?? 0,high=levels.max() ?? 127
         let range=CGFloat(max(20,high-low))
         let middle=CGFloat(high+low)/2
-        let end=max(marks.last?.time ?? 0,marks.last?.referenceTime ?? 0,0.1)
+        let end=max(marks.last?.time ?? 0,0.1)
         let width=size.width-22
         var line=Path(),points=[CGPoint]()
         for mark in marks {
             let value=CGFloat(model ? mark.reference:mark.level)
-            let x=10+width*(model ? mark.referenceTime:mark.time)/end
+            let x=10+width*mark.time/end
             let point=CGPoint(x:x,y:size.height/2-(value-middle)*(size.height-11)/range)
             if let prior=points.last {
                 let half=(prior.x+x)/2
@@ -376,7 +382,7 @@ private struct ListeningStrip:View {
             points.append(point)
         }
         context.stroke(line,with:.color(tint.opacity(0.68)),style:StrokeStyle(lineWidth:1.6,lineCap:.round))
-        let played=time.flatMap{now in marks.lastIndex{(model ? $0.referenceTime:$0.time)<=now}}
+        let played=time.flatMap{now in marks.lastIndex{$0.time<=now}}
         for (i,p) in points.enumerated() {
             let focus=marks[i].focus
             if focus || i==played {

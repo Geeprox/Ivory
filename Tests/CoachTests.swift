@@ -62,7 +62,7 @@ import AVFoundation
         }
         print("PASS legacy touch removed, reach and beginner preference survive relaunch")
     }
-    @MainActor static func checkCoach(_ root:URL) throws {
+    @MainActor static func checkCoach(_ root:URL,phrasingOnly:Bool=false) throws {
         func student(_ study:Study,_ mode:Mode = .tempo)->Lesson {
             let app=Lesson(store:nil)
             if study.teachesBass {
@@ -74,6 +74,11 @@ import AVFoundation
             app.focus=[0];app.ready=true
             app.studyRun(mode)
             return app
+        }
+        if phrasingOnly {
+            try checkExpression(root,student)
+            for path in CommandLine.arguments.dropFirst(3) {try checkSongContours(URL(fileURLWithPath:path))}
+            return
         }
         func perform(_ app:Lesson,issue:TrainingSkill?=nil,at index:Int=4,delta:Double=0.05,when:Date=Date()) {
             let bounds=app.segment?.span ?? app.cues.indices
@@ -473,17 +478,73 @@ import AVFoundation
         }
         print("Adaptive coach: sync 100 ms, repeated miss, 5 to 3 groups, two checks, original lesson and phrase restored. 24h simulated return, speed guard, timing, pitch, legato, pedal, replay and evidence gates passed.")
     }
+    @MainActor static func checkSongContours(_ file:URL)throws {
+        let app=Lesson(store:nil)
+        app.song=try MIDIReader.read(file)
+        app.focus=app.song.initialTracks;app.version = .playable;app.mode = .tempo
+        app.ready=true;app.rebuild()
+        func perform(_ span:Range<Int>,from start:Int,levels:[Int:Int]=[:]) {
+            for i in span {
+                for n in app.cues[i].notes {
+                    let v=levels[n.id] ?? (n.left ? 44:74)+(i-start)%3
+                    app.results.hit(n,at:n.start,stamp:n.start,rate:1,free:false,velocity:v)
+                    app.results.release(n.pitch,at:n.end)
+                    app.results.record(n.pitch,v,at:n.start)
+                    app.results.record(n.pitch,0,at:n.end)
+                }
+            }
+            for e in app.pedalPlan.playback where e.time<app.upper {
+                app.results.record(nil,e.level,at:e.time)
+            }
+            app.pause(finishing:true)
+            app.assess(finished:true);app.report=true
+        }
+        var tested=0,long=0,rejected=0
+        for first in stride(from:0,to:app.cues.count,by:10) {
+            let span=first..<min(app.cues.count,first+30)
+            guard span.count>=9 else {continue}
+            let section=Segment(span:span,phrase:nil)
+            let bounds=section.bounds(app.cues,duration:app.song.duration)
+            app.loop=true;app.segment=section;app.a=bounds.lowerBound;app.b=bounds.upperBound
+            app.pedalPlan=app.phrasePedal(app.notes.filter{bounds.contains($0.start)},until:app.b)
+            app.resetPractice()
+            perform(span,from:first)
+            guard app.review.steady else {rejected+=1;continue}
+            guard let pair=app.comparison,let target=pair.finding,target.kind == .line else {continue}
+            guard pair.player.steps.count==pair.model.steps.count,
+                  zip(pair.player.steps,pair.model.steps).allSatisfy({a,b in
+                      a.frame==b.frame && a.id==b.id && a.pitch==b.pitch &&
+                      ((a.velocity>0 && a.id>=0 && b.velocity>0) || a.velocity==b.velocity)
+                  }),pair.contour.count>=5 else {throw ImportError.bad("Mismatched phrase A/B")}
+            app.polishPhrase()
+            guard app.playing,app.segment?.span==pair.span else {throw ImportError.bad("Failed to start phrase \(first)")}
+            let suggestions=Dictionary(uniqueKeysWithValues:zip(target.melodyIDs,pair.contour.map(\.reference)))
+            perform(pair.span,from:first,levels:suggestions)
+            guard let retry=app.comparison?.finding,retry.reached,retry.melodyIDs==target.melodyIDs,
+                  retry.previous==target.measured,retry.span==target.span else {
+                throw ImportError.bad("Did not accept the demonstrated phrase \(first), \(pair.span), steady \(app.review.steady)")
+            }
+            tested+=1
+            if pair.contour.count>=9 {long+=1}
+        }
+        print("Score phrasing windows",file.lastPathComponent,"total",tested,"long",long,"unsteady",rejected)
+        guard tested>0 else {throw ImportError.bad("No usable dynamic comparison in selected score")}
+    }
+
     @MainActor static func checkExpression(_ root:URL,_ student:(Study,Mode)->Lesson) throws {
         func play(_ app:Lesson,midi:Bool=true,shaped:Bool=false,short:Int?=nil,late:Int?=nil,
-                  hold:Int?=nil,pedal:Bool=false,extra:Bool=false,fixed:Bool=false) {
+                  hold:Int?=nil,pedal:Bool=false,extra:Bool=false,fixed:Bool=false,
+                  melody:[Int]?=nil,sway:Bool=false,manual:Bool=false,bass:Int=50) {
             var events=[PerformanceEvent]()
             func stamp(_ t:Double)->Double {app.beatClock+(t-app.mark)/app.rate}
             for i in app.segment?.span ?? app.cues.indices {
                 for key in app.cues[i].notes {
-                    let v=shaped ? key.velocity:(key.left ? 50:72)+(fixed ? 0:i%3)
+                    let velocity=shaped ? key.velocity:(key.left ? bass:72)+(fixed ? 0:i%3)
+                    let v=key.left ? velocity:melody?[i] ?? velocity
+                    let shift=sway ? Double((i%5)-2)*0.008:0
                     let end=hold==i ? app.cues[i+1].time-0.01:key.end-(i==short ? 0.29:0)
-                    events.append(PerformanceEvent(time:stamp(key.start)+(i==late ? 0.125:0),pitch:key.pitch,value:v))
-                    events.append(PerformanceEvent(time:stamp(end),pitch:key.pitch,value:0))
+                    events.append(PerformanceEvent(time:stamp(key.start)+shift+(i==late ? 0.125:0),pitch:key.pitch,value:v))
+                    events.append(PerformanceEvent(time:stamp(end)+shift,pitch:key.pitch,value:0))
                 }
             }
             if extra {
@@ -495,8 +556,14 @@ import AVFoundation
                 events.append(PerformanceEvent(time:stamp(app.cues[0].time+0.1),pitch:nil,value:108))
                 events.append(PerformanceEvent(time:stamp(app.cues[2].time+0.03),pitch:nil,value:0))
             }
+            if manual {
+                for e in app.pedalPlan.events.dropFirst(app.pedalCursor) where e.time<app.upper {
+                    events.append(PerformanceEvent(time:stamp(e.time),pitch:nil,value:e.down ? 127:0))
+                }
+            }
             for e in events.sorted(by:{$0.time<$1.time}) {
                 if let key=e.pitch {app.key(key,e.value,stamp:e.time,midi:midi)}
+                else if manual {app.pedalInput(midi:e.value,stamp:e.time)}
                 else {app.results.record(nil,e.value,at:e.time)}
             }
             app.pause(finishing:true);app.assess(finished:true);app.report=true
@@ -538,6 +605,127 @@ import AVFoundation
         arc.polishPhrase()
         guard arc.segment==nil,arc.playing,arc.expressionRetry==nil else {throw ImportError.bad("Lost whole study after polishing")}
         arc.pause()
+        let accent=student(.voicing,.tempo)
+        play(accent)
+        guard let peak=accent.comparison?.finding?.target else {throw ImportError.bad("No original summit")}
+        accent.polishPhrase()
+        var punched=Array(repeating:72,count:accent.cues.count)
+        punched[peak]=87
+        play(accent,melody:punched)
+        guard accent.comparison?.finding?.reached==false else {
+            throw ImportError.bad("An isolated accent earned credit for a crescendo")
+        }
+        for steps in [[70,90,86,66,86,66,86,72],[70,80,80,80,80,80,80,70]] {
+            accent.polishPhrase()
+            play(accent,melody:steps)
+            guard accent.comparison?.finding?.reached==false else {throw ImportError.bad("Unshaped short phrase")}
+        }
+        let curve=[61,64,66,70,71,74,77,80,77,74,72,69,66,62,59]
+        func phrase()->Lesson {
+            let app=Lesson(store:nil)
+            var score=Study.voicing.score
+            let ids=score.notes.indices.filter{!score.notes[$0].left}
+            for (i,id) in ids.enumerated() {score.notes[id].velocity=curve[i]}
+            app.song=score;app.focus=[0];app.ready=true;app.studyRun(.tempo)
+            return app
+        }
+        let long=phrase()
+        play(long,pedal:true,sway:true)
+        guard let reading=long.comparison,let target=reading.finding,!target.reached,
+              target.kind == .line,reading.contour.count==15,reading.target==7,
+              reading.contour.filter(\.focus).count==1 else {throw ImportError.bad("Lost the complete dynamic phrase")}
+        let take=reading.player.steps,model=reading.model.steps
+        guard take.count==model.count,take.contains(where:{$0.id<0}),zip(take,model).allSatisfy({a,b in
+            a.frame==b.frame && a.pitch==b.pitch && a.id==b.id &&
+            ((a.pitch>=60 && a.velocity>0 && b.velocity>0) || a.velocity==b.velocity)
+        }),reading.contour.allSatisfy({p in take.contains{Int($0.velocity)==p.level && abs(Double($0.frame)/44100-p.time)<0.00003}}),
+            reading.contour[7].reference>reading.contour[0].reference+10 else {
+            throw ImportError.bad("Dynamics comparison replaced the player's rhythm, accompaniment or pedal")
+        }
+        try picture(long,"long-line")
+        long.polishPhrase()
+        play(long,melody:punched.indices.map{$0==7 ? 91:72})
+        guard long.comparison?.finding?.reached==false,long.comparison?.finding?.previous != nil else {
+            throw ImportError.bad("Long phrase passed on one loud note")
+        }
+        try picture(long,"long-accent")
+        long.polishPhrase()
+        play(long,melody:curve.map{$0+6})
+        guard let result=long.comparison?.finding,result.reached,result.span==target.span,
+              result.target==target.target else {throw ImportError.bad("Consistent arc at a different gain was rejected")}
+        try picture(long,"long-return")
+        long.polishPhrase()
+        guard long.segment==nil,long.playing else {throw ImportError.bad("Lost original phrase after shaping")}
+        long.pause()
+        let held=phrase()
+        held.changeRate(0.96)
+        play(held)
+        guard let line=held.comparison,line.contour.count==15,line.span.upperBound<held.cues.count,
+              held.cues[line.span.upperBound].notes.allSatisfy(\.left) else {throw ImportError.bad("Missing the final sustained melody note")}
+        held.polishPhrase()
+        play(held,melody:line.contour.map(\.reference))
+        guard held.comparison?.finding?.reached==true,held.comparison?.span==line.span else {
+            throw ImportError.bad("A sustain across the next bass note changed the phrase on retry")
+        }
+        let close=phrase()
+        play(close,bass:65)
+        guard let voiced=close.comparison,voiced.contour.count==15 else {throw ImportError.bad("No balanced phrase example")}
+        close.polishPhrase()
+        play(close,melody:voiced.contour.map(\.reference),bass:65)
+        guard close.review.steady,close.comparison?.finding?.reached==true else {
+            throw ImportError.bad("Following the example caused \(String(describing:close.review.focus?.issue))")
+        }
+        let independent=phrase()
+        play(independent,melody:curve)
+        guard independent.comparison?.finding==nil else {throw ImportError.bad("Criticised an already shaped phrase")}
+        let exact=phrase()
+        play(exact,melody:reading.contour.map(\.reference))
+        guard exact.review.steady,exact.comparison?.finding==nil else {throw ImportError.bad("Criticised the model's own interpretation")}
+        for levels in [[62,62,62,62,62,62,78,79,78,62,62,62,62,62,62],
+                       [61,64,66,70,71,74,77,80,80,80,80,81,82,82,81]] {
+            let retry=phrase()
+            play(retry);retry.polishPhrase();play(retry,melody:levels)
+            guard retry.comparison?.finding?.reached==false else {throw ImportError.bad("Plateau or unfinished release passed")}
+        }
+        for level in [24,112] {
+            let solo=phrase()
+            solo.pause();solo.part = .right;solo.rebuild();solo.play()
+            play(solo,melody:curve.indices.map{level+$0%3})
+            guard let contrast=solo.comparison,contrast.contour.count==curve.count else {
+                throw ImportError.bad("Lost range at \(level), steady \(solo.review.steady), contour \(solo.comparison?.contour.count ?? -1)")
+            }
+            func energy(_ v:[Int])->Double {v.reduce(0.0){$0+pow(Double($1),2.56)}}
+            let ratio=energy(contrast.contour.map(\.reference))/energy(contrast.contour.map(\.level))
+            guard abs(10*log10(ratio))<0.25 else {throw ImportError.bad("Changed the learner's dynamic scale")}
+            solo.polishPhrase();play(solo,melody:contrast.contour.map(\.reference))
+            guard solo.comparison?.finding?.reached==true else {throw ImportError.bad("Model outside the playable range")}
+        }
+        let piece=phrase()
+        piece.pause();piece.song.study=nil;piece.song.pedalEvents=[]
+        piece.rebuild();piece.play()
+        play(piece)
+        guard piece.phrases.count>1,let passage=piece.comparison,passage.contour.count==15 else {
+            throw ImportError.bad("No contour across practice groups")
+        }
+        piece.polishPhrase();play(piece,melody:passage.contour.map(\.reference));piece.polishPhrase()
+        guard let returned=piece.segment,!returned.drill,returned.phrase==nil,
+              passage.span.clamped(to:returned.span)==passage.span else {throw ImportError.bad("Lost half the original phrase")}
+        piece.pause()
+        let recital=student(.recital,.tempo)
+        play(recital,manual:true)
+        guard let ending=recital.comparison,ending.finding?.kind == .line,ending.span==16..<32,
+              ending.contour.count==15,recital.pedalHits==16 else {
+            throw ImportError.bad("Missed the second four bars of the recital")
+        }
+        try picture(recital,"recital")
+        recital.polishPhrase()
+        play(recital,shaped:true,manual:true)
+        guard recital.review.steady,recital.pedalHits==8,recital.pedalMisses==0,
+              recital.comparison?.finding?.reached==true else {throw ImportError.bad("Graded a four-bar retry against the full pedal track")}
+        recital.polishPhrase()
+        guard recital.segment==nil,recital.playing,recital.mode == .tempo else {throw ImportError.bad("Recital did not resume")}
+        recital.pause()
+        print("PASS long melody, isolated accent rejected, timing and pedal preserved, regular dynamics restored")
         for midi in [true,false] {
             let gated=student(.voicing,.tempo)
             play(gated,midi:midi,fixed:midi)
@@ -591,6 +779,7 @@ import AVFoundation
         guard let cut=PerformancePair.performance(sustain,window:4..<5),cut.steps.map(\.velocity)==[93,69,34,0,0],
               cut.steps.last?.frame==44100 else {throw ImportError.bad("Damper carry or clip end")}
         try renderPair(pair,root,"contour")
+        try renderPair(ending,root,"recital")
         try renderPair(linked,root,"legato")
         print("PASS paired review: contour, repeat and return, pedal carry and bleed, release, rest, half-speed extra key, interruption, microphone, stop and direct A/B")
     }
@@ -627,7 +816,7 @@ import AVFoundation
                 }
                 return max(1e-16,sum/Double(hi-lo))
             }
-            if name=="contour" {
+            if !pair.contour.isEmpty {
                 guard let peak=pair.contour.first(where:\.focus) else {throw ImportError.bad("Missing peak")}
                 contrasts.append(10*log10(power(peak.time,0.22)/power(pair.lead,0.22)))
             } else {
@@ -638,7 +827,7 @@ import AVFoundation
         }
         print("Model B A/B",name,levels,"local contrast dB",contrasts)
         guard abs(20*log10(levels[0]/levels[1]))<1.0,
-              contrasts[1]-contrasts[0]>(name=="contour" ? 1.5:6) else {throw ImportError.bad("Contrast lost or dominated by volume")}
+              contrasts[1]-contrasts[0]>(pair.contour.isEmpty ? 6:1.5) else {throw ImportError.bad("Contrast lost or dominated by volume")}
     }
 
     static func checkThumbTurns() throws {
@@ -1827,6 +2016,11 @@ import AVFoundation
     @MainActor static func main() throws {
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
+        if CommandLine.arguments.dropFirst(2).first=="--phrasing" {
+            do {try checkCoach(root,phrasingOnly:true)}
+            catch {print("FAIL:",error);exit(1)}
+            return
+        }
         checkRecentScores()
         do {
             try checkHandPreferences()

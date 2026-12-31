@@ -33,11 +33,15 @@ struct PerformancePair {
     let speed:Double
     let lead:Double
     struct Accent {
-        let time:Double,referenceTime:Double
+        let time:Double
         let level:Int,reference:Int
         let focus:Bool
     }
     let contour:[Accent]
+
+    private static func frame(_ time:Double,from start:Double)->Int32 {
+        Int32(max(0,((time-start)*44100).rounded()))
+    }
 
     // Keep nearby mistakes, not just the notes the matcher accepted.
     // Restore CC64 at the cut and close every remaining key and pedal.
@@ -46,7 +50,7 @@ struct PerformancePair {
               !window.isEmpty,window.upperBound-window.lowerBound<=16 else {return nil}
         var steps=[IvoryStep](),held=Set<Int>(),level=0
         func add(_ time:Double,_ pitch:Int?,_ value:Int) {
-            let frame=Int32(max(0,((time-window.lowerBound)*44100).rounded()))
+            let frame=Self.frame(time,from:window.lowerBound)
             steps.append(IvoryStep(frame:frame,id:Int32(pitch ?? -1),pitch:Int32(pitch ?? 0),velocity:Int32(value)))
         }
         let ordered=take.take.sorted{$0.time<$1.time}
@@ -71,7 +75,7 @@ struct PerformancePair {
     }
 
     static func example(_ source:[Note],target:Cue,finding:Expression?,plan:Coaching?,
-                        melody:Int?,rate:Double,take:Practice)->[Note] {
+                        rate:Double,take:Practice,balanced:([Int:Int])->Bool)->[Note] {
         var line=source.map{plan?.example($0) ?? $0}
         let profile=PianistProfile.shared
         if finding?.kind == .link || plan?.skill == .legato {
@@ -87,37 +91,52 @@ struct PerformancePair {
                 line[index].connection=0.9
             }
         }
-        if finding?.kind == .line {
-            // Deliberately make the existing rise and fall easier to hear.
-            // Don't invent a new peak or change the accompaniment.
-            let oneHand=Set(line.map(\.left)).count==1
-            let indices=line.indices.filter{i in oneHand || (melody.map{line[i].track==$0} ?? !line[i].left)}
-            if let peak=indices.firstIndex(where:{target.notes.map(\.id).contains(line[$0].id)}),
-               peak>0,peak<indices.count-1 {
-                let amount=min(26,(profile?.span ?? 18)*1.22)
-                let observed=indices.compactMap{take.touches[line[$0].id]?.velocity}
-                var proposed=[Double]()
-                for (i,index) in indices.enumerated() {
-                    let weight=i<=peak ? Double(i)/Double(peak):Double(indices.count-1-i)/Double(indices.count-1-peak)
-                    let gain=amount*(weight*weight*(3-2*weight)-0.5)
-                    proposed.append(max(1,Double(line[index].velocity)+gain))
-                }
-                // Grand uses gain proportional to v^1.28. Match estimated
-                // phrase energy, not every attack or the loudest peak.
-                let played=observed.reduce(0.0){$0+pow(Double($1),2.56)}
-                let total=proposed.reduce(0.0){$0+pow($1,2.56)}
-                let scale=observed.count==indices.count ? pow(played/total,1/2.56):1
-                for (i,index) in indices.enumerated() {
-                    line[index].velocity=min(127,max(1,Int((proposed[i]*min(1.3,max(0.65,scale))).rounded())))
-                }
+        guard let finding,finding.kind == .line else {return line}
+        let ids=finding.melodyIDs
+        let indices=ids.compactMap {id in line.firstIndex{$0.id==id}}
+        let observed=ids.compactMap{take.touches[$0]?.velocity}
+        let focus=Set(target.notes.map(\.id))
+        let reference=indices.map{line[$0].velocity}
+        guard Set(ids).count==ids.count,indices.count==ids.count,
+              let arc=Swell(reference,played:observed),focus.contains(ids[arc.peak]) else {return []}
+        let peak=arc.peak,amount=min(16,(profile?.span ?? 18)*0.75)
+        let contour=reference.indices.map {i -> Double in
+            let distance=Double(i-peak)/Double(i<peak ? peak:ids.count-1-peak)
+            return max(-12,Double(reference[i]-reference[peak])*0.5)-amount*distance*distance
+        }
+        func clamped(_ value:Double)->Double {min(127,max(1,value))}
+        let powerExponent=2.0*1.28
+        let played=observed.reduce(0.0){$0+pow(Double($1),powerExponent)}
+        func matched(_ scale:Double)->[Double] {
+            let shape=contour.map{$0*scale}
+            var low=1.0,high=127-(shape.min() ?? 0)
+            for _ in 0..<14 {
+                let mid=(low+high)/2
+                let power=shape.reduce(0.0){$0+pow(clamped(mid+$1),powerExponent)}
+                if power<played {low=mid} else {high=mid}
+            }
+            return shape.map{(low+high)/2+$0}
+        }
+        // Try a shallower arc before lifting the melody. The accompaniment
+        // stays untouched and the estimated level change must stay below 0.8 dB.
+        let curves=[1.0,0.8,0.6,0.5].map(matched)
+        for lift in 0...8 {
+            for curve in curves {
+                let levels=curve.map{Int(clamped($0+Double(lift)).rounded())}
+                let power=levels.reduce(0.0){$0+pow(Double($1),powerExponent)}
+                guard abs(10*log10(power/played))<0.8,
+                      Swell(reference,played:levels)?.shape == .shaped,
+                      balanced(Dictionary(uniqueKeysWithValues:zip(ids,levels))) else {continue}
+                for (index,level) in zip(indices,levels) {line[index].velocity=level}
+                return line
             }
         }
-        return line
+        return []
     }
 
     init?(take:Practice,review:Review,cues:[Cue],range:Range<Double>,rate:Double,
           target:Int,span:Range<Int>,free:Bool,reference:[Note],pedal:PedalPlan,
-          timing:PhraseClock,finding:Expression?,melody:Int?) {
+          timing:PhraseClock,finding:Expression?) {
         guard span.contains(target),span.lowerBound>=0,span.upperBound<=cues.count,
               rate>0,let first=review.points.first,let last=review.points.last,
               let onset=take.take.lazy.filter({$0.pitch != nil && $0.value>0}).map(\.time).min(),
@@ -125,8 +144,8 @@ struct PerformancePair {
         let start=cues[span.lowerBound].time
         let tail=cues[span.upperBound-1].time
         let boundary=span.upperBound<=last.id ? cues[span.upperBound].time:range.upperBound
-        let stop=min(boundary,tail+3.2*rate)
-        guard stop>tail,(stop-start)/rate<=14 else {return nil}
+        let stop=min(boundary,tail+3.2*rate,start+14*rate)
+        guard stop>tail else {return nil}
         let window:Range<Double>
         let lead:Double
         if free {
@@ -143,9 +162,12 @@ struct PerformancePair {
         } else {
             guard let origin=take.scoreOrigin,origin.isFinite else {return nil}
             let zero=origin+start/rate
-            let pad:Double
+            var pad:Double
             if span.lowerBound==first.id {pad=max(0.08,zero-onset+0.02)}
             else {pad=min(0.18,(start-cues[span.lowerBound-1].time)/(2*rate))}
+            if finding?.kind == .line,let attack=cues[span.lowerBound].notes.compactMap({take.touches[$0.id]?.onset}).min() {
+                pad=max(pad,zero-attack+0.02)
+            }
             lead=pad
             let finish:Double
             if span.upperBound>last.id {finish=min(origin+stop/rate+0.18,end+0.05)}
@@ -157,25 +179,37 @@ struct PerformancePair {
             window=(zero-pad)..<finish
         }
         guard let player=Self.performance(take,window:window) else {return nil}
-        var steps=Grand.sequence(reference,plan:pedal,from:start,within:start..<stop,timing:timing)
-        guard steps.contains(where:{$0.velocity>0 && $0.id>=0}) else {return nil}
-        for i in steps.indices {
-            steps[i].frame=Int32((Double(steps[i].frame)/rate+lead*44100).rounded())
-            steps[i].returnFrames=Int32((Double(steps[i].returnFrames)/rate).rounded())
-        }
-        self.player=player;self.model=Clip(steps);self.span=span;self.target=target
+        self.player=player;self.span=span;self.target=target
         self.finding=finding;self.speed=rate;self.lead=lead
-        var accents=[Accent]()
-        if finding?.kind == .line {
-            let solo=Set(reference.map(\.left)).count==1
+        if let finding,finding.kind == .line {
+            var steps=player.steps,accents=[Accent]()
             let ids=Set(cues[target].notes.map(\.id))
-            for n in reference where solo || (melody.map{n.track==$0} ?? !n.left) {
-                guard let touch=take.touches[n.id],let level=touch.velocity,
-                      let step=steps.first(where:{$0.id==n.id && $0.velocity>0}) else {continue}
-                accents.append(Accent(time:touch.onset-window.lowerBound,referenceTime:Double(step.frame)/44100,
-                    level:level,reference:n.velocity,focus:ids.contains(n.id)))
+            var prior = -1
+            for id in finding.melodyIDs {
+                guard let n=reference.first(where:{$0.id==id}),let touch=take.touches[id],
+                      let level=touch.velocity,window.contains(touch.onset) else {return nil}
+                let frame=Self.frame(touch.onset,from:window.lowerBound)
+                let matches=steps.indices.filter {j in
+                    let s=steps[j]
+                    return s.frame==frame && s.id>=0 && s.pitch==n.pitch && s.velocity>0
+                }
+                guard matches.count==1,let j=matches.first,j>prior,steps[j].velocity==level else {return nil}
+                prior=j
+                steps[j].velocity=Int32(n.velocity)
+                accents.append(Accent(time:Double(frame)/44100,level:level,reference:n.velocity,focus:ids.contains(id)))
             }
+            guard accents.filter(\.focus).count==1 else {return nil}
+            model=Clip(steps)
+            contour=accents
+        } else {
+            var steps=Grand.sequence(reference,plan:pedal,from:start,within:start..<stop,timing:timing)
+            guard steps.contains(where:{$0.velocity>0 && $0.id>=0}) else {return nil}
+            for i in steps.indices {
+                steps[i].frame=Int32((Double(steps[i].frame)/rate+lead*44100).rounded())
+                steps[i].returnFrames=Int32((Double(steps[i].returnFrames)/rate).rounded())
+            }
+            model=Clip(steps)
+            contour=[]
         }
-        contour=accents
     }
 }
