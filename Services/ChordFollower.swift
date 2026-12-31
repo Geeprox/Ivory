@@ -32,9 +32,11 @@ final class ChordFollower {
     private var oddAttack=[Bool](repeating:false,count:88)
     private struct Voice {
         var held=false
+        var peak:Float=0
         var pending = -1.0
         var score:Float=0
         var last = -1.0
+        var released = -1.0
         var stable=0
         var missing=0
     }
@@ -171,6 +173,7 @@ final class ChordFollower {
         // is ringing. Compare each harmonic stack to its own pre-attack level.
         for k in voices.indices {
             var v=voices[k]
+            if v.held {v.peak=max(v.peak,levels[k])}
             let confidence=probability[k]
             if confidence>0.5 && levels[k]>0.0007 {
                 active+=1
@@ -186,10 +189,10 @@ final class ChordFollower {
                 var repeated=false
                 if v.held && fresh && levels[k]>top*0.12 {
                     repeated=attacks[k]>0.37 && levels[k]>old[k]*1.04
-                    // Only spectra include this frame. Silence clears them, so pair from the newest end.
+                    let alignedPriorFrames=zip(previousLevels.reversed(),history.dropLast().reversed())
                     if !repeated,let spectrum=history.last,
-                       let (trough,reference)=zip(previousLevels.reversed(),history.dropLast().reversed())
-                           .min(by:{$0.0[k]<$1.0[k]}),levels[k]>trough[k]*1.04 {
+                       let (trough,reference)=alignedPriorFrames.min(by:{$0.0[k]<$1.0[k]}),
+                       levels[k]>trough[k]*1.04 {
                         var flux:Float=0,partials:Float=0
                         for j in stride(from:4,through:22,by:3) {
                             let z=positions[k*48+j],i=Int(z)
@@ -219,19 +222,21 @@ final class ChordFollower {
                           min(old[k],levels[k])>previousLevels[dip][k]*1.45 {
                     let delay=(previousLevels.count-dip)*hop+window.count/2
                     let at=t-Double(delay*divisor)/rate
-                    needsTreble=levels[k]<=top*0.75
+                    needsTreble=levels[k]<=max(top*0.75,v.peak*0.25)
                     if at-v.last>0.18 {onset=at}
                 }
-                if let at=onset, !needsTreble || trebleRises.contains(where:{abs($0-at)<=0.048}) {
+                if let estimate=onset, !needsTreble || trebleRises.contains(where:{abs($0-estimate)<=0.048}) {
+                    let at=max(estimate,v.released)
                     if v.held {events.append(Event(key:k+21,velocity:0,stamp:at))}
                     let velocity=min(116,max(32,Int(89+19*log10(levels[k]/0.04))))
                     events.append(Event(key:k+21,velocity:velocity,stamp:at))
-                    v.last=at;v.held=true;v.pending = -1
+                    v.last=at;v.held=true;v.peak=levels[k];v.pending = -1
                 }
             } else {
                 v.stable=0;v.missing+=1
                 if v.held && v.missing>=5 {
-                    events.append(Event(key:k+21,velocity:0,stamp:t-0.05));v.held=false
+                    v.released=t-0.05
+                    events.append(Event(key:k+21,velocity:0,stamp:v.released));v.held=false
                 }
             }
             voices[k]=v
