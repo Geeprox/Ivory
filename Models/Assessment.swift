@@ -248,12 +248,13 @@ struct ReviewTrack {
             }
         }
         if let pedal {
-            let start=review.firstTime,end=pedal.events.last(where:{$0.time>=review.lastTime && $0.time<review.lastTime+1.8 && !$0.down})?.time ?? (review.lastTime+0.36)
-            if pedal.down(start) {events.append(PerformanceEvent(time:timing.play(start)/rate,pitch:nil,value:127))}
-            for e in pedal.events where e.time>start && e.time<=end {
-                events.append(PerformanceEvent(time:timing.play(e.time)/rate,pitch:nil,value:e.down ? 127:0))
+            let start=review.firstTime,end=pedal.playback.last(where:{$0.time>=review.lastTime && $0.time<review.lastTime+1.8 && $0.level==0})?.time ?? (review.lastTime+0.36)
+            let initial=pedal.level(start)
+            if initial>0 {events.append(PerformanceEvent(time:timing.play(start)/rate,pitch:nil,value:initial))}
+            for e in pedal.playback where e.time>start && e.time<=end {
+                events.append(PerformanceEvent(time:timing.play(e.time)/rate,pitch:nil,value:e.level))
             }
-            if pedal.down(end) {events.append(PerformanceEvent(time:timing.play(end)/rate,pitch:nil,value:0))}
+            if pedal.level(end)>0 {events.append(PerformanceEvent(time:timing.play(end)/rate,pitch:nil,value:0))}
         }
         self.init(events)
     }

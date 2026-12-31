@@ -1,7 +1,7 @@
 import Foundation
 
 extension Grand {
-    static func sequence(_ notes:[Note],plan:PedalPlan,from start:Double,within interval:Range<Double> = 0 ..< .infinity,timing:PhraseClock=PhraseClock())->[IvoryStep] {
+    static func sequence(_ notes:[Note],plan:PedalPlan,from start:Double,within interval:Range<Double> = 0 ..< .infinity,timing:PhraseClock=PhraseClock(),rate:Double=1)->[IvoryStep] {
         guard interval.contains(start) else {return []}
         var events=[IvoryStep]()
         let end=interval.upperBound
@@ -29,10 +29,10 @@ extension Grand {
             let plannedDamperContact=min(end,note.end+min(note.earlyLift,contact))
             events[events.count-1].returnFrames=frame(plannedDamperContact)-frame(note.end)
         }
-        let down=plan.down(start)
-        if down {step(start,-1,0,127)}
-        for event in plan.events where event.time>start && event.time<end {step(event.time,-1,0,event.down ? 127:0)}
-        if end.isFinite && plan.down(end.nextDown) {step(end,-1,0,0)}
+        let initial=plan.level(start)
+        if initial>0 {step(start,-1,0,initial)}
+        for event in plan.playback where event.time>start && event.time<end {step(event.time,-1,0,event.level)}
+        if end.isFinite && plan.level(end.nextDown)>0 {step(end,-1,0,0)}
         // Predict a change of bass under one continuous pedal. Use the full
         // interval, even when seeking into the tail of the previous chord.
         var overlaps=[Int:Int32]()
@@ -49,8 +49,10 @@ extension Grand {
                 overlaps[n.id]=Int32(clamping:Int(sample(change)-sample(n.start)))
             }
         }
-        let pedalDownFrame=down ? sample(plan.events[plan.nextIndex(start)-1].time):nil
+        let pedalDownFrame=plan.down(start) ? sample(plan.events[plan.nextIndex(start)-1].time):nil
+        let replayDepths=initial>0 && !plan.depths.isEmpty
         func sustainedAtSeek(_ n:Note)->Bool {
+            if replayDepths {return true}
             guard let pedalDownFrame else {return false}
             return sample(n.end)>=pedalDownFrame
         }
@@ -82,7 +84,24 @@ extension Grand {
                                     attackPedal:plan.down(n.start) ? 1:0,connection:n.connection,returnFrames:0,
                                     singingFrames:n.singing ? Int32(clamping:Int(sample(min(n.end+n.earlyLift,end))-sample(n.start))):0,
                                     bassOverlapFrame:overlaps[n.id] ?? 0,
-                                    attackTrim:0,partialPole:0,bassDepth:0))
+                                    attackTrim:0,partialPole:0,bassDepth:0,release:IvoryRelease()))
+            if replayDepths,n.end<=start {
+                let i=events.count-1,from=sample(n.end)
+                var level=plan.level(n.end),prior:Int32=0
+                func advance(_ time:Double)->Bool {
+                    let age=Int32(clamping:Int(((sample(time)-from)/max(0.05,rate)).rounded()))
+                    ivoryAdvanceRelease(&events[i],Int32(level),age-prior)
+                    prior=age
+                    let state=events[i].release
+                    return state.gain>0.00001 && !(level==0 && (state.frames>=2205 || age>=2205 && n.pitch>=90))
+                }
+                var alive=true
+                for point in plan.depths[plan.playbackIndex(n.end)..<plan.playbackIndex(start)] {
+                    if !advance(point.time) {alive=false;break}
+                    level=point.level
+                }
+                if !alive || !advance(start) {events.removeLast()}
+            }
             if n.end>start {release(n)}
         }
         events.sort {

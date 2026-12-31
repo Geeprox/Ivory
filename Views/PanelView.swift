@@ -84,7 +84,7 @@ struct PanelView:View {
                 ProgressView("踏板行程",value:Double(lesson.pedalLevel),total:127)
                     .accessibilityValue("\(lesson.pedalLevel) / 127")
             } else if lesson.pedalMode == .auto {
-                note(lesson.pedalPlan.events.isEmpty ? "这一段不用踏板。":"金条到白线时踩下，空隙处松开。")
+                note(lesson.pedalPlan.playback.isEmpty ? "这一段不用踏板。":lesson.pedalPlan.depths.isEmpty ? "金条到白线时踩下，空隙处松开。":"跟随踏板图标调整深浅。")
             }
             action("学会换踏板","graduationcap"){lesson.load(Study.change.score)}
         }

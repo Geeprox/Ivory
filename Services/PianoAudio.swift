@@ -261,7 +261,7 @@ final class PianoAudio {
     // Enqueue only self-contained piano demonstrations. Wait mode, live
     // input, other instruments and fallback samplers remain interactive.
     func sequence(_ notes:[Note],plan:PedalPlan,start:Double,rate:Double,automatic:Bool,within interval:Range<Double>,timing:PhraseClock)->Bool {
-        let events=Grand.sequence(notes,plan:plan,from:start,within:interval,timing:timing)
+        let events=Grand.sequence(notes,plan:plan,from:start,within:interval,timing:timing,rate:rate)
         return schedule(events,rate:rate,automatic:automatic)
     }
     func schedule(_ events:[IvoryStep],rate:Double,automatic:Bool)->Bool {

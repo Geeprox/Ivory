@@ -67,14 +67,14 @@ enum MIDIReader {
         r.index=8+header
         var marks=[0:500000], names=[String](), sounds=[Instrument](), parts=[[Event]](), meter="4/4", allCount=0
         var openingKey:ScoreKey?
-        var pedals=[[(Int,Bool)]]()
+        var pedals=[[(Int,Int)]]()
         for _ in 0..<count {
             guard try r.number(4)==0x4d54726b else {throw ImportError.bad("未找到 MIDI 音轨。")}
             let size=try r.number(4)
             guard size<=r.limit-r.index else {throw ImportError.bad("MIDI 音轨被截断。")}
             r.limit=r.index+size
             var tick=0, status=0, name="", program=[Int:Int](), used=[Int:Int]()
-            var moves=[Int:[(Int,Bool)]]()
+            var moves=[Int:[(Int,Int)]]()
             var active=[Int:[Int]](), sustained=[Int:[Int]](), pedal=Set<Int>(), events=[Event]()
             while r.index<r.limit {
                 tick+=try r.delta()
@@ -102,7 +102,7 @@ enum MIDIReader {
                 switch type {
                 case 12:program[ch]=key
                 case 11 where key==64:
-                    if pedal.contains(ch) != (value>=64) {moves[ch,default:[]].append((tick,value>=64))}
+                    if (moves[ch]?.last?.1 ?? 0) != value {moves[ch,default:[]].append((tick,value))}
                     if value>=64 {pedal.insert(ch)}
                     else {
                         pedal.remove(ch)
@@ -141,7 +141,7 @@ enum MIDIReader {
                             names:names,sounds:sounds,parts:parts,pedals:pedals,data:data)
     }
     static func assemble(title:String,division:Int,marks:[Int:Int],meter:String,openingKey:ScoreKey?,
-                         names:[String],sounds:[Instrument],parts:[[Event]],pedals:[[(Int,Bool)]],data:Data?)throws->Score {
+                         names:[String],sounds:[Instrument],parts:[[Event]],pedals:[[(Int,Int)]],data:Data?)throws->Score {
         guard !parts.isEmpty else {throw ImportError.bad("文件中没有可播放的音符。")}
         var tempos=[Tempo](), lastTick=0, elapsed=0.0, us=500000
         for t in marks.keys.sorted() {
@@ -194,7 +194,7 @@ enum MIDIReader {
         guard duration<1e7 else {throw ImportError.bad("乐曲时长异常。")}
         var schedule=[PedalEvent]()
         for (id,track) in pedals.enumerated() {
-            for (t,down) in track {schedule.append(PedalEvent(time:seconds(t),down:down,track:id))}
+            for (t,level) in track {schedule.append(PedalEvent(time:seconds(t),level:level,track:id))}
         }
         return Score(title:title,tracks:tracks,notes:notes,tempos:tempos,duration:duration,meter:meter,isNight:night,initialTracks:selection,coverMIDI:cover ? data:nil,pedalEvents:schedule,openingKey:openingKey)
     }

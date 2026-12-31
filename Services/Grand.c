@@ -25,6 +25,7 @@ typedef struct {
     float connection;
     int ticket,returnFrames,singingFrames,bassOverlapFrame;
     float attackTrim, partialPole, bassDepth;
+    IvoryRelease release;
 } Event;
 struct IvoryPiano {
     Sample bank[bankSize];
@@ -327,7 +328,10 @@ void ivoryClick(IvoryPiano *p,int accent) {post(p,(Event){5,0,0,accent});}
 void ivoryReset(IvoryPiano *p) {post(p,(Event){4,0,0,0});}
 void ivoryAcoustics(IvoryPiano *p,int enabled){post(p,(Event){6,0,0,enabled});}
 static void damping(Voice *v,int pedal) {
-    if(pedal>=64 && v->releaseAgeFrames>=2205 && !v->stopped && !v->restruck)return;
+    float open=(float)pedal/64;
+    float cutoff=0.38f+open*0.60f;
+    if(!v->stopped && !v->restruck && v->releaseAgeFrames>=2205 &&
+       (pedal>=64 || (pedal>0 && cutoff>v->cutoff)))return;
     v->returnFrames=0;
     // Dampers touch the strings after key release. Partial travel shortens
     // the decay and progressively absorbs the upper harmonics.
@@ -345,13 +349,16 @@ static void damping(Voice *v,int pedal) {
         v->damping=1;v->cutoff=1;v->releaseAgeFrames=0;
         return;
     }
-    float open=(float)pedal/64;
     float seconds=(0.85f-0.006f*(v->pitch-60))*(1+3.8f*open*open);
     // A gentle key return closes the damper more gradually. There is no
     // deferred note-off, and the pedal cannot revive a settled string.
     seconds*=1+0.29f*v->connection;
     v->damping=expf(-6.907755f/(44100*seconds));
-    v->cutoff=0.38f+open*0.60f;
+    v->cutoff=cutoff;
+}
+static float touchConnection(int velocity,float connection){
+    float gentle=fminf(1,fmaxf(0,(116-velocity)/56.f));
+    return fminf(1,fmaxf(0,connection))*(.6f+.4f*gentle);
 }
 static void dispatch(IvoryPiano *p,Event e) {
     if(e.kind==11){
@@ -458,7 +465,7 @@ static void dispatch(IvoryPiano *p,Event e) {
     // quieter strokes open up after the hammer has left the string.
     float upper=fminf(1,fmaxf(0,(e.pitch-49)/27.f));
     float gentle=fminf(1,fmaxf(0,(116-e.velocity)/56.f));
-    float connected=fminf(1,fmaxf(0,e.connection))*(.6f+.4f*gentle);
+    float connected=touchConnection(e.velocity,e.connection);
     float carry=connected*upper*(best[0]->fall*(1-mix)+best[1]->fall*mix);
     float late=fminf(1,connected*2.1f)*upper*(best[0]->late*(1-mix)+best[1]->late*mix);
     float corr=best[0]->root==best[1]->root && best[0]->pedalled==best[1]->pedalled ?
@@ -521,6 +528,13 @@ static void dispatch(IvoryPiano *p,Event e) {
         slot->phase=samples*slot->increment;
         slot->lifted=e.keyReleased;
         slot->resumed=1;
+        if(slot->lifted && e.release.damping>0 && p->automatic) {
+            slot->gain*=e.release.gain;
+            slot->releaseAgeFrames=e.release.frames;
+            slot->damping=e.release.damping;
+            slot->cutoff=e.release.cutoff;
+            slot->filter=e.release.filter;
+        }
     }
 }
 static void playStep(IvoryPiano *p,IvoryStep step){
@@ -531,7 +545,7 @@ static void playStep(IvoryPiano *p,IvoryStep step){
                               .returnFrames=step.returnFrames,.singingFrames=step.singingFrames,
                               .bassOverlapFrame=step.bassOverlapFrame,
                               .attackTrim=step.attackTrim,.partialPole=step.partialPole,
-                              .bassDepth=step.bassDepth});
+                              .bassDepth=step.bassDepth,.release=step.release});
     } else if(p->automatic)dispatch(p,(Event){3,0,0,step.velocity});
 }
 // Four-point interpolation keeps the attack spectrum stable as keys are
@@ -612,6 +626,20 @@ static float previewLoss(const Voice *v,int frames){
     if(v->returnFrames>0)phase*=1-.75f*v->connection*(1-phase);
     float weighted=v->restruck || v->stopped ? duration:duration-.88f*seat*(1-phase);
     return powf(v->damping,weighted);
+}
+void ivoryAdvanceRelease(IvoryStep *s,int level,int frames){
+    IvoryRelease r=s->release;
+    if(!r.damping)r=(IvoryRelease){0,1,1,1,1};
+    Voice v={.pitch=s->pitch,.lifted=1,.releaseAgeFrames=r.frames,
+             .connection=touchConnection(s->velocity,s->connection),
+             .damping=r.damping,.cutoff=r.cutoff};
+    damping(&v,level);
+    r.gain*=previewLoss(&v,frames);
+    r.frames=v.releaseAgeFrames+(v.damping<1 ? frames:0);
+    r.filter=v.cutoff+(r.filter-v.cutoff)*powf(.995f,frames);
+    r.cutoff=v.cutoff;
+    r.damping=v.damping;
+    s->release=r;
 }
 static void previewAdvance(IvoryPiano *p,int frames){
     for(int j=0;j<voices;j++){

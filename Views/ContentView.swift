@@ -237,7 +237,7 @@ struct ContentView:View {
                             Text(backing.pattern.action).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
-                } else if lesson.song.study?.usesPedal != false || lesson.pedalMode != .off || !lesson.pedalPlan.events.isEmpty {
+                } else if lesson.song.study?.usesPedal != false || lesson.pedalMode != .off || !lesson.pedalPlan.playback.isEmpty {
                     PedalStrip(lesson:lesson){panel = .pedal}
                         .popover(isPresented:Binding(get:{panel == .pedal},set:{if !$0 {panel=nil}})) {
                             PanelView(lesson:lesson,panel:.pedal,close:{panel=nil}).preferredColorScheme(.dark)

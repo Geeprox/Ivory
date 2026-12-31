@@ -15,6 +15,10 @@ void ivoryClick(IvoryPiano *,int accent);
 void ivoryAcoustics(IvoryPiano *,int enabled);
 void ivoryReset(IvoryPiano *);
 typedef struct {
+    int32_t frames;
+    float gain,damping,cutoff,filter;
+} IvoryRelease;
+typedef struct {
     int32_t frame,id,pitch,velocity;
     int32_t elapsed, keyReleased, attackPedal;
     float connection;
@@ -24,7 +28,9 @@ typedef struct {
     float attackTrim;
     // Private scheduling outputs, initialized from the recorded voices.
     float partialPole,bassDepth;
+    IvoryRelease release;
 } IvoryStep;
+void ivoryAdvanceRelease(IvoryStep *,int level,int frames);
 int ivorySchedule(IvoryPiano *,const IvoryStep *,int count,double speed,int automatic);
 int ivoryRetime(IvoryPiano *,const IvoryStep *,int count,double speed);
 void ivorySpeed(IvoryPiano *,double speed);

@@ -51,8 +51,18 @@ struct Track: Identifiable {
 }
 struct PedalEvent {
     let time:Double
-    let down:Bool
-    var track:Int = -1
+    let level:Int
+    let track:Int
+    var down:Bool {level>=64}
+
+    init(time:Double,level:Int,track:Int = -1) {
+        self.time=time
+        self.level=min(127,max(0,level))
+        self.track=track
+    }
+    init(time:Double,down:Bool,track:Int = -1) {
+        self.init(time:time,level:down ? 127:0,track:track)
+    }
 }
 struct Tempo {
     let beat:Double, time:Double, bpm:Double

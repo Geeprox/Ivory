@@ -1,6 +1,81 @@
 import AVFoundation
 
 @main enum ReleaseTest {
+    static func checkSampleDecay(_ piano:Grand) throws {
+        let count=44100
+        func decay(_ left:UnsafePointer<Float>,_ right:UnsafePointer<Float>)->Double {
+            func power(_ start:Int)->Double {
+                var sum=0.0
+                for i in start..<(start+8820) {
+                    sum+=Double(left[i]*left[i]+right[i]*right[i])
+                }
+                return sum
+            }
+            return 10*log10(power(33075)/power(11025))
+        }
+        var differences=[Double]()
+        for pitch in [36,48,60,72,84] {
+            for pedal in 0...1 {
+                let url=PianoBank.b.appendingPathComponent("\(pitch)-2-\(pedal).flac")
+                let file=try AVAudioFile(forReading:url)
+                let buffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(count))!
+                try file.read(into:buffer)
+                precondition(file.processingFormat.channelCount==2 && file.processingFormat.sampleRate==44100 && buffer.frameLength==count)
+                let pcm=buffer.floatChannelData!
+                let reference=decay(pcm[0],pcm[1])
+                var l=[Float](repeating:0,count:count),r=l
+                piano.reset()
+                ivoryRender(piano.piano,&l,&r,5292)
+                piano.pedal(127*pedal)
+                piano.play(13,pitch,73)
+                ivoryRender(piano.piano,&l,&r,Int32(count))
+                let delta=decay(l,r)-reference
+                print("Model B decay vs recording",pitch,pedal,delta,"dB")
+                differences.append(delta)
+            }
+        }
+        precondition(differences.allSatisfy{$0.isFinite && abs($0)<1.5})
+    }
+
+    static func checkRecordedDamper() throws {
+        let track:[UInt8]=[0,144,60,75, 10,176,64,24, 10,176,64,44, 10,176,64,95,
+                           10,128,60,0, 10,176,64,86, 10,176,64,34, 10,176,64,0, 0,255,47,0]
+        let header:[UInt8]=[77,84,104,100,0,0,0,6,0,0,0,1,0,100,77,84,114,107,0,0,0,UInt8(track.count)]
+        let score=try MIDIReader.decode(Data(header+track),title:"Controller")
+        let plan=PedalPlan.performance(score.notes,score:score,focus:[0])
+        func levels(_ start:Double,_ end:Double=1)->[Int32] {
+            Grand.sequence(score.notes,plan:plan,from:start,within:0..<end)
+                .filter{$0.id<0}.map(\.velocity)
+        }
+        precondition(plan.events.map(\.down)==[true,false])
+        precondition(plan.cues.map(\.level)==[24,95,34,0])
+        precondition(abs(score.notes[0].release-0.30)<1e-6)
+        precondition(levels(0)==[24,44,95,86,34,0],"Recorded pedal depths were discarded")
+        precondition(levels(0.12,0.14)==[44,0] && levels(0.26)==[86,34,0])
+        precondition(levels(0.32)==[34,0] && levels(0.36).isEmpty)
+        let tail=Grand.sequence(score.notes,plan:plan,from:0.32).first{$0.id>=0}
+        precondition(tail?.keyReleased==1 && tail?.release.frames==882)
+        precondition(Grand.sequence(score.notes,plan:plan,from:0.36).isEmpty)
+        let stream=(0..<17000).map {PedalEvent(time:Double($0)*0.001,level:20+$0%35)}
+        let dense=PedalPlan.make(score.notes,events:stream,focus:[0],duration:18,bpm:90)
+        let compact=Grand.sequence(score.notes,plan:dense,from:0)
+        precondition(compact.count<=16384 && compact.filter{$0.id>=0}.count==2)
+        let values=compact.filter{$0.id<0}.map(\.velocity)
+        precondition(values.first==20 && values.max()==54 && values.last==0 && values.count>16000)
+        func resume(_ first:Int,_ second:Int,_ delay:Double,_ rate:Double=1)->IvoryStep? {
+            let data=[PedalEvent(time:0,level:first),PedalEvent(time:score.notes[0].end+delay,level:second)]
+            let plan=PedalPlan.make(score.notes,events:data,focus:[0],duration:2,bpm:90)
+            let start=score.notes[0].end+delay+0.04
+            return Grand.sequence(score.notes,plan:plan,from:start,rate:rate).first{$0.id>=0}
+        }
+        let quiet=resume(10,60,0.4)!,raised=resume(60,10,0.4)!
+        precondition(quiet.release.cutoff==raised.release.cutoff && quiet.release.gain<raised.release.gain)
+        precondition(resume(10,127,0.02)!.release.damping==1)
+        precondition(resume(10,127,0.02,0.25)!.release.damping<1)
+        precondition(resume(10,127,0.4)!.release.damping<1)
+        print("Recorded damper depth, teaching edges, seek and loop release passed")
+    }
+
     static func checkPhrasing() {
         guard let model=PianistPhrasing.shared else { fatalError("Missing or invalid phrasing weights") }
         precondition(model.level[4]>0 && model.duration.contains{$0<0})
@@ -80,6 +155,12 @@ import AVFoundation
         precondition(foot.coordinated && foot.events.map(\.down)==[true,false,true,false])
         precondition(foot.down(0.29) && foot.down(1.40) && !foot.down(1.46) && foot.down(1.52))
         precondition(!plan(pickup,false).down(0.29))
+        var mixed=pickup
+        mixed.pedalEvents[0]=PedalEvent(time:1.37,level:100)
+        mixed.pedalEvents.append(PedalEvent(time:2.45,level:30))
+        let coordinated=plan(mixed)
+        precondition(coordinated.down(0.29) && coordinated.level(0.29)>0 && coordinated.level(1.52)==100)
+        precondition(coordinated.level(2.46)==30)
         var scale=pickup
         scale.notes[1].pitch=70
         precondition(plan(scale).events.count==2)
@@ -584,6 +665,7 @@ import AVFoundation
         Movement.checkHandoffs()
         Movement.checkCamera()
         #endif
+        try checkRecordedDamper()
         checkPhrasing()
         checkSeekPhase()
         checkSharedPartial()
@@ -597,6 +679,7 @@ import AVFoundation
         print("PCM samples",g.count,"pedal",g.pedalSamples)
         precondition(c5 ? g.bank == .salamander && g.count==480:g.pedalSamples>10)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
+        if modelB {try checkSampleDecay(g)}
         func render(_ duration:Double)->[Float] {
             let frames=Int((44100*duration).rounded())
             var l=[Float](repeating:0,count:frames),r=l
@@ -761,6 +844,22 @@ import AVFoundation
             return render(duration)
         }
         let lead=Note(id:1,track:0,pitch:60,velocity:73,start:0.1,end:0.79,release:1)
+        do {
+            var key=lead
+            key.end=0.22
+            for depths in [[10,60],[60,10],[127,34],[32,127]] {
+                let levels=[PedalEvent(time:0.18,level:depths[0]),PedalEvent(time:0.32,level:depths[1])]
+                let plan=PedalPlan.make([key],events:levels,focus:[0],duration:1,bpm:80)
+                let line=Grand.sequence([key],plan:plan,from:0)
+                let seek=Grand.sequence([key],plan:plan,from:0.4)
+                let complete=renderQueue(line,1,0.56)
+                let partial=renderQueue(seek,1,0.16)
+                let a=Array(complete.suffix(4410)),b=Array(partial.suffix(4410))
+                let error=rms(zip(a,b).map(-))/max(1e-8,rms(a))
+                print("Partial pedal during seek",depths,"relative error",error)
+                precondition(rms(a)>1e-7 && error<0.01)
+            }
+        }
         let boundary=0.5
         let crossing=[lead,Note(id:2,track:0,pitch:67,velocity:93,start:boundary,end:0.82,release:1),
                       Note(id:3,track:0,pitch:76,velocity:80,start:boundary+0.006,end:1,release:1)]
@@ -953,13 +1052,17 @@ import AVFoundation
             precondition(Grand.sequence([held],plan:pedal,from:0.25,within:0.21..<0.85).allSatisfy{$0.id<0})
         }
         ivoryAcoustics(g.piano,1)
-        func recapture(_ gap:Double)->Double {
+        func recapture(_ gap:Double,_ depth:Int=127)->Double {
             g.reset();_=render(0.12)
             g.play(19,64,83);g.pedal(127);_=render(0.21)
             g.play(19,64,0);g.pedal(0);_=render(gap)
-            g.pedal(127);_=render(0.36)
+            g.pedal(depth);_=render(0.36)
             return rms(render(0.13))
         }
+        ivoryAcoustics(g.piano,0)
+        let settled=recapture(0.086,0),lateHalf=recapture(0.086,40)
+        precondition(abs(settled-lateHalf)<max(settled*0.001,1e-8),"Late partial pedal reopened a damped string")
+        ivoryAcoustics(g.piano,1)
         let caught=recapture(0.015),cleared=recapture(0.086)
         print("Brief catch versus full pedal change",caught,cleared)
         precondition(caught>0.001 && cleared<caught*0.1)

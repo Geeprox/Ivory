@@ -61,9 +61,10 @@ extension Lesson {
         guard pedalMode != .off && !original && !memory else {return nil}
         if let pedalTarget {return pedalTarget}
         let manual=pedalMode == .manual && mode != .show
-        let i=manual ? (playing ? pedalCursor:firstPedalAction(time)):pedalPlan.nextIndex(time)
-        guard i<pedalPlan.events.count,pedalPlan.events[i].time<upper else {return nil}
-        return pedalPlan.events[i]
+        let points=manual ? pedalPlan.events:pedalPlan.cues
+        let i=manual ? (playing ? pedalCursor:firstPedalAction(time)):pedalPlan.cueIndex(time)
+        guard i<points.count,points[i].time<upper else {return nil}
+        return points[i]
     }
     func changePedal(_ mode:PedalMode) {
         guard mode != pedalMode else {return}
@@ -72,7 +73,7 @@ extension Lesson {
         pedalMode=mode;pedalCursor=firstPedalAction(time)
         if sequenced {
             audio.automatic(mode == .auto)
-            audio.pedal(mode == .auto && pedalPlan.down(time) ? 127:0)
+            audio.pedal(mode == .auto ? pedalPlan.level(time):0)
         }
         shiftPedal=false;mousePedal=false;midiPedal=0
         updateDamper(time)
@@ -80,7 +81,7 @@ extension Lesson {
     func updateDamper(_ t:Double,stamp:Double=CACurrentMediaTime()) {
         let level:Int
         if original || pedalMode == .off {level=0}
-        else if pedalMode == .auto {level=playing && pedalPlan.down(t) ? 127:0}
+        else if pedalMode == .auto {level=playing ? pedalPlan.level(t):0}
         else {level=shiftPedal || mousePedal ? 127:midiPedal}
         if level != pedalLevel {
             pedalLevel=level

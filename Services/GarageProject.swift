@@ -8,7 +8,7 @@ enum GarageProject {
     private struct Lane {
         var name:String
         var events=[MIDIReader.Event]()
-        var pedals=[(Int,Bool)]()
+        var pedals=[(Int,Int)]()
     }
     static func read(_ url:URL)throws->Score {
         let fm=FileManager.default
@@ -112,14 +112,14 @@ enum GarageProject {
                     total+=1
                     e+=32
                 } else {
-                    if type==0xb0 && key==64 && tick>=0 {lane.pedals.append((tick,velocity>=64))}
+                    if type==0xb0 && key==64 && tick>=0 {lane.pedals.append((tick,velocity))}
                     e+=16
                 }
             }
             lanes[track]=lane
         }
         guard total>0 else {throw unsupported}
-        var parts=[[MIDIReader.Event]](),names=[String](),sounds=[Instrument](),pedals=[[(Int,Bool)]]()
+        var parts=[[MIDIReader.Event]](),names=[String](),sounds=[Instrument](),pedals=[[(Int,Int)]]()
         for track in lanes.keys.sorted() {
             guard var lane=lanes.removeValue(forKey:track),!lane.events.isEmpty else {continue}
             let piano=["piano","钢琴","鋼琴","grand","steinway","bosendorfer"].contains{
@@ -128,7 +128,8 @@ enum GarageProject {
             sounds.append(piano ? .piano:.gm(0,false))
             names.append(lane.name)
             lane.pedals.sort{$0.0<$1.0}
-            let moves=lane.pedals.reduce(into:[(Int,Bool)]()) { if ($0.last?.1 ?? false) != $1.1 {$0.append($1)} }
+            lane.pedals=lane.pedals.reduce(into:[(Int,Int)]()) {if ($0.last?.1 ?? 0) != $1.1 {$0.append($1)}}
+            let moves=lane.pedals.reduce(into:[(Int,Bool)]()) { if ($0.last?.1 ?? false) != ($1.1>=64) {$0.append(($1.0,$1.1>=64))} }
             if !moves.isEmpty {
                 var index=0
                 for i in lane.events.indices.sorted(by:{lane.events[$0].end<lane.events[$1].end}) {
@@ -137,7 +138,7 @@ enum GarageProject {
                     if index>0 && index<moves.count && moves[index-1].1 {lane.events[i].release=moves[index].0}
                 }
             }
-            pedals.append(moves)
+            pedals.append(lane.pedals)
             parts.append(lane.events.sorted{($0.start,$0.pitch)<($1.start,$1.pitch)})
         }
         return try MIDIReader.assemble(title:title,division:division,marks:marks,meter:meter,openingKey:nil,

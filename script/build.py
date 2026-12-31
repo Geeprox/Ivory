@@ -314,7 +314,8 @@ def render(compiler):
     if len(sys.argv)<5 or (len(sys.argv)==5 and sys.argv[4] in ("--unshaped","--right-hand","--paired","--piano-track")):
         sys.exit("Usage: --piano-render REVISION BANK ([--unshaped | --right-hand | --paired] MIDI... | --piano-track LOCAL_ID...)")
     tag=sys.argv[2]
-    revisions={"e057893":"e057893cf4a8893c9d651f735932e877427feff4",
+    revisions={"4545bd8":"4545bd849ca4bb8463564423d67184d60f8e7bb6",
+               "e057893":"e057893cf4a8893c9d651f735932e877427feff4",
                "3fd5f53":"3fd5f538ba1301d4240a118e91302344f0175abd",
                "c66d9eb":"c66d9eb21e1a8d6e41a4b85fc606468df8c43ba1",
                "ed3088a":"ed3088af811fc845fb5d72be15c0b98fa78c8faf",
@@ -333,7 +334,7 @@ def render(compiler):
            "Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift",
            "Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift"]
     if tag!="77fa9b6":names.append("Services/GarageProject.swift")
-    contextual=("e057893","3fd5f53","c66d9eb","ed3088a","8cd9d51")
+    contextual=("4545bd8","e057893","3fd5f53","c66d9eb","ed3088a","8cd9d51")
     if tag=="live" or tag in contextual:names.append("Models/PopTouch.swift")
     obj=work/"Grand.o"
     flags=["-DLEGACY"] if tag=="77fa9b6" else []
@@ -345,7 +346,7 @@ def render(compiler):
         probe.parent.mkdir(exist_ok=True)
         (probe.parent/"PopTouch.json").write_bytes(subprocess.check_output(
             ["git","show",revisions[tag]+":Resources/PopTouch.json"]))
-        if tag in ("e057893","3fd5f53","c66d9eb"):
+        if tag in ("4545bd8","e057893","3fd5f53","c66d9eb"):
             (probe.parent/"BeatDynamics.json").write_bytes(subprocess.check_output(
                 ["git","show",revisions[tag]+":Resources/BeatDynamics.json"]))
         flags=["-DPOP_V1" if tag=="8cd9d51" else "-DPOP_CURRENT"]

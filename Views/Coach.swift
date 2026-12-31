@@ -185,7 +185,7 @@ struct PedalStrip:View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body:some View {
         let active=lesson.pedalLevel>=64
-        let muted=lesson.original ? "录音试听":lesson.memory ? "背奏":lesson.pedalMode == .off ? "已关闭":lesson.pedalPlan.events.isEmpty && lesson.pedalMode == .auto ? "本课不用":nil
+        let muted=lesson.original ? "录音试听":lesson.memory ? "背奏":lesson.pedalMode == .off ? "已关闭":lesson.pedalPlan.playback.isEmpty && lesson.pedalMode == .auto ? "本课不用":nil
         let cue=PedalCue(plan:lesson.pedalPlan,time:lesson.time,rate:lesson.rate,limit:lesson.upper,
                          manual:lesson.pedalMode == .manual || muted != nil ? lesson.pedalLevel:nil,
                          target:lesson.pedalTarget,due:lesson.pedalDue,holdForKey:lesson.waiting != nil,
@@ -199,7 +199,7 @@ struct PedalStrip:View {
             }.buttonStyle(.plain)
                 .accessibilityLabel("延音踏板设置")
                 .accessibilityValue(cue.title+"，"+cue.subtitle)
-                .help("白线是现在，金条表示踩住。空隙处抬脚，再踩下。点按设置踏板。")
+                .help("白线是现在。高条踩住，低条半踏，空隙处松开。")
             if lesson.pedalMode == .manual && !lesson.original {
                 Text(active ? "松开 ⇧":"按住 ⇧")
                     .font(.system(size:12,weight:.medium))

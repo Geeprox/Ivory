@@ -140,6 +140,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
     var playing=false
     @ObservationIgnored var sequenced=false
     @ObservationIgnored private var sequenceStart=0.0
+    @ObservationIgnored private var sequenceStartRate=1.0
     @ObservationIgnored private var phraseClock=PhraseClock()
     var ready=false
     private(set) var audioFailed=false
@@ -1076,7 +1077,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         let adjusted=stream.map(apply)
         if live && sequenced {
             let audible=melodyPreview ? adjusted.filter{!$0.left}:adjusted
-            let steps=Grand.sequence(audible,plan:pedalPlan,from:sequenceStart,within:lower..<upper,timing:phraseClock)
+            let steps=Grand.sequence(audible,plan:pedalPlan,from:sequenceStart,within:lower..<upper,timing:phraseClock,rate:sequenceStartRate)
             guard audio.retime(steps,rate:rate) else {return false}
         }
         motion=plan;stream=adjusted;notes=notes.map(apply);targets=targets.map(apply)
@@ -1173,6 +1174,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         let solo = !original && mode == .show && !micLive && stream.allSatisfy{focus.contains($0.track) && pianoTracks.contains($0.track)}
         phraseClock=solo ? demonstrationClock:PhraseClock()
         sequenceStart=time
+        sequenceStartRate=rate
         let audible=melodyPreview ? stream.filter{!$0.left}:stream
         sequenced = ready && solo && audio.sequence(audible,plan:pedalPlan,start:time,rate:rate,automatic:pedalMode == .auto,within:lower..<upper,timing:phraseClock)
         if !sequenced && !visualDemo {phraseClock=PhraseClock()}

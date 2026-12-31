@@ -197,6 +197,33 @@ struct PedalPlan {
     var events=[PedalEvent]()
     var recorded=false
     var coordinated=false
+    private(set) var depths=[PedalEvent]()
+    var playback:[PedalEvent] {depths.isEmpty ? events:depths}
+    private(set) var gestures=[PedalEvent]()
+    var cues:[PedalEvent] {gestures.isEmpty ? events:gestures}
+
+    private mutating func setDepths(_ points:[PedalEvent]) {
+        depths=points
+        gestures.removeAll()
+        var last=0
+        for e in points {
+            let state=e.down ? 2:e.level==0 ? 0:1
+            if state != last {gestures.append(e)}
+            last=state
+        }
+    }
+
+    private mutating func fitDepths(_ capacity:Int) {
+        guard depths.count>capacity,capacity>=gestures.count else {return}
+        let budget=capacity-gestures.count,count=depths.count-gestures.count
+        var points=gestures,accumulator=0
+        let edges=Set(gestures.map(\.time))
+        for e in depths where !edges.contains(e.time) {
+            accumulator+=budget
+            if accumulator>=count {points.append(e);accumulator-=count}
+        }
+        depths=points.sorted{$0.time<$1.time}
+    }
 
     // The generated two-hand reduction inherits CC64 from a different
     // performance. Preserve the recorded changes and long dry passages. Within
@@ -206,6 +233,8 @@ struct PedalPlan {
         var result=make(keys,events:score.pedalEvents,focus:focus,duration:score.duration,bpm:score.tempos[0].bpm)
         guard natural,score.hasHarmony,focus==score.initialTracks,result.recorded,
               result.events.count>=2,!keys.isEmpty else {return result}
+        let edges=result.events
+        let binaryPickup=result.depths.isEmpty || (result.playbackIndex(edges[1].time)==2 && edges[1].level==0)
         let original=Dictionary(uniqueKeysWithValues:score.notes.map{($0.id,$0.end)})
         let groups=Cue.group(keys)
         // An unaccompanied pickup can end on a common tone of the
@@ -213,7 +242,7 @@ struct PedalPlan {
         // prepare the pedal for that tone, not for the later bass attack.
         // Never connect an explicit rest, repeat, or unrelated harmony.
         let firstDown=result.events[0].time
-        if let j=groups.firstIndex(where:{$0.time>=firstDown-0.018}),j>0,
+        if binaryPickup,let j=groups.firstIndex(where:{$0.time>=firstDown-0.018}),j>0,
            groups[j].time<=firstDown+0.105,groups[j-1].notes.count==1,
            let n=groups[j-1].notes.first,n.track==score.melodyTrack,
            let written=original[n.id],firstDown-n.end>0.025,written-n.end>0.035,
@@ -238,6 +267,10 @@ struct PedalPlan {
             // Only a key-off inside the changed window (or the preceding
             // down interval) can change its effective damper time.
             let prev=result.events[i-1].time,next=result.events[i+2].time
+            if !result.depths.isEmpty {
+                guard edges[i].level==0,
+                      result.playbackIndex(next)-result.playbackIndex(edges[i-1].time)==3 else {continue}
+            }
             while lower<releases.count && releases[lower].end<prev {lower+=1}
             var upper=lower
             while upper<releases.count && releases[upper].end<min(next,b+0.22) {upper+=1}
@@ -269,8 +302,21 @@ struct PedalPlan {
         }
         // The accompaniment's first CC64 starts at the bass. It says
         // nothing about the melodic pickup added by the reduction.
-        if let melody=score.melodyTrack,result.events[0].time==firstDown {
+        if binaryPickup,let melody=score.melodyTrack,result.events[0].time==firstDown {
             result.supportPickup(groups,melody:melody,written:original)
+        }
+        if result.coordinated && !result.depths.isEmpty {
+            let added=result.events.count-edges.count
+            var points=Array(result.events.prefix(added)),i=0
+            for e in result.depths {
+                if i<edges.count && e.time==edges[i].time {
+                    let point=PedalEvent(time:result.events[added+i].time,level:e.level)
+                    result.events[added+i]=point
+                    points.append(point)
+                    i+=1
+                } else {points.append(e)}
+            }
+            result.setDepths(points)
         }
         return result
     }
@@ -311,7 +357,10 @@ struct PedalPlan {
         coordinated=true
     }
     // Index of the first event strictly after t, also works after a seek.
-    func nextIndex(_ t:Double)->Int {
+    func nextIndex(_ t:Double)->Int {Self.upperBound(t,in:events)}
+    func playbackIndex(_ t:Double)->Int {Self.upperBound(t,in:playback)}
+    func cueIndex(_ t:Double)->Int {Self.upperBound(t,in:cues)}
+    private static func upperBound(_ t:Double,in events:[PedalEvent])->Int {
         var lo=0,hi=events.count
         while lo<hi {
             let mid=(lo+hi)/2
@@ -323,18 +372,31 @@ struct PedalPlan {
         let i=nextIndex(t)
         return i>0 && events[i-1].down
     }
+    func level(_ time:Double)->Int {
+        let points=playback
+        let i=Self.upperBound(time,in:points)
+        return i==0 ? 0:points[i-1].level
+    }
     static func make(_ notes:[Note],events raw:[PedalEvent],focus:Set<Int>,duration:Double,bpm:Double)->Self {
         let supplied=raw.filter{$0.track<0 || focus.contains($0.track)}.sorted{$0.time<$1.time}
         var events=[PedalEvent]()
         if !supplied.isEmpty {
-            var held=Set<Int>()
+            var levels=[Int:Int](),points=[PedalEvent]()
             for e in supplied where e.time<=duration {
-                let before=held.isEmpty
-                if e.down {held.insert(e.track)} else {held.remove(e.track)}
-                if before != held.isEmpty {events.append(PedalEvent(time:e.time,down:!held.isEmpty))}
+                if e.level>0 {levels[e.track]=e.level} else {levels.removeValue(forKey:e.track)}
+                let depth=levels.values.max() ?? 0
+                if points.last?.time==e.time {points.removeLast()}
+                if (points.last?.level ?? 0) != depth {points.append(PedalEvent(time:e.time,level:depth))}
             }
-            if !held.isEmpty {events.append(PedalEvent(time:duration,down:false))}
-            return Self(events:events,recorded:true)
+            if !levels.isEmpty {points.append(PedalEvent(time:duration,down:false))}
+            for e in points where (events.last?.down ?? false) != e.down {events.append(e)}
+            let continuous=points.contains{$0.level != 0 && $0.level != 127}
+            var plan=Self(events:events,recorded:true)
+            if continuous {
+                plan.setDepths(points)
+                plan.fitDepths(16384-2*notes.count-2)
+            }
+            return plan
         }
         // Short pedal for a singing line. Clear on a bass/harmony change
         // just after the new attack, while the new key is still held.

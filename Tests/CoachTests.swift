@@ -1679,6 +1679,20 @@ import AVFoundation
         print("PASS practice flow: current staff, lesson resume, one-click loops, trimming, mode and history")
     }
     @MainActor static func checkStageControls() throws {
+        let foot=Lesson(store:nil)
+        foot.song=Study.pedal.score
+        foot.changePedal(.auto)
+        let changes=[(0.2,32),(0.4,100),(0.6,40),(0.8,0),(1.0,95)]
+        foot.pedalPlan=PedalPlan.make([],events:changes.map{PedalEvent(time:$0.0,level:$0.1)},
+                                      focus:[0],duration:2,bpm:60)
+        for (time,level) in changes {
+            foot.time=time-0.05
+            precondition(foot.pedalDue?.level==level)
+        }
+        let cue=PedalCue(plan:foot.pedalPlan,time:0.7,rate:1,limit:2)
+        precondition(cue.half && cue.title.contains("半踏") && cue.event?.level==0)
+        precondition(abs(cue.travel-40.0/127)<0.001)
+        print("PASS partial pedal display before, during and after deep travel")
         let lesson=Lesson(store:nil)
         lesson.song=Study.together.score;lesson.focus=lesson.song.initialTracks;lesson.rebuild()
         guard !lesson.canMixBacking,!lesson.canSolo,lesson.stage.names,lesson.stage.follow,
@@ -1918,6 +1932,12 @@ import AVFoundation
         precondition(foot.review.focus!.priority>0 && !foot.studied)
         let recorded=ReviewTrack(foot.results.take)
         precondition(recorded.events.map(\.value)==[64,0,127,0])
+        let t=foot.review.firstTime
+        let footMotion=[PedalEvent(time:t-0.1,level:31),PedalEvent(time:t+0.01,level:89),
+                        PedalEvent(time:t+0.02,level:42)]
+        let depth=PedalPlan.make([],events:footMotion,focus:[0],duration:t+5,bpm:60)
+        let example=ReviewTrack(foot.review,pedal:depth,rate:1)
+        precondition(example.events.filter{$0.pitch==nil}.map(\.value)==[31,89,42,0])
         print("Early hand lift caught, pedal capture and pause cleanup passed")
         let reference=root.appendingPathComponent("comparison.mid")
         let midiSong=try MIDIReader.read(FileManager.default.fileExists(atPath:reference.path) ? reference:PracticeFiles.midi)
