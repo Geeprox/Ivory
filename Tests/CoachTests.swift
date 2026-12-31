@@ -56,9 +56,19 @@ import AVFoundation
             app.midi.receive(extraFirst ? extra+chord:chord+extra,stamp:first)
             app.openReport()
             print("MIDI extra first",extraFirst,"wrong",app.results.wrong,"review",app.review.focus?.detail ?? "")
-            check(app.results.wrong==1 && app.results.hits==2 && app.review.focus?.issue == .pitch,"Unheard extra in one packet")
+            check(app.results.wrong==1 && app.results.hits==2 && app.review.focus?.issue == .pitch &&
+                  app.review.focus?.detail.contains("多按了 G4")==true,"Extra note described as a substitution")
         }
+        let instead=lesson(.together,.wait)
+        instead.midi.receive([0x90,48,54,67,64],stamp:instead.beatClock+0.65)
+        instead.openReport()
+        check(instead.review.focus?.detail.contains("弹成了 G4")==true,"A wrong key was presented as an extra")
         for mode in [Mode.tempo,.memory] {
+            let count=lesson(.middle,mode)
+            let zero=count.beatClock-count.mark
+            count.tick(now:zero+0.66)
+            count.midi.receive([0x90,60,72,60,0],stamp:zero+0.30)
+            check(count.results.total==0 && count.results.take.isEmpty,"A queued count-in note was scored")
             let app=lesson(.middle,mode)
             let origin=app.beatClock-app.mark
             app.tick(now:origin+0.85)
@@ -123,6 +133,12 @@ import AVFoundation
         swap.midi.receive([0xb0,64,127],stamp:restarted+0.88,source:2)
         swap.midi.receive([0x80,60,0],stamp:restarted+1.33,source:2)
         check(swap.pressed.isEmpty && swap.pedalHits==1,"A paused device captured the next keyboard's pedal or release")
+        let idle=lesson(.middle,.wait)
+        idle.pause()
+        idle.midi.receive([0x90,60,78])
+        idle.play()
+        idle.midi.receive([0x80,60,0],stamp:idle.beatClock+0.15)
+        check(idle.pressed.isEmpty && idle.results.total==0,"A key held before play stayed lit after release")
         let link=lesson(.pedal,.wait)
         let start=link.beatClock
         link.midi.receive([0x90,60,78],stamp:start+0.65,source:1)
