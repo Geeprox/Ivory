@@ -45,6 +45,10 @@ import AVFoundation
         early.midi.receive(chord,stamp:first+0.20)
         early.midi.receive([0x90,67,63],stamp:first+0.50)
         check(early.results.hits==2 && early.results.wrong==0,"A later try counted against the previous chord")
+        let waiting=lesson(.middle,.wait)
+        waiting.seek(0.7)
+        waiting.midi.receive([0x90,60,90],stamp:waiting.beatClock-0.05)
+        check(waiting.pressed.isEmpty && waiting.results.take.isEmpty,"An old packet played after seeking in wait mode")
         for extraFirst in [false,true] {
             let app=lesson(.together,.wait)
             app.beatClock=first-0.65;app.tick()
@@ -97,6 +101,28 @@ import AVFoundation
         check(held.playing && held.pedalLevel==64 && held.pedalHits==1,"All Notes Off replaced the damper")
         held.midi.receive([0xb0,64,0],stamp:base+2.73,source:7)
         check(held.pedalHits==2 && held.pedalMisses==0,"Real pedal release did not resume the lesson")
+        for timerFirst in [false,true] {
+            let app=lesson(.pedal,.wait)
+            let origin=CACurrentMediaTime()-2.72
+            app.beatClock=origin
+            app.midi.receive([0x90,60,96],stamp:origin+0.65)
+            app.midi.receive([0xb0,64,127],stamp:origin+0.88)
+            app.midi.receive([0x80,60,0],stamp:origin+1.33)
+            if timerFirst {app.tick()}
+            app.midi.receive([0xb0,64,0],stamp:origin+2.68)
+            app.tick()
+            print("MIDI lift tick first",timerFirst,"hits",app.pedalHits,"level",app.pedalLevel)
+            check(app.pedalHits==2 && app.pedalMisses==0 && app.pedalTarget==nil && app.pedalLevel==0,
+                  "A valid early lift was lost at the timer boundary")
+        }
+        let swap=lesson(.pedal,.wait)
+        swap.midi.receive([0x90,60,92,0xb0,64,127],stamp:swap.beatClock+0.65,source:1)
+        swap.pause();swap.studyRun(.wait)
+        let restarted=swap.beatClock
+        swap.midi.receive([0x90,60,80],stamp:restarted+0.65,source:2)
+        swap.midi.receive([0xb0,64,127],stamp:restarted+0.88,source:2)
+        swap.midi.receive([0x80,60,0],stamp:restarted+1.33,source:2)
+        check(swap.pressed.isEmpty && swap.pedalHits==1,"A paused device captured the next keyboard's pedal or release")
         let link=lesson(.pedal,.wait)
         let start=link.beatClock
         link.midi.receive([0x90,60,78],stamp:start+0.65,source:1)
@@ -107,6 +133,27 @@ import AVFoundation
         print("MIDI unplug playing",link.playing,"held",link.pressed.count,"pedal",link.pedalLevel,"hits",link.pedalHits)
         check(!link.playing && link.pressed.isEmpty && link.pedalLevel==0 && link.results.interrupted &&
               link.pedalHits==1 && link.pedalMisses==0 && link.sessions.isEmpty,"Unplug became an assessed release")
+        link.studyRun(.wait)
+        link.midi.receive([0x90,60,92],stamp:link.beatClock+0.65,source:3)
+        check(link.playing && link.results.hits==1 && !link.results.interrupted && link.sessions.isEmpty,
+              "A restarted lesson kept a device failure as a scored attempt")
+        for hold in [false,true] {
+            let app=lesson(.change,.memory)
+            let origin=CACurrentMediaTime()-3.05
+            app.beatClock=origin+app.mark
+            app.midi.receive([0x90,60,85],stamp:origin+0.65)
+            app.midi.receive([0xb0,64,127],stamp:origin+0.88)
+            app.midi.receive([0x80,60,0],stamp:origin+1.33)
+            app.midi.receive([0x90,62,78],stamp:origin+2.55)
+            if !hold {app.midi.receive([0x80,62,0],stamp:origin+2.57)}
+            app.tick()
+            app.midi.receive([0xb0,64,0],stamp:origin+2.595)
+            app.midi.receive([0xb0,64,127],stamp:origin+2.78)
+            print("MIDI delayed pedal held",hold,"hits",app.pedalHits,"misses",app.pedalMisses,
+                  "review",app.results.pedalErrors.map(\.detail))
+            check(app.pedalHits==(hold ? 3:1) && app.pedalMisses==(hold ? 0:2) &&
+                  app.results.pedalErrors.allSatisfy{$0.detail.contains("按住")},"A delayed retake lost its timing or key hold")
+        }
         for controller:UInt8 in [64,123,120] {
             let app=lesson(.change,.memory)
             let start=app.beatClock-app.mark
