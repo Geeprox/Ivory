@@ -222,8 +222,9 @@ final class ChordFollower {
                 return s[i]+(s[i+1]-s[i])*(z-Float(i))
             }
             let before=value(0),middle=value(3),after=value(6)
-            bend+=max(0,(before+after)*0.5-middle)
-            total+=max(before,after)
+            let baseline=(before+after)*0.5
+            bend+=max(0,baseline-middle)
+            total+=baseline
             // Both sides must clear the dip to rule out a simple decay or rise.
             if min(before,after)>max(middle,floor) {count+=1}
         }
