@@ -205,7 +205,11 @@ struct Review {
                 let played=bad.filter{$0.message==nil && !cue.pitches.contains($0.pitch)}.prefix(3).map{Keys.name($0.pitch)}.joined(separator:"、")
                 if !played.isEmpty {
                     let uncertain=cue.notes.contains{$0.reading?.check==true}
-                    pt.flag(.pitch,uncertain ? "弹了 "+played+"，练习谱为 "+pt.notes+"，请核听":"弹成了 "+played+"，目标是 "+pt.notes,900+bad.count)
+                    let detail:String
+                    if uncertain {detail="弹了 "+played+"，练习谱为 "+pt.notes+"，请核听"}
+                    else if pt.hits.count==cue.notes.count {detail="多按了 "+played+"，只弹 "+pt.notes}
+                    else {detail="弹成了 "+played+"，目标是 "+pt.notes}
+                    pt.flag(.pitch,detail,900+bad.count)
                 }
                 for event in bad {
                     if let ms=event.offsetMS,let note=cue.notes.first(where:{$0.pitch==event.pitch}) {

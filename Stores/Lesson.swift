@@ -1203,7 +1203,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         source?.pause();isolatedPlayer?.pause();playing=false;audio.silence(tail:finishing);sounding=[:];waiting=nil
         pedalLevel=0;pedalTarget=nil;shiftPedal=false;mousePedal=false;midiPedal=0
         pressed=[];heldKeys=[:];mistake=nil
-        midi.beginTake(at:CACurrentMediaTime())
+        midi.clear(at:CACurrentMediaTime())
     }
     func play(keepTail:Bool=false) {
         guard (ready || visualDemo || visualPractice) && !loading && !report && !desk else {return}
@@ -1230,9 +1230,8 @@ struct RecentScore:Codable,Identifiable,Equatable {
         cursor=stream.lowerBound(time-0.002)
         cueCursor=cues.firstIndex(where:{$0.time>=time-0.005 && !$0.notes.allSatisfy{results.answered.contains($0.id)}}) ?? cues.count
         missCursor=targets.lowerBound(time-0.002)
-        if (song.study != nil || segment != nil) && (mode == .tempo || mode == .memory) {
-            preparePulse()
-        }
+        countTarget=time
+        if (song.study != nil || segment != nil) && (mode == .tempo || mode == .memory) {preparePulse()}
         let pianoTracks=version == .original && accompaniment==nil ? Set(song.tracks.filter{$0.instrument == .piano}.map(\.id)):focus
         let solo = !original && mode == .show && !micLive && stream.allSatisfy{focus.contains($0.track) && pianoTracks.contains($0.track)}
         phraseClock=solo ? demonstrationClock:PhraseClock()
@@ -1379,7 +1378,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         }
         if midi && mode == .wait && vel>0 {advanceWait(to:stamp)}
         let t=mode == .wait ? time:mark+(stamp-beatClock)*rate
-        let measuring=playing && mode != .show && (countIn==0 || t>=countTarget-0.18*rate)
+        let measuring=playing && mode != .show && (mode == .wait || t>=countTarget-0.18*rate)
         if measuring && (acoustic || micLive) {results.acoustic=true}
         if measuring && (vel>0 || pressed.contains(pitch)) {
             if mode != .wait,results.scoreOrigin==nil {results.scoreOrigin=stamp-t/rate}

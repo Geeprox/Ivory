@@ -78,10 +78,13 @@ final class MIDIInput {
         if let endpoint=connections.removeValue(forKey:source) {MIDIPortDisconnectSource(port,endpoint)}
         reset(source)
     }
-    func beginTake(at stamp:Double) {
+    func clear(at stamp:Double) {
         since=stamp
         keys.removeAll()
         pedalSource=nil
+    }
+    func beginTake(at stamp:Double) {
+        since=stamp
     }
     private func releaseKeys(_ source:UInt32)->Set<Int> {
         guard var released=keys.removeValue(forKey:source) else {return []}
