@@ -62,6 +62,54 @@ import AVFoundation
         }
         print("PASS legacy touch removed, reach and beginner preference survive relaunch")
     }
+    @MainActor static func checkListeningReview(_ root:URL) throws {
+        let suite="Ivory.listening."+UUID().uuidString
+        let store=UserDefaults(suiteName:suite)!
+        defer {store.removePersistentDomain(forName:suite)}
+        func exercise(_ study:Study,_ mode:Mode,mic:Bool)->Lesson {
+            let app=Lesson(store:store)
+            app.song=study.score;app.focus=[0];app.ready=true
+            app.studyRun(mode)
+            app.micLive=mic
+            return app
+        }
+        func perform(_ app:Lesson,extra:Bool) {
+            let origin=app.beatClock-app.mark/app.rate
+            for (i,n) in app.targets.enumerated() {
+                if extra && i==2 {continue}
+                let pitch=extra && i==1 ? n.pitch+12:n.pitch
+                app.key(pitch,78,stamp:origin+n.start/app.rate,acoustic:app.micLive,midi:!app.micLive)
+                app.key(pitch,0,stamp:origin+n.end/app.rate,acoustic:app.micLive,midi:!app.micLive)
+            }
+            app.mark=app.upper;app.beatClock=CACurrentMediaTime()-0.4;app.tick()
+        }
+        let mic=exercise(.middle,.tempo,mic:true)
+        perform(mic,extra:true)
+        let exact=exercise(.middle,.tempo,mic:true)
+        perform(exact,extra:false)
+        let foot=exercise(.pedal,.wait,mic:true)
+        foot.mark=0.65;foot.tick();foot.key(60,80,stamp:CACurrentMediaTime(),acoustic:true)
+        foot.mark=0.89;foot.tick()
+        func saved() throws ->[Attempt] {
+            guard let data=store.data(forKey:"history") else {return []}
+            return try JSONDecoder().decode([Attempt].self,from:data)
+        }
+        let history=try saved()
+        print("Acoustic review",mic.review.points.map(\.detail),"scores",mic.sessions.map(\.score),"stored",history.map(\.score),
+              "steady",exact.review.steady,"waiting for pedal",foot.pedalTarget != nil)
+        guard mic.report,mic.review.points.count==3,mic.results.acoustic,
+              mic.review.points.allSatisfy({$0.issue==nil}),mic.coaching==nil,
+              history.isEmpty,!exact.review.steady,!exact.studied,
+              foot.pedalTarget==nil,foot.pedalMisses==0 else {
+            throw ImportError.bad("Microphone guesses became grades or blocked a pedal lesson")
+        }
+        let midi=exercise(.middle,.tempo,mic:false)
+        perform(midi,extra:true)
+        guard midi.review.focus?.issue == .pitch,try saved().count==1 else {
+            throw ImportError.bad("MIDI feedback or score lost")
+        }
+        print("PASS acoustic review, ungraded history, pedal guidance and MIDI scoring")
+    }
     @MainActor static func checkCoach(_ root:URL,phrasingOnly:Bool=false) throws {
         func student(_ study:Study,_ mode:Mode = .tempo)->Lesson {
             let app=Lesson(store:nil)
@@ -2590,6 +2638,8 @@ import AVFoundation
     @MainActor static func main() throws {
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
+        do {try checkListeningReview(root)}
+        catch {print("FAIL:",error);exit(1)}
         if CommandLine.arguments.dropFirst(2).first=="--phrasing" {
             do {try checkRecital(root);try checkProgression(root);try checkCoach(root,phrasingOnly:true)}
             catch {print("FAIL:",error);exit(1)}
