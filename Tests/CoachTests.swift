@@ -189,6 +189,17 @@ import AVFoundation
         guard before==[48,60,67],after==before,guidesLift else {
             throw ImportError.bad("Acoustic chord depends on callback order or pedal guide on hardware position")
         }
+        let waiting=exercise(.together,.wait,mic:true)
+        waiting.mark=waiting.cues[0].time;waiting.tick()
+        guard waiting.waiting?.pitches==[48,60] else {throw ImportError.bad("No chord to wait for")}
+        try sendPiano([48,60],to:waiting)
+        guard waiting.waiting==nil,waiting.results.hits==2,waiting.results.acoustic else {
+            throw ImportError.bad("Piano on input two did not advance the waiting chord")
+        }
+        waiting.openReport()
+        guard waiting.review.focus?.heard==[48,60],waiting.review.focus?.needsCheck==false else {
+            throw ImportError.bad("Waiting chord was lost in acoustic review")
+        }
         let duo=exercise(.together,.tempo,mic:true)
         try checkListeningChord(duo,root)
         guard try saved().isEmpty else {throw ImportError.bad("Stored microphone grades")}
@@ -219,20 +230,34 @@ import AVFoundation
         try reportImage(silent,root,"hearing-silence")
         print("PASS acoustic review, ungraded history, pedal guidance and MIDI scoring")
     }
-    @MainActor static func checkListeningChord(_ app:Lesson,_ root:URL) throws {
+    @MainActor static func sendPiano(_ keys:[Int],to app:Lesson)throws {
         guard let piano=Grand.select(.modelB),piano.bank == .modelB,
-              let ear=ChordFollower(rate:44100) else {throw ImportError.bad("Missing listening test instrument")}
+              let buffer=AVAudioPCMBuffer(pcmFormat:Grand.format,frameCapacity:512) else {
+            throw ImportError.bad("Missing listening test instrument")
+        }
+        let pickup=AcousticInput.Pickup()
+        let ear=try AcousticInput.Stream(44100,polyphonic:true)
+        buffer.frameLength=512
+        let input=buffer.floatChannelData!
         let start=app.beatClock+(0.65-app.mark)/app.rate
-        piano.play(0,60,82)
+        for (index,key) in keys.enumerated() {piano.play(index,key,82)}
         for block in 0..<65 {
-            if block==30 {piano.play(0,60,0)}
+            if block==30 {
+                for (index,key) in keys.enumerated() {piano.play(index,key,0)}
+            }
             var left=[Float](repeating:0,count:512),right=left
             ivoryRender(piano.piano,&left,&right,512)
-            for j in left.indices {left[j]=(left[j]+right[j])*0.21}
-            for hit in ear.feed(left,start:start+Double(block*512)/44100) {
+            for j in left.indices {
+                input[0][j]=0
+                input[1][j]=(left[j]+right[j])*0.21
+            }
+            for hit in ear.feed(pickup.copy(buffer),start:start+Double(block*512)/44100) {
                 app.key(hit.key,hit.velocity,stamp:hit.stamp,acoustic:true)
             }
         }
+    }
+    @MainActor static func checkListeningChord(_ app:Lesson,_ root:URL) throws {
+        try sendPiano([60],to:app)
         app.mark=app.upper;app.beatClock=CACurrentMediaTime()-0.4;app.tick()
         guard let first=app.review.focus,first.number==1,first.needsCheck,first.heard==[60],
               first.issue==nil,app.review.maxSync==nil,app.review.maxGap==nil else {

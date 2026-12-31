@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import QuartzCore
 
@@ -172,9 +173,29 @@ final class AcousticInput {
     private var generation=0
     private var observer:NSObjectProtocol?
     final class Pickup {
+        private var selected=0
+
         func copy(_ buffer:AVAudioPCMBuffer)->[Float] {
-            guard let samples=buffer.floatChannelData?[0],buffer.frameLength>0 else {return []}
-            return Array(UnsafeBufferPointer(start:samples,count:Int(buffer.frameLength)))
+            let frames=Int(buffer.frameLength),count=Int(buffer.format.channelCount)
+            guard frames>0,count>0,let channels=buffer.floatChannelData else {return []}
+            func rms(_ index:Int)->Float {
+                var level:Float=0
+                vDSP_rmsqv(channels[index],1,&level,vDSP_Length(frames))
+                return level
+            }
+            if selected>=count {selected=0}
+            let current=selected,level=rms(current)
+            // Keep one waveform, even with opposite polarities. Below both
+            // onset floors, require a 4x advantage to switch a valid input.
+            if !level.isFinite || level<0.001 {
+                var best=level.isFinite ? level*4 : -1
+                for index in 0..<count where index != current {
+                    let other=rms(index)
+                    if other.isFinite && other>best {selected=index;best=other}
+                }
+                if best<0 {return [Float](repeating:0,count:frames)}
+            }
+            return Array(UnsafeBufferPointer(start:channels[selected],count:frames))
         }
     }
     final class Stream {
