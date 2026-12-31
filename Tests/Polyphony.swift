@@ -115,6 +115,7 @@ enum Polyphony {
             if bundled {try octavePairs(piano,reserve:true)}
             try restrikes(piano,reserve:reserve)
             if bundled {try restrikes(piano,reserve:true)}
+            try interference(piano)
         }
         let quiet=ChordFollower(rate:48000)!
         precondition(quiet.feed([Float](repeating:0,count:96000),start:0).isEmpty)
@@ -303,6 +304,23 @@ enum Polyphony {
         }
     }
 
+    // Count extra notes separately. Finding more real attacks cannot offset
+    // inventing a keystroke where only the sustained chord is audible.
+    private static func pedalLimits(_ bank:PianoBank,reserve:Bool)
+        ->(extra:Int,missing:Int,replayExtra:Int,replayMissing:Int,clean:Int,phantom:Int)? {
+        switch (bank,reserve) {
+        case (.salamander,false):return (7,38,4,20,12,0)
+        case (.modelB,false):return (17,35,11,28,9,1)
+        case (.studio,false):return (10,2,1,12,13,1)
+        case (.steinway,false):return (17,42,4,24,10,0)
+        case (.salamander,true):return (4,37,0,20,13,0)
+        case (.modelB,true):return (4,34,14,22,9,3)
+        case (.studio,true):return (4,0,1,12,13,1)
+        case (.steinway,true):return (14,52,4,40,7,0)
+        default:return nil
+        }
+    }
+
     private static func restrikes(_ piano:Grand,reserve:Bool)throws {
         let roots=reserve ? [40,43,49,54,59,65]:[37,44,47,52,57,62]
         var tally=Tally(),clean=0,phantom=0,missed=0
@@ -332,6 +350,59 @@ enum Polyphony {
               "FP",tally.extra,"FN",tally.missing,"clean",clean,"phantom",phantom,"missed",missed,"p95",tally.p95)
         guard tally.notes==126,tally.trials==24,(0...175).contains(tally.p95) else {
             throw ImportError.bad("Incomplete or delayed pedal retriggers on "+piano.bank.rawValue)
+        }
+        if let limit=pedalLimits(piano.bank,reserve:reserve) {
+            guard tally.extra<=limit.replayExtra,tally.missing<=limit.replayMissing,
+                  clean>=limit.clean,phantom<=limit.phantom else {
+                throw ImportError.bad("Missed or spurious pedal retrigger on "+piano.bank.rawValue)
+            }
+        }
+    }
+
+    // Minimal cases from the randomised pedal test. A neighbouring
+    // note can trigger the omitted key or a second attack 200 ms late.
+    private static func interference(_ piano:Grand)throws {
+        func check(_ target:Int,_ rate:Double,_ echo:Int,_ gain:Float,
+                   _ events:[(Int,Int,Int,Int)])throws {
+            // Key, time in ms, velocity, held ms. A negative delay inverts the reflection.
+            let notes=events.map{Strike(key:$0.0,time:Double($0.1)/1000,level:$0.2,length:Double($0.3)/1000)}
+            let dry=play(piano,keys:notes,pedal:true)
+            let delay=abs(echo),mix:Float=echo<0 ? -0.19:0.19
+            var input=dry
+            for i in dry.indices {
+                input[i]=(dry[i]+(i>=delay ? dry[i-delay]*mix:0))*gain
+            }
+            var tally=Tally()
+            let hits=try tally.listen(rate==48000 ? resample(input):input,rate:rate,keys:notes)
+            guard let second=notes.dropFirst(3).map(\.time).min() else {
+                throw ImportError.bad("Missing second chord for the interference test")
+            }
+            let repeated=notes.dropFirst(3).filter{$0.key==target}
+            let heard=hits.filter{$0.key==target && $0.stamp>=second-0.09}
+            guard heard.count==repeated.count,heard.allSatisfy({event in
+                repeated.contains{abs($0.time-event.stamp)<=0.09}
+            }) else {throw ImportError.bad("Incorrect retrigger on \(piano.bank) key \(target)")}
+        }
+        switch piano.bank {
+        case .modelB:
+            try check(45,44100,-803,1.18,[(45,184,76,226),(47,184,80,150),(55,184,96,167),
+                                           (45,615,100,202),(47,616,68,225)])
+            try check(39,48000,-546,0.71,[(36,175,82,220),(39,175,88,237),(46,175,78,151),
+                                           (36,578,60,205),(46,582,69,219)])
+            try check(35,48000,842,0.76,[(35,192,92,234),(39,192,86,222),(41,192,87,144),
+                                          (39,675,75,216),(41,673,86,246)])
+            try check(60,44100,534,0.59,[(60,177,74,195),(64,177,70,220),(70,177,70,247),
+                                          (64,806,57,190),(70,816,95,200)])
+        case .salamander:
+            try check(42,48000,-268,1.32,[(35,154,59,199),(40,154,62,232),(42,154,66,230),
+                                           (35,642,64,266),(40,654,81,255)])
+        case .steinway:
+            try check(42,44100,1342,0.56,[(38,198,68,191),(42,198,79,161),(46,198,94,220),
+                                           (38,736,52,239),(46,754,83,227)])
+        case .studio:
+            try check(58,44100,-1917,0.83,[(58,192,72,221),(60,192,90,212),(67,192,89,251),
+                                            (60,766,82,258),(67,765,90,235)])
+        default:break
         }
     }
 
@@ -379,6 +450,11 @@ enum Polyphony {
             errorsByTask[test]=tally.errors
             print("Attacks",piano.bank,test,"keys",tally.notes,"FP",tally.extra,"FN",tally.missing,
                   "exact",tally.exact,"/",tally.trials,"p95",tally.p95)
+            if test=="pedal",let limit=pedalLimits(piano.bank,reserve:reserve) {
+                guard tally.notes==144,tally.trials==12,tally.extra<=limit.extra,tally.missing<=limit.missing else {
+                    throw ImportError.bad("Pedalled chord change regression on "+piano.bank.rawValue)
+                }
+            }
         }
         print("Listening",piano.bank,"keys",total.notes,"errors",total.errors,"FP",total.extra,
               "FN",total.missing,"complete",total.exact,"/",total.trials,"p95",total.p95)
