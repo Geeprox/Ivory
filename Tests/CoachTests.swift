@@ -200,6 +200,54 @@ import AVFoundation
         guard waiting.review.focus?.heard==[48,60],waiting.review.focus?.needsCheck==false else {
             throw ImportError.bad("Waiting chord was lost in acoustic review")
         }
+        let lead=8192,delay=13700,frames=24576
+        func rightChannel(_ name:String)throws->[Float] {
+            let file=try AVAudioFile(forReading:PianoBank.b.appendingPathComponent(name+".flac"))
+            guard let pcm=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(frames)),
+                  pcm.format.channelCount==2,pcm.format.sampleRate==44100 else {
+                throw ImportError.bad("Expected a stereo Model B recording at 44100 Hz")
+            }
+            try file.read(into:pcm)
+            guard Int(pcm.frameLength)==frames,let channels=pcm.floatChannelData else {
+                throw ImportError.bad("Incomplete Model B recording "+name)
+            }
+            return Array(UnsafeBufferPointer(start:channels[1],count:frames))
+        }
+        let first=try rightChannel("60-2-1"),second=try rightChannel("66-2-0")
+        let onset2=lead+delay,onset3=onset2+delay
+        for playSecond in [true,false] {
+            var signal=[Float](repeating:0,count:onset2+frames+16384)
+            for i in first.indices {
+                signal[lead+i]+=first[i]
+                if playSecond {signal[onset2+i]+=second[i]}
+            }
+            let app=Lesson(store:store)
+            app.song=Study.middle.score;app.song.notes[1].pitch=66
+            app.focus=[0];app.ready=true;app.studyRun(.wait);app.micLive=true
+            let ear=try AcousticInput.Stream(44100,polyphonic:false)
+            let start=app.beatClock
+            for (i,range) in [0..<onset2,onset2..<onset3,onset3..<signal.count].enumerated() {
+                app.mark=app.cues[i].time;app.beatClock=CACurrentMediaTime();app.tick()
+                if i==1,app.waiting?.pitches != [66] {throw ImportError.bad("Did not reach the second melody note")}
+                for offset in stride(from:range.lowerBound,to:range.upperBound,by:512) {
+                    let block=Array(signal[offset..<min(offset+512,range.upperBound)])
+                    for hit in ear.feed(block,start:start+Double(offset)/44100) {
+                        app.key(hit.key,hit.velocity,stamp:hit.stamp,acoustic:true)
+                    }
+                }
+            }
+            let played=playSecond ? [60,66]:[60]
+            let heard=app.results.take.filter{$0.value>0}.compactMap(\.pitch)
+            guard app.waiting?.pitches==(playSecond ? [60]:[66]),app.results.acoustic,
+                  app.results.hits==played.count,heard==played else {
+                throw ImportError.bad("Waiting melody played \(played), heard \(heard), waiting for \(app.waiting?.pitches ?? [])")
+            }
+            app.openReport()
+            guard app.review.points.map(\.heard)==played.map({[$0]}),app.review.points.allSatisfy({$0.issue==nil}) else {
+                throw ImportError.bad("Waiting melody lost or graded acoustic notes")
+            }
+        }
+        print("PASS acoustic melody waits for the second strike over a ringing note")
         let duo=exercise(.together,.tempo,mic:true)
         try checkListeningChord(duo,root)
         guard try saved().isEmpty else {throw ImportError.bad("Stored microphone grades")}
