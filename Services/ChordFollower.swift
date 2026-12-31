@@ -154,6 +154,11 @@ final class ChordFollower {
             return output
         }
         var result=dense(dense(dense(input,49,0),48,2),24,4)
+        func amplitude(_ bin:Float)->Float {
+            let i=Int(bin)
+            guard bin>=0,i+1<spectrum.count else {return 0}
+            return spectrum[i]+(spectrum[i+1]-spectrum[i])*(bin-Float(i))
+        }
         // Two sounding notes may coincide with the second and third
         // partials of a silent bass. Require its own fundamental as well.
         for k in 0..<88 {
@@ -162,6 +167,15 @@ final class ChordFollower {
             if fundamental<0.29 || (k>=15 && fundamental<side-0.055) {
                 result[k]=0
                 continue
+            }
+            let third=input[i+7]
+            if !voices[k].held, third>0.95, third>fundamental+0.15,
+               k+19<result.count, result[k+19]>0.5 {
+                let z=positions[k*48+1],d=4096/Float(window.count)
+                if max(amplitude(z-d),amplitude(z+d))>=0.8*amplitude(z) {
+                    result[k]=0
+                    continue
+                }
             }
             let floor=input[i+4]-0.45
             if k>12 && fundamental<floor {
