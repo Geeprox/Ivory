@@ -195,9 +195,47 @@ final class ChordFollower {
         return result
     }
 
+    private func restrikeWindow(_ probability:[Float],at t:Double,top:Float)
+        ->(at:Double,prior:[Float],audible:[Int])? {
+        guard history.count==7,previousLevels.count>=6 else {return nil}
+        let at=t-Double((3*hop+window.count/2)*divisor)/rate
+        guard trebleRises.contains(where:{abs($0-at)<=0.024}) else {return nil}
+        let prior=previousLevels[previousLevels.count-6]
+        let audible=voices.indices.filter {q in
+            (probability[q]>0.5 && levels[q]>top*0.065) || (voices[q].held && prior[q]>top*0.065)
+        }
+        return (at,prior,audible)
+    }
+
+    private func hasIndependentDip(_ k:Int,audible:[Int],floor:Float)->Bool {
+        // The Hann main lobe extends two resolution bands on either side.
+        let width=2*(4096/Float(window.count))
+        var bend:Float=0,total:Float=0,count=0
+        for j in stride(from:1,through:22,by:3) {
+            let z=positions[k*48+j],i=Int(z)
+            guard i+1<history[6].count,!audible.contains(where:{q in
+                let f=positions[q*48+1]
+                return q != k && abs(z-f*max(1,(z/f).rounded()))<width
+            }) else {continue}
+            func value(_ n:Int)->Float {
+                let s=history[n]
+                return s[i]+(s[i+1]-s[i])*(z-Float(i))
+            }
+            let before=value(0),middle=value(3),after=value(6)
+            bend+=max(0,(before+after)*0.5-middle)
+            total+=max(before,after)
+            // Both sides must clear the dip to rule out a simple decay or rise.
+            if min(before,after)>max(middle,floor) {count+=1}
+        }
+        return count>=2 && bend>0.20*(total+floor)
+    }
+
     private func track(_ probability:[Float],at t:Double,events:inout [Event]) {
         let top=levels.max() ?? 0
         let old=previousLevels.first ?? levels
+        let restrike=restrikeWindow(probability,at:t,top:top)
+        lazy var spectrumPeak:Float=self.history.last?.max() ?? 0
+        lazy var partialFloor:Float=0.018*spectrumPeak
         if t-strike<0.024 {
             let held=voices.indices.filter {voices[$0].held}
             upperOctave=nil
@@ -247,7 +285,7 @@ final class ChordFollower {
                             partials+=value
                             flux+=max(0,value-1.3*before)
                         }
-                        let peak=max(0.001,spectrum.max() ?? 0)
+                        let peak=max(0.001,spectrumPeak)
                         repeated=flux/max(0.018*peak,partials)>0.37
                     }
                 }
@@ -293,40 +331,14 @@ final class ChordFollower {
                         own+=value
                         gain+=max(0,value-before)
                     }
-                    if shared && gain<=0.10*max(0.018*(spectrum.max() ?? 0),own) {onset=nil}
+                    if shared && gain<=0.10*max(partialFloor,own) {onset=nil}
                 }
-                if onset==nil,v.held,v.stable>=3,confidence>0.90,
-                   history.count==7,oddAttack[k],levels[k]>max(0.0016,top*0.12,v.peak*0.25) {
-                    let at=t-Double((3*hop+window.count/2)*divisor)/rate
-                    let prior=previousLevels[previousLevels.count-6]
-                    if at-v.last>0.18,prior[k]>max(0.0007,v.peak*0.25),
-                       trebleRises.contains(where:{abs($0-at)<=0.024}) {
-                        let others=voices.indices.filter {q in
-                            q != k && ((probability[q]>0.5 && levels[q]>top*0.065) ||
-                                       (voices[q].held && prior[q]>top*0.065))
-                        }
-                        let floor=0.018*(history[6].max() ?? 0)
-                        var bend:Float=0,total:Float=0,count=0
-                        for j in stride(from:1,through:22,by:3) {
-                            let z=positions[k*48+j],i=Int(z)
-                            guard i+1<history[6].count,!others.contains(where:{q in
-                                let f=positions[q*48+1]
-                                return abs(z-f*max(1,(z/f).rounded()))<8192/Float(window.count)
-                            }) else {continue}
-                            func value(_ n:Int)->Float {
-                                let s=history[n]
-                                return s[i]+(s[i+1]-s[i])*(z-Float(i))
-                            }
-                            let a=value(0),b=value(3),c=value(6)
-                            bend+=max(0,(a+c)*0.5-b)
-                            total+=max(a,c)
-                            if min(a,c)>max(b,floor) {count+=1}
-                        }
-                        if count>=2,bend>0.20*(total+floor) {
-                            onset=at
-                            needsTreble=true
-                        }
-                    }
+                if onset==nil,let restrike,v.held,v.stable>=3,confidence>0.90,oddAttack[k],
+                   levels[k]>max(0.0016,top*0.12,v.peak*0.25),restrike.at-v.last>0.18,
+                   restrike.prior[k]>max(0.0007,v.peak*0.25),
+                   hasIndependentDip(k,audible:restrike.audible,floor:partialFloor) {
+                    onset=restrike.at
+                    needsTreble=false
                 }
                 if let estimate=onset, !needsTreble || trebleRises.contains(where:{abs($0-estimate)<=0.048}) {
                     let at=max(estimate,v.released)
