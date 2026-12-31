@@ -31,12 +31,17 @@ struct Practice {
     }
     var miskeys=[Extra]()
     var mistimed=Set<Int>()
-    var pedalErrors=[(time:Double,detail:String)]()
+    struct PedalIssue {
+        let time:Double,detail:String
+        var missed:PedalEvent?
+    }
+    var pedalErrors=[PedalIssue]()
     var take=[PerformanceEvent]()
     // Offset from score zero to host time. Keep it even when every key
     // missed, so the comparison doesn't move a late attack onto the beat.
     var scoreOrigin:Double?
     var interrupted=false
+    var inputLost=false
     var acoustic=false
     var last=""
     var total:Int {hits+wrong+missed}

@@ -260,6 +260,8 @@ struct RecentScore:Codable,Identifiable,Equatable {
         guard !release.isEmpty || lifted else {return}
         if playing && mode != .show && !micLive {
             pause()
+            results.interrupted=true
+            results.inputLost=true
             flash("MIDI 输入中断，已暂停")
             return
         }
@@ -1089,7 +1091,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         guard results.total>0,results.total != savedCount else {return}
         rememberPosition()
         savedCount=results.total
-        guard !results.acoustic else {return}
+        guard !results.acoustic,!results.inputLost else {return}
         let record=Attempt(title:song.title,mark:startTime,end:time,mode:mode.rawValue,count:results.total,score:results.percent,
                            rate:rate,timingMS:results.meanError,focus:segmentName)
         sessions=Array(([record]+sessions).prefix(60))
@@ -1201,6 +1203,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         source?.pause();isolatedPlayer?.pause();playing=false;audio.silence(tail:finishing);sounding=[:];waiting=nil
         pedalLevel=0;pedalTarget=nil;shiftPedal=false;mousePedal=false;midiPedal=0
         pressed=[];heldKeys=[:];mistake=nil
+        midi.beginTake(at:CACurrentMediaTime())
     }
     func play(keepTail:Bool=false) {
         guard (ready || visualDemo || visualPractice) && !loading && !report && !desk else {return}
@@ -1239,6 +1242,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         sequenced = ready && solo && audio.sequence(audible,plan:pedalPlan,start:time,rate:rate,automatic:pedalMode == .auto,within:lower..<upper,timing:phraseClock)
         if !sequenced && !visualDemo {phraseClock=PhraseClock()}
         if sequenced {beatClock=CACurrentMediaTime()}
+        midi.beginTake(at:beatClock)
         playing=true
         pedalCursor=firstPedalAction(time)
         pedalLevel=0
@@ -1300,8 +1304,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         }
         if ready && !micLive && !sequenced {audio.advance(attacks,stop:stopped,focus:focus,backing:backing,pianoFocus:accompaniment != nil || version != .original)}
     }
-    func tick() {
-        let now=CACurrentMediaTime()
+    func tick(now:Double=CACurrentMediaTime()) {
         if listening != nil {advanceReview(now);return}
         guard playing else {return}
         if mode == .wait && !original {

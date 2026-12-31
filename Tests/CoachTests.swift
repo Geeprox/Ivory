@@ -20,11 +20,10 @@ import AVFoundation
         for rate in [0.5,1.0] {
             for tickFirst in [false,true] {
                 let app=lesson(.together,.wait,rate:rate)
-                let due=CACurrentMediaTime()-0.01
-                app.beatClock=due-0.65/rate
-                if tickFirst {app.tick()}
+                let due=app.beatClock+0.65/rate
+                if tickFirst {app.tick(now:due+0.01)}
                 app.midi.receive(chord,stamp:due)
-                app.tick()
+                app.tick(now:due+0.01)
                 print("MIDI chord",rate,"tick first",tickFirst,"hits",app.results.hits,"waiting",app.waiting?.pitches.sorted() ?? [])
                 check(app.results.hits==2 && app.results.wrong==0 && app.waiting==nil &&
                       app.results.take.map(\.value)==[54,82],"On-time chord depended on a timer")
@@ -37,8 +36,8 @@ import AVFoundation
             }
         }
         let early=lesson(.together,.wait)
-        let first=CACurrentMediaTime()-0.02
-        early.beatClock=first-0.65;early.tick()
+        let first=early.beatClock+0.65
+        early.tick(now:first+0.02)
         early.midi.receive(chord,stamp:first-0.01)
         check(early.results.hits==0 && early.waiting?.pitches==[48,60],"An early packet passed after a late tick")
         early.midi.receive([0x80,48,0,60,0],stamp:first+0.02)
@@ -51,7 +50,8 @@ import AVFoundation
         check(waiting.pressed.isEmpty && waiting.results.take.isEmpty,"An old packet played after seeking in wait mode")
         for extraFirst in [false,true] {
             let app=lesson(.together,.wait)
-            app.beatClock=first-0.65;app.tick()
+            let first=app.beatClock+0.65
+            app.tick(now:first+0.01)
             let extra:[UInt8]=[0x90,67,64]
             app.midi.receive(extraFirst ? extra+chord:chord+extra,stamp:first)
             app.openReport()
@@ -60,8 +60,8 @@ import AVFoundation
         }
         for mode in [Mode.tempo,.memory] {
             let app=lesson(.middle,mode)
-            let origin=CACurrentMediaTime()-0.85
-            app.beatClock=origin+app.mark;app.tick()
+            let origin=app.beatClock-app.mark
+            app.tick(now:origin+0.85)
             check(app.results.missed==1,"Omission not detected")
             app.midi.receive([0x90,60,88],stamp:origin+0.65)
             print("MIDI delayed",mode.rawValue,"hits",app.results.hits,"missed",app.results.missed,"wrong",app.results.wrong,app.results.last)
@@ -70,8 +70,9 @@ import AVFoundation
             app.midi.receive([0x90,60,0,60,74],stamp:origin+0.75)
             check(app.results.hits==1 && app.results.wrong==1,"A repeated key earned a second hit")
             let late=lesson(.middle,mode)
-            late.beatClock=origin+late.mark;late.tick()
-            late.midi.receive([0x90,60,85],stamp:origin+0.95)
+            let later=late.beatClock-late.mark
+            late.tick(now:later+0.95)
+            late.midi.receive([0x90,60,85],stamp:later+0.95)
             check(late.results.hits==0 && late.results.wrong==1 && late.results.missed==0 &&
                   late.results.miskeys.first?.offsetMS==300,"A real late strike escaped feedback or was scored twice")
             let resumed=lesson(.middle,mode)
@@ -103,14 +104,13 @@ import AVFoundation
         check(held.pedalHits==2 && held.pedalMisses==0,"Real pedal release did not resume the lesson")
         for timerFirst in [false,true] {
             let app=lesson(.pedal,.wait)
-            let origin=CACurrentMediaTime()-2.72
-            app.beatClock=origin
+            let origin=app.beatClock
             app.midi.receive([0x90,60,96],stamp:origin+0.65)
             app.midi.receive([0xb0,64,127],stamp:origin+0.88)
             app.midi.receive([0x80,60,0],stamp:origin+1.33)
-            if timerFirst {app.tick()}
+            if timerFirst {app.tick(now:origin+2.72)}
             app.midi.receive([0xb0,64,0],stamp:origin+2.68)
-            app.tick()
+            app.tick(now:origin+2.72)
             print("MIDI lift tick first",timerFirst,"hits",app.pedalHits,"level",app.pedalLevel)
             check(app.pedalHits==2 && app.pedalMisses==0 && app.pedalTarget==nil && app.pedalLevel==0,
                   "A valid early lift was lost at the timer boundary")
@@ -139,14 +139,13 @@ import AVFoundation
               "A restarted lesson kept a device failure as a scored attempt")
         for hold in [false,true] {
             let app=lesson(.change,.memory)
-            let origin=CACurrentMediaTime()-3.05
-            app.beatClock=origin+app.mark
+            let origin=app.beatClock-app.mark
             app.midi.receive([0x90,60,85],stamp:origin+0.65)
             app.midi.receive([0xb0,64,127],stamp:origin+0.88)
             app.midi.receive([0x80,60,0],stamp:origin+1.33)
             app.midi.receive([0x90,62,78],stamp:origin+2.55)
             if !hold {app.midi.receive([0x80,62,0],stamp:origin+2.57)}
-            app.tick()
+            app.tick(now:origin+3.05)
             app.midi.receive([0xb0,64,0],stamp:origin+2.595)
             app.midi.receive([0xb0,64,127],stamp:origin+2.78)
             print("MIDI delayed pedal held",hold,"hits",app.pedalHits,"misses",app.pedalMisses,
@@ -168,7 +167,7 @@ import AVFoundation
             for (time,packet) in input.sorted(by:{$0.0<$1.0}) {
                 app.midi.receive(packet,stamp:start+time)
             }
-            app.mark=app.upper;app.beatClock=CACurrentMediaTime();app.tick()
+            app.tick(now:start+app.upper+0.01)
             let passed=app.independentStudies.contains(Study.change.id)
             print("MIDI final lift CC",controller,"pedal hits",app.pedalHits,"independent",passed)
             check(app.pedalHits==(controller==64 ? 10:9) && passed==(controller==64),"Pedal exam confused a reset with a lift")
@@ -550,7 +549,7 @@ import AVFoundation
                 }
             }
             if issue == .pedal {
-                app.results.pedalErrors.append((app.cues[index].time,"抬踏板的时机不对"));app.pedalMisses=1
+                app.results.pedalErrors.append(.init(time:app.cues[index].time,detail:"抬踏板的时机不对"));app.pedalMisses=1
             }
             app.pause(finishing:true);app.assess(finished:true,at:when);app.report=true
         }

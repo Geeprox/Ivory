@@ -13,6 +13,7 @@ final class MIDIInput {
     private var nextConnection:UInt32=0
     private var keys=[UInt32:Set<Int>]()
     private var pedalSource:UInt32?
+    private var since=0.0
     private var opening=false
     func start() {
         guard !opening else {return}
@@ -77,6 +78,11 @@ final class MIDIInput {
         if let endpoint=connections.removeValue(forKey:source) {MIDIPortDisconnectSource(port,endpoint)}
         reset(source)
     }
+    func beginTake(at stamp:Double) {
+        since=stamp
+        keys.removeAll()
+        pedalSource=nil
+    }
     private func releaseKeys(_ source:UInt32)->Set<Int> {
         guard var released=keys.removeValue(forKey:source) else {return []}
         for held in keys.values {released.subtract(held)}
@@ -89,6 +95,7 @@ final class MIDIInput {
         if pedal || !released.isEmpty {onReset(released,pedal)}
     }
     func receive(_ bytes:[UInt8],stamp:Double?=nil,source:UInt32=0) {
+        if let stamp,stamp<since {return}
         timestamp=stamp
         defer {timestamp=nil}
         var status=0,values=[Int]()
