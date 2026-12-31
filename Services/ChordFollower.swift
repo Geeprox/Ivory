@@ -25,6 +25,7 @@ final class ChordFollower {
     private var samples:[Float],real=[Float](repeating:0,count:4096),imag=[Float](repeating:0,count:4096)
     private var head=0,step=0,sum:Float=0,phase=0,dc:Float=0
     private var previous:Float=0,strike = -1.0,noise:Float=0.00015
+    private var ringingKey:Int?
     private var air:Float=0
     private var trebleRises=[Double]()
     private var history=[[Float]]()
@@ -33,6 +34,7 @@ final class ChordFollower {
     private struct Voice {
         var held=false
         var peak:Float=0
+        var beforeStrike:Float=0
         var pending = -1.0
         var score:Float=0
         var last = -1.0
@@ -195,6 +197,10 @@ final class ChordFollower {
     private func track(_ probability:[Float],at t:Double,events:inout [Event]) {
         let top=levels.max() ?? 0
         let old=previousLevels.first ?? levels
+        if t-strike<0.024 {
+            let held=voices.indices.filter {voices[$0].held}
+            ringingKey=held.count==1 ? held.first:nil
+        }
         var active=0
         // A weak attack may not cause a broadband jump when another string
         // is ringing. Compare each harmonic stack to its own pre-attack level.
@@ -202,14 +208,19 @@ final class ChordFollower {
             var v=voices[k]
             if v.held {v.peak=max(v.peak,levels[k])}
             let confidence=probability[k]
-            if confidence>0.5 && levels[k]>0.0007 {
+            if t-strike<0.024 {v.beforeStrike=confidence}
+            let softUpper=k>=12 && !v.held && ringingKey==k-12 && voices[k-12].held &&
+                voices[k-12].last>v.last && strike-voices[k-12].last>0.18 &&
+                t-strike>=0.05 && t-strike<0.155 &&
+                confidence>max(0.16,4*v.beforeStrike) && oddAttack[k]
+            if (confidence>0.5 || softUpper) && levels[k]>0.0007 {
                 active+=1
                 let novel=levels[k]>max(0.0016,old[k]*2.4,top*0.065)
                 if v.stable==0 || (novel && t-v.pending>0.14) {
                     v.pending=novel ? t-0.05 : -1
                     v.stable=0;v.score=0
                 }
-                v.stable+=1;v.score+=confidence
+                v.stable+=1;v.score+=softUpper ? max(confidence,0.67):confidence
                 v.missing=0
                 let fresh=t-strike>=0.098 && t-strike<0.155 && strike>v.last+0.136
                 let local=v.pending>v.last+0.14 && t-v.pending<0.15
