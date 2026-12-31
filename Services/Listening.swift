@@ -110,6 +110,11 @@ struct PitchFollower {
                streak>0,agreedAtOnset,t-onset<0.085,candidate==nil || candidate==spectralPitch-24 {
                 candidate=spectralPitch
             }
+            var supported=spectralPitch
+            if emerging,current>0,t-strike>0.105,candidate != spectralPitch,
+               let key=unmaskedPitch(buf,yin:yin) {
+                candidate=key;supported=key
+            }
             guard let pitch=candidate else {streak=0;continue}
             if current>0 && t-strike>0.105 && !emerging && pitch != current {streak=0;continue}
             if pending != pitch {pending=pitch;streak=0}
@@ -120,7 +125,7 @@ struct PitchFollower {
             streak+=1
             let fresh=strike>last+0.053 && t-strike<0.105
             let shifted=abs(current-pitch)
-            if current>0 && !fresh && (shifted==0 || !emerging || t-last<0.15 || spectralPitch != pitch || peak>1.8*rms) {continue}
+            if current>0 && !fresh && (shifted==0 || !emerging || t-last<0.15 || supported != pitch || peak>1.8*rms) {continue}
             guard streak >= (fresh ? 2:4),t-last>0.092 else {continue}
             let stamp=fresh ? strike:onset
             if stamp-last<0.116 {continue}
@@ -134,6 +139,37 @@ struct PitchFollower {
             events.append(Event(key:pitch,velocity:velocity,stamp:stamp))
         }
         return events
+    }
+    private func unmaskedPitch(_ buf:[Float],yin:Int?)->Int? {
+        guard let old=history.first,let now=history.last else {return nil}
+        // Subtract a period of the held key. Its harmonics repeat even
+        // when a second key arrives without a clear change in level.
+        let rate=sampleRate/Double(divisor)
+        let period=rate/(440*exp2(Double(current-69)/12))
+        let lag=Int(period),fraction=Float(period-Double(lag))
+        let residual=((lag+1)..<buf.count).map { i -> Float in
+            let j=i-lag
+            return buf[i]-(buf[j]+fraction*(buf[j-1]-buf[j]))
+        }
+        guard let key=estimate(residual,rate:rate),key != current,
+              yin==current || (yin ?? 0)<key,key<=spectralPitch+1 else {return nil}
+        let i=key-36
+        func rise(_ band:Int)->Float {
+            guard now.indices.contains(band) else {return 0}
+            let change=now[band]-1.10*old[band]
+            return change>0.24*now[band] ? change:0
+        }
+        // A shorter period can be an overtone. Check for a lower
+        // fundamental that rose just before its higher partials.
+        func lowerRise(_ band:Int)->Float {
+            guard band>=0 else {return 0}
+            let top=history.suffix(4).reduce(Float(0)){max($0,$1[band])}
+            return top-1.10*old[band]
+        }
+        let upper=max(rise(i+12),rise(i+19))
+        let lower=max(lowerRise(i-12),lowerRise(i-19))
+        guard rise(i)>0.001,upper>max(0.001,lower) else {return nil}
+        return key
     }
     private func estimate(_ x:[Float],rate:Double)->Int? {
         // Cumulative mean normalized difference on recent samples. A short

@@ -13,7 +13,8 @@ import AVFoundation
         do {
             try checkInput()
             try checkOverlap()
-            if !bundled {try checkTransitions()}
+            try checkTransitions(reserve:!bundled && ProcessInfo.processInfo.environment["IVORY_LISTENER_HOLDOUT"]=="1")
+            if bundled {try checkTransitions(reserve:true)}
             try checkNoise()
             if !bundled {try checkRecordings()}
             try Polyphony.verify(grand,bundled:bundled)
@@ -134,15 +135,16 @@ import AVFoundation
 
     private struct MelodyCheck {
         var trials=0,exact=0,missed=0,extra=0,late=0
-        var delays=[Int]()
+        var delays=[Int](),blocks=[Int]()
         var p95:Int {delays.sorted().dropFirst(delays.count*95/100).first ?? -1}
 
         mutating func listen(_ inputs:[[Float]],_ keys:[Int],delay:Int,rate:Double,block:Int)throws {
             var arrivals=[Double]()
             let events=try hear(inputs,false,rate:rate,block:block){arrivals.append($0)}
             let attacks=events.filter{$0.velocity>0}
-            var targets=keys.enumerated().map{($0.element,Double(8192+$0.offset*delay)/44100)}
+            var targets=keys.enumerated().map{($0.element,Double(8192+$0.offset*delay)/44100,$0.offset)}
             let prior=extra+missed+late
+            var delivered=[Int](repeating:-1,count:keys.count)
             trials+=1
             var held:Int?,last = -1.0
             for e in events {
@@ -157,10 +159,13 @@ import AVFoundation
                 guard let i=targets.firstIndex(where:{$0.0==event.key && abs($0.1-event.stamp)<=0.09}) else {
                     extra+=1;continue
                 }
-                let wait=end-targets.remove(at:i).1
+                let (_,origin,index)=targets.remove(at:i)
+                let wait=end-origin
+                delivered[index]=Int((end*rate).rounded())
                 delays.append(Int((wait*1000).rounded()))
                 if wait<0 || wait>0.15 {late+=1}
             }
+            blocks+=delivered
             missed+=targets.count
             let clean=prior==extra+missed+late && attacks.map(\.key)==keys
             if clean {exact+=1}
@@ -169,12 +174,14 @@ import AVFoundation
             }
         }
         func report(_ name:String) {
+            if name=="pairs",ProcessInfo.processInfo.environment["IVORY_TRACE_MELODY"]=="1" {
+                print("Arrivals",blocks.map(String.init).joined(separator:","))
+            }
             print("Melody",name,"trials",trials,"exact",exact,"missed",missed,"extra",extra,"late",late,"p95",p95)
         }
     }
 
-    private static func checkTransitions()throws {
-        let reserve=ProcessInfo.processInfo.environment["IVORY_LISTENER_HOLDOUT"]=="1"
+    private static func checkTransitions(reserve:Bool)throws {
         let rate:Double=reserve ? 48000:44100,block=reserve ? 960:512
         var pairs=MelodyCheck(),singles=MelodyCheck()
         func input(_ samples:[Float])->[Float] {
@@ -202,6 +209,14 @@ import AVFoundation
             }
         }
         pairs.report("pairs");singles.report("isolated")
+        guard pairs.trials==109,pairs.exact >= (reserve ? 75:73),
+              pairs.missed <= (reserve ? 34:33),pairs.extra <= (reserve ? 25:24),
+              pairs.late==0,pairs.p95 <= (reserve ? 82:91),
+              singles.trials==186,singles.exact >= (reserve ? 173:166),
+              singles.missed <= (reserve ? 2:7),singles.extra <= (reserve ? 18:20),
+              singles.late==0,singles.p95 <= (reserve ? 74:58) else {
+            throw ImportError.bad("Melody regression at \(Int(rate)) Hz")
+        }
     }
 
     private static func checkNoise()throws {
@@ -240,7 +255,7 @@ import AVFoundation
             }
         }
         melody.report("overlap");omitted.report("omitted")
-        guard melody.exact==melody.trials,omitted.exact==omitted.trials else {
+        guard melody.trials==21,melody.exact==21,omitted.trials==7,omitted.exact==7 else {
             throw ImportError.bad("Melody changed under pedal or on a missing second note")
         }
     }

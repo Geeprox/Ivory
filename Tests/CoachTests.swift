@@ -214,8 +214,8 @@ import AVFoundation
             return Array(UnsafeBufferPointer(start:channels[1],count:frames))
         }
         let first=try rightChannel("60-2-1"),second=try rightChannel("66-2-0")
-        let onset2=lead+delay,onset3=onset2+delay
-        for playSecond in [true,false] {
+        let onset2=lead+delay,step=Double(delay)/44100
+        for (playSecond,tickFirst) in [(true,true),(true,false),(false,true),(false,false)] {
             var signal=[Float](repeating:0,count:onset2+frames+16384)
             for i in first.indices {
                 signal[lead+i]+=first[i]
@@ -223,18 +223,26 @@ import AVFoundation
             }
             let app=Lesson(store:store)
             app.song=Study.middle.score;app.song.notes[1].pitch=66
+            for i in app.song.notes.indices {
+                let t=Double(lead)/44100+Double(i)*step
+                app.song.notes[i].start=t
+                app.song.notes[i].end=t+step*0.8
+                app.song.notes[i].release=t+step*0.8
+            }
             app.focus=[0];app.ready=true;app.studyRun(.wait);app.micLive=true
             let ear=try AcousticInput.Stream(44100,polyphonic:false)
             let start=app.beatClock
-            for (i,range) in [0..<onset2,onset2..<onset3,onset3..<signal.count].enumerated() {
-                app.mark=app.cues[i].time;app.beatClock=CACurrentMediaTime();app.tick()
-                if i==1,app.waiting?.pitches != [66] {throw ImportError.bad("Did not reach the second melody note")}
-                for offset in stride(from:range.lowerBound,to:range.upperBound,by:512) {
-                    let block=Array(signal[offset..<min(offset+512,range.upperBound)])
-                    for hit in ear.feed(block,start:start+Double(offset)/44100) {
-                        app.key(hit.key,hit.velocity,stamp:hit.stamp,acoustic:true)
-                    }
+            var resumed=0
+            for offset in stride(from:0,to:signal.count,by:512) {
+                let end=min(offset+512,signal.count)
+                app.beatClock=CACurrentMediaTime()-Double(end-resumed)/44100
+                if tickFirst {app.tick()}
+                let wasWaiting=app.waiting != nil
+                for hit in ear.feed(Array(signal[offset..<end]),start:start+Double(offset)/44100) {
+                    app.key(hit.key,hit.velocity,stamp:hit.stamp,acoustic:true)
                 }
+                if wasWaiting && app.waiting==nil {resumed=end}
+                if !tickFirst {app.tick()}
             }
             let played=playSecond ? [60,66]:[60]
             let heard=app.results.take.filter{$0.value>0}.compactMap(\.pitch)
@@ -247,7 +255,7 @@ import AVFoundation
                 throw ImportError.bad("Waiting melody lost or graded acoustic notes")
             }
         }
-        print("PASS acoustic melody waits for the second strike over a ringing note")
+        print("PASS acoustic melody waits for the second strike before and after the clock tick")
         let duo=exercise(.together,.tempo,mic:true)
         try checkListeningChord(duo,root)
         guard try saved().isEmpty else {throw ImportError.bad("Stored microphone grades")}
