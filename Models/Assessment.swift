@@ -22,7 +22,31 @@ struct Review {
         var heard:[Int]?
         var needsCheck:Bool {
             guard let heard else {return false}
-            return heard != cue.notes.map(\.pitch).sorted()
+            return heard != cue.pitches.sorted()
+        }
+        var listeningTip:String {
+            guard needsCheck,let heard,let first=cue.notes.first else {return ""}
+            let written=cue.pitches,detected=Set(heard)
+            if heard.isEmpty {
+                return written.count==1 ? "先听 \(first.label)，再跟着弹一次。":"先听示范，再逐个弹出这组音。"
+            }
+            if detected==written,let (pitch,_)=zip(heard,heard.dropFirst()).first(where:{$0==$1}) {
+                return "只弹一次 \(Keys.name(pitch))，听声音慢慢消失。"
+            }
+            if written.count==1 {
+                guard heard.count==1,let pitch=heard.first,pitch != first.pitch else {return "单独弹 \(first.label)，和示范比一比。"}
+                let side=first.pitch<pitch ? "左边":"右边"
+                let distance=abs(first.pitch-pitch)==12 ? "一个八度":""
+                return "\(first.label) 在 \(Keys.name(pitch)) \(side)\(distance)。"
+            }
+            let missing=written.subtracting(detected)
+            if missing.count==1,detected.isSubset(of:written),let note=cue.notes.first(where:{missing.contains($0.pitch)}) {
+                let both=note.finger>0 && cue.notes.contains{$0.finger>0 && $0.left != note.left}
+                let position=note.pitch==written.min() ? "最低音":note.pitch==written.max() ? "最高音":"中间的"
+                let part=both ? (note.left ? "左手的":"右手的"):position
+                return "先弹\(part) \(note.label)，再把"+(written.count==2 ? "两个音":"这组音")+"合起来。"
+            }
+            return "跟着示范从低到高弹一遍，再合起来。"
         }
         var problems=[String]()
         var priority=0
@@ -117,15 +141,14 @@ struct Review {
         if take.acoustic {
             for i in ids {
                 let cue=cues[i]
-                var pt=Point(id:i,number:i-ids[0]+1,cue:cue)
                 var heard=wrong[i]?.map(\.pitch) ?? []
                 for n in cue.notes where take.touches[n.id] != nil {
-                    pt.hits.insert(n.id)
                     heard.append(n.pitch)
                 }
                 guard !heard.isEmpty || cue.notes.contains(where:{take.omissions.contains($0.id)}) else {continue}
-                pt.heard=heard.sorted()
-                points.append(pt)
+                var keys=Set<Int>()
+                let written=Cue(time:cue.time,notes:cue.notes.filter{keys.insert($0.pitch).inserted})
+                points.append(Point(id:i,number:i-ids[0]+1,cue:written,heard:heard.sorted()))
             }
             return
         }

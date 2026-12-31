@@ -1354,7 +1354,16 @@ struct RecentScore:Codable,Identifiable,Equatable {
         pressed.insert(pitch);mistake=nil
         guard measuring else {return}
         if mode == .wait {
-            guard let cue=waiting else {return}
+            guard let cue=waiting else {
+                if acoustic,cues.indices.contains(cueCursor-1) {
+                    let chord=cues[cueCursor-1]
+                    if chord.notes.contains(where:{n in
+                        guard let hit=results.touches[n.id] else {return false}
+                        return hit.delta==nil && abs(hit.onset-stamp)<0.043
+                    }) {miss(pitch,at:chord.time)}
+                }
+                return
+            }
             if let n=cue.notes.first(where:{$0.pitch==pitch && !results.answered.contains($0.id)}) {
                 results.hit(n,at:time,stamp:stamp,rate:rate,free:true)
                 for n in cue.notes where n.pitch==pitch {results.answered.insert(n.id)}

@@ -108,6 +108,7 @@ import AVFoundation
             throw ImportError.bad("Acoustic pitch evidence lost or reported as precise performance")
         }
         try reportImage(mic,root,"hearing-octave")
+        try reportImage(exact,root,"hearing-match")
         mic.listen(.check)
         guard mic.listening == .check,mic.playbackTrack.events.filter({$0.value>0}).map(\.pitch)==[60] else {
             throw ImportError.bad("Single-note reference followed the guessed octave")
@@ -117,6 +118,10 @@ import AVFoundation
             throw ImportError.bad("Recognized notes replaced with the reference")
         }
         mic.stopReplay()
+        foot.pedalInput(midi:127)
+        foot.time=2.85;foot.mark=foot.time;foot.tick()
+        let lift=PedalStrip(lesson:foot){}.guide(reduced:true)
+        let guidesLift=foot.pedalLevel==127 && !lift.active && lift.event?.down==true
         foot.mark=3.25;foot.tick()
         guard foot.waiting?.pitches==[64],foot.pedalDue != nil else {
             throw ImportError.bad("Pedal guidance failed to advance to the second note")
@@ -132,7 +137,9 @@ import AVFoundation
         manual.mark=0.89;manual.tick()
         guard manual.pedalTarget?.down==true else {throw ImportError.bad("Lost manual pedal exercise")}
         manual.pedalInput(midi:127)
-        guard manual.pedalTarget==nil,manual.pedalHits==1 else {throw ImportError.bad("Pedal event not credited")}
+        guard manual.pedalTarget==nil,manual.pedalHits==1,PedalStrip(lesson:manual,open:{}).guide(reduced:true).manual==127 else {
+            throw ImportError.bad("Pedal event not credited")
+        }
         manual.pause()
         let route=exercise(.middle,.wait,mic:true)
         route.route=LessonRoute(route.cues,pedal:false,title:"听琴")
@@ -144,6 +151,43 @@ import AVFoundation
         route.mark=route.upper;route.beatClock=CACurrentMediaTime()-0.4;route.tick()
         guard route.review.finished,route.route?.success==false,route.route?.next != nil else {
             throw ImportError.bad("Acoustic route awarded mastery or lost manual navigation")
+        }
+        try reportImage(route,root,"hearing-detail",width:634)
+        let shared=exercise(.middle,.wait,mic:true)
+        var voice=shared.cues[0].notes[0]
+        voice.id=999;voice.track=1
+        shared.cues[0].notes.append(voice)
+        shared.mark=voice.start;shared.tick()
+        shared.key(voice.pitch,70,stamp:CACurrentMediaTime(),acoustic:true)
+        guard shared.waiting==nil else {throw ImportError.bad("One key shared by two voices did not advance")}
+        shared.openReport()
+        guard let unison=shared.review.focus,!unison.needsCheck,unison.notes=="C4",unison.heard==[60] else {
+            throw ImportError.bad("Two voices on one piano key requested another strike")
+        }
+        let rolled=exercise(.together,.wait,mic:true)
+        rolled.mark=rolled.cues[0].time;rolled.tick()
+        for pitch in [48,60] {
+            rolled.key(pitch,70,stamp:CACurrentMediaTime(),acoustic:true)
+            rolled.key(pitch,0,stamp:CACurrentMediaTime(),acoustic:true)
+            if pitch==48,rolled.waiting?.pitches != [60] {throw ImportError.bad("Chord lost its remaining key")}
+        }
+        rolled.openReport()
+        guard rolled.review.focus?.heard==[48,60],rolled.review.focus?.needsCheck==false else {
+            throw ImportError.bad("Could not play an acoustic chord one note at a time")
+        }
+        func chord(_ order:[Int])->[Int]? {
+            let app=exercise(.together,.wait,mic:true)
+            app.mark=app.cues[0].time;app.tick()
+            let stamp=CACurrentMediaTime()
+            for p in order {app.key(p,70,stamp:stamp,acoustic:true)}
+            app.key(76,70,stamp:stamp+0.3,acoustic:true)
+            app.openReport()
+            return app.review.focus?.heard
+        }
+        let before=chord([67,48,60]),after=chord([48,60,67])
+        print("Acoustic unison and rolled chord passed, same onset",before ?? [],after ?? [],"guides lift",guidesLift)
+        guard before==[48,60,67],after==before,guidesLift else {
+            throw ImportError.bad("Acoustic chord depends on callback order or pedal guide on hardware position")
         }
         let duo=exercise(.together,.tempo,mic:true)
         try checkListeningChord(duo,root)
@@ -201,8 +245,16 @@ import AVFoundation
               hits[2].time>hits[1].time,hits[2].time==hits[3].time,Set(hits.suffix(2).compactMap(\.pitch))==[48,60] else {
             throw ImportError.bad("Expected bass, treble, then the written chord")
         }
+        for (i,label) in ["bass","treble","both"].enumerated() {
+            app.advanceReview(app.replayStart+hits[i].time+0.1)
+            try reportImage(app,root,"hearing-"+label)
+        }
         app.listen(.check,point:first)
         guard app.listening==nil else {throw ImportError.bad("Check replay did not stop")}
+        app.listen(.check,point:app.review.points[1])
+        guard app.playbackTrack.events.first?.pitch==50 else {throw ImportError.bad("Selection replayed a different chord")}
+        app.advanceReview(app.replayStart+app.playbackTrack.duration+0.1)
+        guard app.listening==nil else {throw ImportError.bad("Check replay did not finish")}
         print("PASS acoustic Model B to chord review and split-then-together reference")
     }
     @MainActor static func checkCoach(_ root:URL,phrasingOnly:Bool=false) throws {
@@ -685,10 +737,10 @@ import AVFoundation
         guard tested>0 else {throw ImportError.bad("No usable dynamic comparison in selected score")}
     }
 
-    @MainActor static func reportImage(_ app:Lesson,_ root:URL,_ name:String)throws {
+    @MainActor static func reportImage(_ app:Lesson,_ root:URL,_ name:String,width:Int=488)throws {
         let view=ImageRenderer(content:Report(lesson:app).background(Color(white:0.10)).environment(\.colorScheme,.dark))
         view.scale=2
-        guard let image=view.cgImage,image.width==976,
+        guard let image=view.cgImage,image.width==2*width,
               let data=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]) else {throw ImportError.bad("Practice preview")}
         try data.write(to:root.appendingPathComponent(name+".png"))
     }

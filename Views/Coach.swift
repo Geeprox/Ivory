@@ -183,14 +183,17 @@ struct PedalStrip:View {
     @Bindable var lesson:Lesson
     let open:()->Void
     @Environment(\.accessibilityReduceMotion) private var reduced
+    func guide(reduced:Bool)->PedalCue {
+        let muted=lesson.original ? "录音试听":lesson.memory ? "背奏":lesson.pedalMode == .off ? "已关闭":lesson.pedalPlan.playback.isEmpty && lesson.pedalMode == .auto ? "本课不用":nil
+        return PedalCue(plan:lesson.pedalPlan,time:lesson.time,rate:lesson.rate,limit:lesson.upper,
+                        manual:lesson.directPedal || muted != nil ? lesson.pedalLevel:nil,
+                        target:lesson.pedalTarget,due:lesson.pedalDue,holdForKey:lesson.waiting != nil,
+                        hiddenText:muted,reduced:reduced)
+    }
     var body:some View {
         let active=lesson.pedalLevel>=64
-        let muted=lesson.original ? "录音试听":lesson.memory ? "背奏":lesson.pedalMode == .off ? "已关闭":lesson.pedalPlan.playback.isEmpty && lesson.pedalMode == .auto ? "本课不用":nil
-        let manual=lesson.directPedal || (lesson.pedalMode == .manual && lesson.pedalLevel>0)
-        let cue=PedalCue(plan:lesson.pedalPlan,time:lesson.time,rate:lesson.rate,limit:lesson.upper,
-                         manual:manual || muted != nil ? lesson.pedalLevel:nil,
-                         target:lesson.pedalTarget,due:lesson.pedalDue,holdForKey:lesson.waiting != nil,
-                         hiddenText:muted,reduced:reduced)
+        let cue=guide(reduced:reduced)
+        let muted=cue.hiddenText
         HStack(spacing:8) {
             Button(action:open) {
                 Canvas { context,size in

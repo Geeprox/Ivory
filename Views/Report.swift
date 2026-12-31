@@ -57,6 +57,43 @@ struct Report:View {
         return "音高正确，试试跟节拍"
     }
     private var brief:Bool {review.finished && !review.points.isEmpty && lesson.route==nil}
+    private var referenceKeys:Set<Int> {
+        guard lesson.listening == .check else {return []}
+        let track=lesson.playbackTrack
+        let elapsed=lesson.replayProgress*track.duration
+        var keys=Set<Int>()
+        for event in track.events {
+            if event.time>elapsed {break}
+            guard let key=event.pitch else {continue}
+            if event.value>0 {keys.insert(key)} else {keys.remove(key)}
+        }
+        return keys
+    }
+    @ViewBuilder private func hearing(_ target:Review.Point)->some View {
+        if target.needsCheck {
+            let keys=referenceKeys
+            let notes=target.cue.notes.sorted{$0.pitch<$1.pitch}
+            HStack(spacing:10) {
+                Text("谱面").foregroundStyle(.secondary)
+                HStack(spacing:7) {
+                    ForEach(notes) {note in
+                        let tint=note.left ? Color.frost:Color.champagne
+                        let active=keys.contains(note.pitch)
+                        Text(note.label)
+                            .font(.system(size:20,weight:.semibold,design:.rounded))
+                            .foregroundStyle(active ? Color.black:tint)
+                            .background(RoundedRectangle(cornerRadius:5).fill(active ? tint:.clear).padding(-3))
+                    }
+                }.lineLimit(1).minimumScaleFactor(0.65)
+                Divider().frame(height:17).padding(.horizontal,3)
+                Text(target.detail).font(.callout).foregroundStyle(Color.milk).lineLimit(2)
+            }.accessibilityElement(children:.combine)
+            Text(target.listeningTip).foregroundStyle(Color.milk)
+        } else {
+            Text("听到的音与谱面相符").font(.system(size:20,weight:.semibold))
+            Text("再听一遍示范，留意音与音之间的衔接。").foregroundStyle(Color.milk)
+        }
+    }
     var body:some View {
         if brief && !expanded {
             summary
@@ -73,7 +110,7 @@ struct Report:View {
         return VStack(alignment:.leading,spacing:17) {
             HStack(spacing:9) {
                 Text(lesson.song.displayTitle).truncationMode(.middle).lineLimit(1)
-                if let target,take.acoustic || plan != nil || finding != nil {
+                if let target,target.needsCheck || plan != nil || finding != nil {
                     Text("·   第 \(target.number) 组").fixedSize()
                 }
                 Spacer()
@@ -81,15 +118,12 @@ struct Report:View {
                 CloseSheet{lesson.report=false}
             }.font(.callout).foregroundStyle(Color.champagne)
             VStack(alignment:.leading,spacing:6) {
-                Text(title)
-                    .font(.system(size:20,weight:.semibold)).lineLimit(2)
                 if take.acoustic,let target {
-                    let heard=target.needsCheck ? "     "+target.detail:""
-                    Text("谱面  "+target.notes+heard)
-                        .font(.callout).foregroundStyle(Color.champagne).lineLimit(2)
-                    Text(target.cue.pitches.count>1 ? "先听单音，再听它们合在一起。":"先听这个音，再在琴上找一找。")
-                        .foregroundStyle(Color.milk)
-                } else if let finding {
+                    hearing(target)
+                } else {
+                    Text(title).font(.system(size:20,weight:.semibold)).lineLimit(2)
+                }
+                if let finding {
                     if let change=finding.change {
                         Text(change).foregroundStyle(Color.champagne).monospacedDigit().font(.callout)
                     }
@@ -106,7 +140,8 @@ struct Report:View {
             }
             if take.acoustic,let target {
                 HStack {
-                    play(.check,point:target)
+                    if target.needsCheck {play(.check,point:target)}
+                    else {play(.example,label:"听示范")}
                     Spacer()
                     Button("再弹一遍"){lesson.retry(lesson.mode)}.buttonStyle(.borderedProminent)
                 }.disabled(!lesson.ready).controlSize(.large)
