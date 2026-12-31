@@ -208,10 +208,12 @@ final class ChordFollower {
     }
 
     private func hasIndependentDip(_ k:Int,audible:[Int],floor:Float)->Bool {
-        // The Hann main lobe extends two resolution bands on either side.
         let resolution=4096/Float(window.count)
-        let width=2*resolution
-        if audible.count>1 && positions[k*48+2]-positions[k*48+1]<resolution {return false}
+        // Neighbouring bass notes beat inside a single analysis band.
+        // In a chord, require the usual upper-partial attack in that range.
+        let narrow=positions[k*48+2]-positions[k*48+1]<resolution
+        if narrow && audible.count>1 && attacks[k]<=0.37 {return false}
+        let width=2*resolution // Hann main lobe, from centre to first null.
         var bend:Float=0,total:Float=0,count=0
         for j in stride(from:1,through:22,by:3) {
             let z=positions[k*48+j],i=Int(z)
