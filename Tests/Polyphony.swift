@@ -113,6 +113,8 @@ enum Polyphony {
             try sustained(piano)
             try octavePairs(piano,reserve:reserve)
             if bundled {try octavePairs(piano,reserve:true)}
+            try restrikes(piano,reserve:reserve)
+            if bundled {try restrikes(piano,reserve:true)}
         }
         let quiet=ChordFollower(rate:48000)!
         precondition(quiet.feed([Float](repeating:0,count:96000),start:0).isEmpty)
@@ -298,6 +300,38 @@ enum Polyphony {
         guard tally.errors<=limits.errors,
               correct>=limits.correct,clean>=limits.clean,phantom<=limits.phantom else {
             throw ImportError.bad("Weak octave or false attack on "+piano.bank.rawValue)
+        }
+    }
+
+    private static func restrikes(_ piano:Grand,reserve:Bool)throws {
+        let roots=reserve ? [40,43,49,54,59,65]:[37,44,47,52,57,62]
+        var tally=Tally(),clean=0,phantom=0,missed=0
+        for (index,root) in roots.enumerated() {
+            let keys=[root,root+(index%2==0 ? 3:4),root+7]
+            let second=0.51+Double(index%3)*0.087
+            let initial=keys.map{Strike(key:$0,time:0.17,level:82,length:0.215)}
+            let next=keys.enumerated().map {i,k in
+                Strike(key:k,time:second+Double(i)*0.007,level:60+(i+index)%3*14,length:0.245)
+            }
+            func listen(_ strikes:[Strike])throws->[PitchFollower.Event] {
+                let dry=play(piano,keys:strikes,pedal:true)
+                return try tally.listen(reserve ? resample(reflected(dry)):dry,
+                                        rate:reserve ? 48000:44100,keys:strikes)
+            }
+            let all=try listen(initial+next)
+            for target in next {
+                let absent=try listen(initial+next.filter{$0.key != target.key})
+                let a=absent.filter{$0.key==target.key},b=all.filter{$0.key==target.key}
+                if a.contains(where:{abs($0.stamp-target.time)<=0.09}) {phantom+=1}
+                if !b.contains(where:{abs($0.stamp-target.time)<=0.09}) {missed+=1}
+                if a.count==1,b.count==2,abs(a[0].stamp-0.17)<=0.09,
+                   abs(b[0].stamp-0.17)<=0.09,abs(b[1].stamp-target.time)<=0.09 {clean+=1}
+            }
+        }
+        print("Restrikes",piano.bank,reserve ? "reflected":"direct","keys",tally.notes,"errors",tally.errors,
+              "FP",tally.extra,"FN",tally.missing,"clean",clean,"phantom",phantom,"missed",missed,"p95",tally.p95)
+        guard tally.notes==126,tally.trials==24,(0...175).contains(tally.p95) else {
+            throw ImportError.bad("Incomplete or delayed pedal retriggers on "+piano.bank.rawValue)
         }
     }
 
