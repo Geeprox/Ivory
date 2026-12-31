@@ -166,11 +166,14 @@ final class ChordFollower {
         for k in 0..<88 {
             let i=k*49
             let fundamental=input[i+1],side=max(input[i],input[i+2])
-            if fundamental<0.29 || (k>=15 && fundamental<side-0.055) {
+            let third=input[i+7],floor=input[i+4]-0.45
+            let supported=result[k]>0.89 && third>floor && max(input[i+13],input[i+19])>floor
+            let narrow=positions[k*48+2]-positions[k*48+1]<4096/Float(window.count)
+            let risingBass=narrow && supported && floor>fundamental && attacks[k]>0.10
+            if risingBass ? fundamental<0.23 : fundamental<0.29 || (k>=15 && fundamental<side-0.055) {
                 result[k]=0
                 continue
             }
-            let third=input[i+7]
             if !voices[k].held, third>0.95, third>fundamental+0.15,
                k+19<result.count, result[k+19]>0.5 {
                 let z=positions[k*48+1],d=4096/Float(window.count)
@@ -179,10 +182,8 @@ final class ChordFollower {
                     continue
                 }
             }
-            let floor=input[i+4]-0.45
             if k>12 && fundamental<floor {
-                guard result[k]>0.89, input[i+7]>floor,
-                      max(input[i+13],input[i+19])>floor else {result[k]=0;continue}
+                guard supported else {result[k]=0;continue}
                 let upper=k+12
                 if upper<result.count, !voices[upper].held, oddAttack[k],
                    result[upper]<0.89 {
