@@ -232,7 +232,7 @@ final class ChordFollower {
             // of two successive strikes cannot set the threshold by itself.
             total+=min(before,after)
             // Both sides must clear the dip to rule out a simple decay or rise.
-            if min(before,after)>max(middle,floor) {count+=1}
+            if min(before,after)>max(1.04*middle,floor) {count+=1}
         }
         return count>=2 && bend>0.20*(total+floor)
     }
