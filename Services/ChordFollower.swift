@@ -215,6 +215,8 @@ final class ChordFollower {
         if narrow && audible.count>1 && attacks[k]<=0.37 {return false}
         let width=2*resolution // Hann main lobe, from centre to first null.
         var bend:Float=0,total:Float=0,count=0
+        // The chord can brighten even as every partial of this key fades.
+        var rise=audible.count==1
         for j in stride(from:1,through:22,by:3) {
             let z=positions[k*48+j],i=Int(z)
             guard i+1<history[6].count,!audible.contains(where:{q in
@@ -226,6 +228,7 @@ final class ChordFollower {
                 return s[i]+(s[i+1]-s[i])*(z-Float(i))
             }
             let before=value(0),middle=value(3),after=value(6)
+            if after>max(before,floor) {rise=true}
             let baseline=(before+after)*0.5
             bend+=max(0,baseline-middle)
             // Scale the dip by the sound present on both sides, so the louder
@@ -234,7 +237,7 @@ final class ChordFollower {
             // Both sides must clear the dip to rule out a simple decay or rise.
             if min(before,after)>max(1.04*middle,floor) {count+=1}
         }
-        return count>=2 && bend>0.20*(total+floor)
+        return rise && count>=2 && bend>0.20*(total+floor)
     }
 
     private func track(_ probability:[Float],at t:Double,events:inout [Event]) {
