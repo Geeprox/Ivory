@@ -159,8 +159,21 @@ final class ChordFollower {
         for k in 0..<88 {
             let i=k*49
             let fundamental=input[i+1],side=max(input[i],input[i+2])
-            if fundamental<0.29 || (k>=15 && fundamental<side-0.055) ||
-                (fundamental+0.45<input[i+4] && k>12) {result[k]=0}
+            if fundamental<0.29 || (k>=15 && fundamental<side-0.055) {
+                result[k]=0
+                continue
+            }
+            let floor=input[i+4]-0.45
+            if k>12 && fundamental<floor {
+                guard result[k]>0.89, input[i+7]>floor,
+                      max(input[i+13],input[i+19])>floor else {result[k]=0;continue}
+                let upper=k+12
+                if upper<result.count, !voices[upper].held, oddAttack[k],
+                   result[upper]<0.89 {
+                    let j=upper*49
+                    if max(input[j+4],input[j+7],input[j+13])<floor {result[upper]=0}
+                }
+            }
         }
         return result
     }
