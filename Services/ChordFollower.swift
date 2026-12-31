@@ -215,7 +215,7 @@ final class ChordFollower {
                     onset=fresh ? strike:v.pending
                 } else if v.held && v.stable>=3 && confidence>0.90 && levels[k]>max(0.0016,top*0.35),
                           let dip=previousLevels.indices.min(by:{previousLevels[$0][k]<previousLevels[$1][k]}),
-                          dip>0 && previousLevels.count-dip>=2,
+                          dip>0 && previousLevels.count-dip>=2 && previousLevels.count-dip<history.count,
                           min(old[k],levels[k])>previousLevels[dip][k]*1.45 {
                     let delay=(previousLevels.count-dip)*hop+window.count/2
                     let at=t-Double(delay*divisor)/rate
