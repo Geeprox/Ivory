@@ -146,7 +146,15 @@ extension Lesson {
             if pedalTarget != nil {mark=time;beatClock=packet ? max(beatClock,stamp):CACurrentMediaTime();pedalTarget=nil}
         } else {
             pedalMisses+=1
-            results.pedalErrors.append(.init(time:t,detail:down ? "踩踏板的时机不对":"抬踏板的时机不对"))
+            if mode == .wait,waiting==nil,let next=nextWaitPedal,next.down==down,t<next.time {
+                // The foot has already moved. Do not wait for the same edge again.
+                pedalCursor+=1
+                pedalTarget=nil
+                let ms=Int(((next.time-t)/rate*1000).rounded())
+                results.pedalErrors.append(.init(time:next.time,detail:(down ? "踩":"抬")+"踏板早了 \(ms) 毫秒"))
+            } else {
+                results.pedalErrors.append(.init(time:t,detail:down ? "踩踏板的时机不对":"抬踏板的时机不对"))
+            }
         }
     }
     var studied:Bool {

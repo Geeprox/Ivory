@@ -1241,7 +1241,10 @@ struct RecentScore:Codable,Identifiable,Equatable {
         sequenced = ready && solo && audio.sequence(audible,plan:pedalPlan,start:time,rate:rate,automatic:pedalMode == .auto,within:lower..<upper,timing:phraseClock)
         if !sequenced && !visualDemo {phraseClock=PhraseClock()}
         if sequenced {beatClock=CACurrentMediaTime()}
-        midi.beginTake(at:beatClock)
+        // The previous audition was silenced. Its queued releases belong to that take.
+        midi.clear(at:beatClock)
+        pressed.removeAll()
+        midiPedal=0
         playing=true
         pedalCursor=firstPedalAction(time)
         pedalLevel=0
@@ -1268,16 +1271,22 @@ struct RecentScore:Codable,Identifiable,Equatable {
             self.audio.advance([],stop:ids,focus:self.focus,backing:self.backing)
         }
     }
+    var nextWaitPedal:PedalEvent? {
+        guard directPedal,pedalPlan.events.indices.contains(pedalCursor) else {return nil}
+        let next=pedalPlan.events[pedalCursor]
+        guard next.time<upper,cueCursor>=cues.count || next.time<cues[cueCursor].time else {return nil}
+        return next
+    }
     func advanceWait(to stamp:Double) {
         guard playing,mode == .wait,!original,waiting==nil,pedalTarget==nil,stamp>=beatClock.nextDown else {return}
         let cueTime=cueCursor<cues.count ? cues[cueCursor].time:upper
         while true {
-            let pedal=directPedal && pedalCursor<pedalPlan.events.count ? pedalPlan.events[pedalCursor]:nil
-            let target=min(cueTime,pedal?.time ?? upper)
+            let pedal=nextWaitPedal
+            let target=pedal?.time ?? cueTime
             // Preserve the scheduled host time even if the timer got here first.
             let due=beatClock+max(0,target-mark)/rate
             guard target<upper,stamp>=due.nextDown else {return}
-            if let pedal,pedal.time<cueTime {
+            if let pedal {
                 if pedal.down == (pedalLevel>=64) {
                     missPedal(pedal);pedalCursor+=1
                     continue

@@ -3,8 +3,24 @@ import QuartzCore
 import SwiftUI
 import Metal
 import AVFoundation
+import CoreMIDI
 
 @main enum CoachTests {
+    // Exercise the hardware callback's packet layout and host clock without opening a port.
+    @MainActor static func deliver(_ packets:[(Double,[UInt8])],to midi:MIDIInput) {
+        withUnsafeTemporaryAllocation(of:MIDIPacketList.self,capacity:packets.count+1) { storage in
+            let list=storage.baseAddress!
+            var tail=MIDIPacketListInit(list)
+            for (time,bytes) in packets {
+                precondition(bytes.count==3)
+                tail=MIDIPacketListAdd(list,storage.count*MemoryLayout<MIDIPacketList>.stride,
+                    tail,AVAudioTime.hostTime(forSeconds:time),bytes.count,bytes)
+            }
+            MIDIInput.forEachPacket(in:UnsafePointer(list)) { bytes,stamp in
+                midi.receive(bytes,stamp:stamp)
+            }
+        }
+    }
     @MainActor static func checkMIDIPractice() throws {
         func lesson(_ study:Study,_ mode:Mode,rate:Double=1)->Lesson {
             let app=Lesson(store:nil)
@@ -134,7 +150,8 @@ import AVFoundation
             early.tick(now:start+3.26)
             early.midi.receive([0x90,64,87],stamp:start+3.27)
             print("MIDI early lift tick first",timerFirst,"errors",early.pedalMisses,"key hits",early.results.hits)
-            check(early.pedalHits==1 && early.pedalMisses==1 && early.pedalTarget==nil && early.results.hits==2,
+            check(early.pedalHits==1 && early.pedalMisses==1 && early.pedalTarget==nil && early.results.hits==2 &&
+                  early.results.pedalErrors.first?.detail=="抬踏板早了 110 毫秒",
                   "An early lift blocked the next note or counted twice")
         }
         let swap=lesson(.pedal,.wait)
@@ -204,9 +221,11 @@ import AVFoundation
             for (i,event) in app.pedalPlan.events.enumerated() {
                 input.append((event.time,[0xb0,i==9 ? controller:64,UInt8(event.level)]))
             }
-            for (time,packet) in input.sorted(by:{$0.0<$1.0}) {
-                app.midi.receive(packet,stamp:start+time)
-            }
+            let packets=input.sorted{$0.0<$1.0}.map{(start+$0.0,$0.1)}
+            deliver(packets,to:app.midi)
+            print("MIDI native hits",app.results.hits,"velocity",app.results.touches[0]?.velocity ?? -1,"error",app.results.meanError ?? -1)
+            check(app.results.hits==5 && app.results.touches[0]?.velocity==76 && app.results.meanError==0,
+                  "Native MIDI packet conversion lost notes, timestamps or velocity")
             app.tick(now:start+app.upper+0.01)
             let passed=app.independentStudies.contains(Study.change.id)
             print("MIDI final lift CC",controller,"pedal hits",app.pedalHits,"independent",passed)

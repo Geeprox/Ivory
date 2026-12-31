@@ -41,21 +41,25 @@ final class MIDIInput {
         })==noErr else {return nil}
         guard MIDIInputPortCreateWithBlock(client,"Ivory In" as CFString,&port,{ [weak self] list,context in
             let source=UInt32(UInt(bitPattern:context))
-            let ptr=UnsafeRawPointer(list).advanced(by:MemoryLayout<MIDIPacketList>.offset(of:\.packet)!)
-            var packet=ptr.assumingMemoryBound(to:MIDIPacket.self)
-            for _ in 0..<Int(list.pointee.numPackets) {
-                let data=UnsafeRawPointer(packet).advanced(by:MemoryLayout<MIDIPacket>.offset(of:\.data)!).assumingMemoryBound(to:UInt8.self)
-                let bytes=Array(UnsafeBufferPointer(start:data,count:Int(packet.pointee.length)))
-                let hostTime=packet.pointee.timeStamp
-                let seconds=hostTime==0 ? ProcessInfo.processInfo.systemUptime:AVAudioTime.seconds(forHostTime:hostTime)
+            Self.forEachPacket(in:list) { bytes,seconds in
                 DispatchQueue.main.async {
                     guard let self,self.connections[source] != nil else {return}
                     self.receive(bytes,stamp:seconds,source:source)
                 }
-                packet=UnsafePointer(MIDIPacketNext(packet))
             }
         })==noErr else {MIDIClientDispose(client);return nil}
         return (client,port)
+    }
+    static func forEachPacket(in list:UnsafePointer<MIDIPacketList>,_ receive:([UInt8],Double)->Void) {
+        let ptr=UnsafeRawPointer(list).advanced(by:MemoryLayout<MIDIPacketList>.offset(of:\.packet)!)
+        var packet=ptr.assumingMemoryBound(to:MIDIPacket.self)
+        for _ in 0..<Int(list.pointee.numPackets) {
+            let data=UnsafeRawPointer(packet).advanced(by:MemoryLayout<MIDIPacket>.offset(of:\.data)!).assumingMemoryBound(to:UInt8.self)
+            let bytes=Array(UnsafeBufferPointer(start:data,count:Int(packet.pointee.length)))
+            let hostTime=packet.pointee.timeStamp
+            receive(bytes,hostTime==0 ? ProcessInfo.processInfo.systemUptime:AVAudioTime.seconds(forHostTime:hostTime))
+            packet=UnsafePointer(MIDIPacketNext(packet))
+        }
     }
     func refresh() {
         guard port != 0 else {return}
@@ -82,9 +86,6 @@ final class MIDIInput {
         since=stamp
         keys.removeAll()
         pedalSource=nil
-    }
-    func beginTake(at stamp:Double) {
-        since=stamp
     }
     private func releaseKeys(_ source:UInt32)->Set<Int> {
         guard var released=keys.removeValue(forKey:source) else {return []}
