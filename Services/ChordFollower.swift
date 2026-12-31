@@ -334,7 +334,8 @@ final class ChordFollower {
                     }
                     if shared && gain<=0.10*max(partialFloor,own) {onset=nil}
                 }
-                if onset==nil,let restrike,v.held,v.stable>=3,confidence>0.90,oddAttack[k],
+                if onset==nil,let restrike,v.held,v.stable>=3,confidence>0.90,
+                   oddAttack[k] || restrike.audible.count==1,
                    levels[k]>max(0.0016,top*0.12,v.peak*0.25),restrike.at-v.last>0.18,
                    restrike.prior[k]>max(0.0007,v.peak*0.25),
                    hasIndependentDip(k,audible:restrike.audible,floor:partialFloor) {
