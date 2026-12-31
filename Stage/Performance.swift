@@ -275,7 +275,10 @@ struct Performance {
                     samples[other.left ? 0:1]?.pose.shift(V3(other.left ? -0.40:0.40,0.54,-0.22)*(arc*arc))
                 }
                 guard t>=n.end && !live.contains(where:{$0.left==n.left}) else {continue}
-                let lift=ease(Float((t-n.end)/max(0.048,other.start-n.end)))
+                let gap=other.start-n.end
+                let u=min(1,Float((t-n.end)/max(0.048,gap)))
+                let lead:Float=n.finger==1 && other.finger==1 ? 0.48*ease(Float((0.087-gap)/0.04)):0
+                let lift=ease(u+lead*u*(1-u))
                 let back=ease(Float((until-t)/min(0.21,until-other.start)))
                 samples[n.left ? 0:1]?.pose.shift(V3(n.left ? -1.38:1.38,0.36,0.34)*lift*back)
             }
@@ -336,6 +339,7 @@ struct Performance {
             thumbRoom=ease((r.wrist.x-l.wrist.x-6.9)/2.15)
         } else {thumbRoom=1}
         var freedom=[[Float]](repeating:[],count:2)
+        var landing=Array(repeating:SIMD8<Float>.zero,count:2)
         for h in 0...1 where samples[h] != nil {
             if var sample=samples[h] {
                 let free=sample.relaxDigits(local,t,left:h==0,thumbRoom:thumbRoom)
@@ -349,7 +353,7 @@ struct Performance {
                     let scale=0.84*u/sqrt(1+simd_length_squared(delta)*5)
                     hand.reach(j,hand.tip(j)+delta*scale,left:h==0)
                 }
-                motion.guide(&hand,left:h==0,time:t,range:input.interval,free:free,keys:keyData)
+                landing[h]=motion.guide(&hand,left:h==0,time:t,range:input.interval,free:free,keys:keyData)
                 hand.alignHinges(left:h==0,free:free)
                 freedom[h]=free
                 samples[h]?.pose=hand
@@ -376,7 +380,7 @@ struct Performance {
             }
         }
         for h in 0...1 {
-            samples[h]?.pose.makeRoom(left:h==0,free:freedom[h],keys:keyData)
+            samples[h]?.pose.makeRoom(left:h==0,free:freedom[h],keys:keyData,landing:landing[h])
         }
         var alpha=samples.map{$0?.opacity ?? 0}
         if let l=samples[0]?.pose,let r=samples[1]?.pose,alpha[0]*alpha[1]>0 {

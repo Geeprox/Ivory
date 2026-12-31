@@ -593,8 +593,9 @@ struct Motion {
     // across the change of anchor, then let the digit follow the palm.
     // A fast repeat instead shares the available time between two contacts.
     func guide(_ pose:inout Pose,left isLeft:Bool,time t:Double,range:Range<Double>?,
-               free:[Float],keys:[V4]) {
+               free:[Float],keys:[V4])->SIMD8<Float> {
         let frames=isLeft ? left:right
+        var landing=SIMD8<Float>.zero
         var lo=0,hi=frames.count
         while lo<hi {let mid=(lo+hi)/2;if frames[mid].t<t-0.18 {lo=mid+1} else {hi=mid}}
         var past=Array(repeating:V4(0,0,0,1),count:5),future=past
@@ -636,11 +637,19 @@ struct Motion {
             let lateral=0.79*w/sqrt(1+extent*7.6)
             let pressure=0.91*w/sqrt(1+extent*4.7)
             var goal=old+adjustment*V3(0.69*lateral,pressure,0.82*lateral)
-            let edge:Float=4+pose.joints[j*4+3].w
+            let radius=pose.joints[j*4+3].w
+            let edge=4+radius
             let front=min(edge,home.z)
             goal.z+=max(0,front-goal.z)*w
+            let approach=weight(b.w)*y/(x+y)
+            let gap=home-goal
+            let travel=simd_length_squared(V2(gap.x,gap.z))
+            let clear=b.z<4 ? 1:weight(min(1,max(0,(edge-goal.z)/(0.5*radius))))
+            landing[j]=approach*clear/(1+4*travel)
+            goal.y+=gap.y*landing[j]
             pose.reach(j,goal,left:isLeft)
         }
+        return landing
     }
     private func resolve(_ isLeft:Bool,at t:Double,within range:Range<Double>?) -> Sample? {
         guard var live=direct(isLeft,at:t,within:range) else {return nil}
@@ -1252,7 +1261,7 @@ extension Pose {
     }
     // A free finger yields to its neighbour during a transition. Rotate
     // its entire chain about the MCP so all hinge angles and lengths survive.
-    mutating func makeRoom(left:Bool,free:[Float],keys:[V4]) {
+    mutating func makeRoom(left:Bool,free:[Float],keys:[V4],landing:SIMD8<Float>) {
         let side:Float=left ? -1:1,mirror=V3(side,1,1)
         func xyz(_ p:V4)->V3 {V3(p.x,p.y,p.z)}
         func probe(_ j:Int,_ i:Int)->V4 {
@@ -1331,7 +1340,7 @@ extension Pose {
         for j in 0..<5 where free[j]>0 {
             let p=joints[4*j+3]
             let delta=HandRig.obstacle(p)+p.w+0.024-p.y
-            let u=min(1,free[j]*1.55)
+            let u=min(1,free[j]*1.55)*(1-landing[j])
             let rest=max(0,delta)*u*u*(3-2*u)
             var correction=HandRig.deepestKeyCorrection(p,keys:keys)
             let softness:Float=0.032

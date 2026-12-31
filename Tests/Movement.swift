@@ -27,6 +27,13 @@ enum Movement {
         print("A0 and C8 in frame at both zoom levels for all camera modes and window sizes")
     }
     #if MOVEMENT
+    static func approachError(_ note:Note,_ pad:V4,_ depth:Float)->Float {
+        let black=Keys.black(note.pitch)
+        let y=Float(black ? 0.54:0)-depth*(black ? 0.059:0.042)*(pad.z+2.85)
+        let dx=max(0,abs(pad.x-note.x)-(black ? 0.275:0.49))
+        let dz=max(0,pad.z-(black ? 4:6.36),-pad.z)
+        return simd_length(V3(dx,pad.y-pad.w-y,dz))
+    }
     // A hint is an optical cue. It must never move a key or a fingertip.
     static func checkTransition() throws {
         let repeatKey=[Note(id:0,track:0,pitch:60,velocity:76,start:0.25,end:0.50,release:0.50,finger:2),
@@ -60,6 +67,7 @@ enum Movement {
             let grip=Motion(notes,simplify:true)
             notes=grip.apply(notes)
             var breach:Float=0,error:Float=0,speed:Float=0,overlap:Float=0
+            var approach=[Float]()
             var previous=[Int:V4]()
             var count=0
             for i in 36...105 {
@@ -69,6 +77,9 @@ enum Movement {
                     let pad=f.joints[(note.left ? 0:22)+4*(note.finger-1)+3]
                     if let p=previous[note.id] {speed=max(speed,simd_distance(p,pad))}
                     previous[note.id]=pad
+                    if t<note.start && f.keyData[note.pitch].x>=0.25 {
+                        approach.append(approachError(note,pad,f.keyData[note.pitch].x))
+                    }
                     guard let surface=HandRig.surface(pad,keys:f.keyData) else {continue}
                     let gap=pad.y-pad.w-surface
                     overlap=max(overlap,simd_length(HandRig.deepestKeyCorrection(pad,keys:f.keyData)))
@@ -77,6 +88,11 @@ enum Movement {
                 }
             }
             print("Staggered",pitches,"contacts",count,"held gap",error,"vertical clearance deficit",breach,"overlap",overlap,"max step",speed,"limited",grip.limitedNotes.count,"omitted",grip.omitted.count,"moved",grip.reassigned.count)
+            print("Key descent",pitches,"peak error",approach.max() ?? .infinity)
+            guard !approach.isEmpty,approach.allSatisfy({$0<0.025}) else {
+                print("FAIL: fingertip detached during key descent")
+                exit(1)
+            }
             guard grip.limitedNotes.isEmpty,grip.omitted.isEmpty,notes.map(\.start)==original.map(\.start),
                   notes.map(\.pitch)==pitches,count>0,error<0.06,speed<0.30,overlap<0.30 else {
                 print("FAIL: staggered hand contact")
@@ -527,9 +543,11 @@ enum Movement {
         var loose=Array(repeating:[Float](),count:8)
         var wideFlex=[Float](),wideBase=[Float](),wideSplay=[Float](),wideMotion=[Float]()
         var strikeMotion=[Float](),releaseMotion=[Float](),overlap=[Float](),underLoad=[Float]()
+        var approach=[Float]()
         var liftAxes=Array(repeating:[Float](),count:3)
         var releaseSlices=Array(repeating:[Float](),count:6)
         var curls=[Float](),raised=[Float](),reach=[Float](),tail=[Float](),idleChange=[Float]()
+        var lastKeys=[V4]()
         for i in 0...Int(60*timing.play(notes.map(\.end).max()!)/rate) {
             let t=timing.score(Double(i)*rate/60)
             let f=Performance(StageInput(time:t,notes:notes,motion:motion),size:V2(1600,1000))
@@ -714,6 +732,10 @@ enum Movement {
                             let last=area.last{$0.finger==j && $0.start<=t}
                             let next=area.first{$0.finger==j && $0.start>t}
                             let offset=t-(last?.end ?? -10)
+                            if offset>=0,let next,next.start-t<0.064,f.keyData[next.pitch].x>=0.25,
+                               f.keyData[next.pitch].x>lastKeys[next.pitch].x {
+                                approach.append(approachError(next,now[k],f.keyData[next.pitch].x))
+                            }
                             if offset<0 || offset<0.055 || (next?.start ?? .infinity)-t<0.055 {
                                 let deficit=simd_length(HandRig.deepestKeyCorrection(now[k],keys:f.keyData))
                                 if offset<0 {underLoad.append(deficit)} else {overlap.append(deficit)}
@@ -745,6 +767,7 @@ enum Movement {
                 }
             }
             visible=previous
+            lastKeys=f.keyData
             previous=alpha
             history.append(now)
             if history.count==3 {history.removeFirst()}
@@ -796,6 +819,9 @@ enum Movement {
             return [0.95,0.99,1].map{String(format:"%.3f",s[Int($0*Double(s.count-1))])}.joined(separator:"/")
         }
         print("60 Hz second difference p95/99/max: arm",stats(forearm),"wrist",stats(changes),"tip",stats(digits))
+        if !approach.isEmpty {
+            print("Key descent error p95/99/max",stats(approach),"over 0.15",approach.filter{$0>0.15}.count,"of",approach.count)
+        }
         print("Hold/release/attack/free",phases.filter{!$0.isEmpty}.map(stats))
         for b in [0,4] where !loose[b].isEmpty {
             let rows=loose[b...b+3].map { values in
