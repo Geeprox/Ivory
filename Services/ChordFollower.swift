@@ -180,7 +180,27 @@ final class ChordFollower {
                 v.missing=0
                 let fresh=t-strike>=0.098 && t-strike<0.155 && strike>v.last+0.136
                 let local=v.pending>v.last+0.14 && t-v.pending<0.15
-                let repeated=fresh && attacks[k]>0.37 && levels[k]>old[k]*1.04 && levels[k]>top*0.12
+                var repeated=false
+                if v.held && fresh && levels[k]>top*0.12 {
+                    repeated=attacks[k]>0.37 && levels[k]>old[k]*1.04
+                    // Only spectra include this frame. Silence clears them, so pair from the newest end.
+                    if !repeated,let spectrum=history.last,
+                       let (trough,reference)=zip(previousLevels.reversed(),history.dropLast().reversed())
+                           .min(by:{$0.0[k]<$1.0[k]}),levels[k]>trough[k]*1.04 {
+                        var flux:Float=0,partials:Float=0
+                        for j in stride(from:4,through:22,by:3) {
+                            let z=positions[k*48+j],i=Int(z)
+                            guard i+1<spectrum.count else {continue}
+                            let fraction=z-Float(i)
+                            let value=spectrum[i]+(spectrum[i+1]-spectrum[i])*fraction
+                            let before=reference[i]+(reference[i+1]-reference[i])*fraction
+                            partials+=value
+                            flux+=max(0,value-1.3*before)
+                        }
+                        let peak=max(0.001,spectrum.max() ?? 0)
+                        repeated=flux/max(0.018*peak,partials)>0.37
+                    }
+                }
                 let ringing=v.last>=0 && old[k]>0.0007
                 var onset:Double?
                 if v.stable>=3 && (fresh || local && v.stable>=4) &&
