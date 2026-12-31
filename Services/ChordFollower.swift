@@ -224,7 +224,9 @@ final class ChordFollower {
             let before=value(0),middle=value(3),after=value(6)
             let baseline=(before+after)*0.5
             bend+=max(0,baseline-middle)
-            total+=baseline
+            // Scale the dip by the sound present on both sides, so the louder
+            // of two successive strikes cannot set the threshold by itself.
+            total+=min(before,after)
             // Both sides must clear the dip to rule out a simple decay or rise.
             if min(before,after)>max(middle,floor) {count+=1}
         }
