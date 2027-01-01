@@ -74,10 +74,11 @@ extension Lesson {
         }
         return phraseBalanceTarget
     }
-    func assess(finished:Bool,at date:Date=Date()) {
+    func assess(finished:Bool,at date:Date=Date(),pending:Int?=nil) {
         guard !review.finished else {return}
         let compare=checksVoiceBalance
-        review=Review(results,cues:cues,section:lower..<upper,study:song.study,finished:finished,balanceTip:!compare)
+        review=Review(results,cues:cues,section:lower..<upper,study:song.study,finished:finished,
+                      balanceTip:!compare,pending:pending)
         if song.study?.usesPedal == true && route==nil {
             let expected=max(0,pedalPlan.nextIndex(upper.nextDown)-firstPedalAction(lower))
             if pedalMode != .manual || pedalMisses>0 || pedalHits != expected {review.steady=false}
@@ -105,13 +106,27 @@ extension Lesson {
         markRoute(finished)
     }
     var hasPracticeRecord:Bool {
-        !sessions.isEmpty || results.total>0 || !review.points.isEmpty || pedalHits+pedalMisses>0
+        listeningHelp != nil || !sessions.isEmpty || results.total>0 || !review.points.isEmpty || pedalHits+pedalMisses>0
     }
     func openReport() {
         guard !report else {return}
+        let pending=listeningHelp ?? review.pending
         pause();save()
-        if !review.finished && (results.total>0 || pedalHits+pedalMisses>0) {assess(finished:false)}
+        if !review.finished && (pending != nil || results.total>0 || pedalHits+pedalMisses>0) {
+            assess(finished:false,pending:pending)
+        }
         report=true
+    }
+    func hearWaitingGroup() {
+        guard listeningHelp != nil else {return}
+        openReport()
+        listen(.check)
+    }
+    func resumeWaitingGroup() {
+        guard report,review.pending != nil,mode == .wait,review.focus?.cue.time==time else {return}
+        stopReplay()
+        report=false
+        play()
     }
     func stopReplay() {
         guard let listening else {return}

@@ -18,7 +18,8 @@ final class Delegate:NSObject,NSApplicationDelegate {
                 .preferredColorScheme(.dark)
                 .environment(\.locale,Locale(identifier:"zh_CN"))
                 .onOpenURL{lesson.open($0)}
-                .onReceive(NotificationCenter.default.publisher(for:NSApplication.willResignActiveNotification)){_ in lesson.releaseComputer();if lesson.micEnabled {lesson.useMicrophone(false)}}
+                .onReceive(NotificationCenter.default.publisher(for:NSApplication.willResignActiveNotification)){_ in lesson.setActive(false)}
+                .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in lesson.setActive(true)}
                 .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in lesson.save();lesson.pause()}
         }
         .windowStyle(.hiddenTitleBar)

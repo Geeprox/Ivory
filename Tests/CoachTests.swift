@@ -338,7 +338,7 @@ import CoreMIDI
         }
         func stop() {send=nil;fail=nil}
     }
-    @MainActor static func checkInputBoundaries() throws {
+    @MainActor static func checkInputBoundaries(_ root:URL) throws {
         let suite="Ivory.input."+UUID().uuidString
         let store=UserDefaults(suiteName:suite)!
         defer {store.removePersistentDomain(forName:suite)}
@@ -354,18 +354,61 @@ import CoreMIDI
         func check(_ ok:Bool,_ reason:String) {
             if !ok {failures.append(reason);print("FAIL input",reason)}
         }
-        let (failed,_)=exercise(.middle,.tempo,unavailable:true)
+        let (failed,device)=exercise(.middle,.tempo,unavailable:true)
         failed.tick(now:failed.beatClock+20)
         print("Unavailable input",failed.message ?? "", "report",failed.report,"history",failed.sessions.map(\.score))
         check(!failed.playing && failed.message != nil && !failed.report && failed.results.total==0 &&
               failed.sessions.isEmpty && store.data(forKey:"history")==nil,"Startup failure became a graded take")
+        device.unavailable=false
+        failed.setActive(false)
+        failed.play()
+        check(!failed.playing && device.send==nil,"Input started in the background")
+        failed.setActive(true)
+        check(!failed.playing && device.send==nil,"Returning to Ivory started listening automatically")
+        failed.play()
+        check(failed.micLive && failed.playing && failed.results.acoustic,"Retry switched silently to direct grading")
+        let stale=device.fail
+        failed.setActive(false)
+        check(!failed.playing && !failed.micLive && device.send==nil,"Inactive application retained input")
+        failed.setActive(true)
+        failed.play()
+        stale?("已停用的设备")
+        check(failed.micLive && failed.playing,"A stale failure interrupted a new take")
+        device.fail?("输入中断")
+        check(!failed.playing && !failed.micLive && device.send==nil && failed.sessions.isEmpty,
+              "A failed listening device left practice running")
+        failed.useMicrophone(false)
+        failed.studyRun(.tempo)
+        let origin=failed.beatClock-failed.mark/failed.rate
+        for key in failed.targets {
+            deliver([(origin+key.start/failed.rate,[0x90,UInt8(key.pitch),73]),
+                     (origin+key.end/failed.rate,[0x80,UInt8(key.pitch),0])],to:failed.midi)
+        }
+        failed.tick(now:origin+failed.upper/failed.rate+0.1)
+        check(failed.sessions.map(\.score)==[100] && !failed.results.acoustic,
+              "A fresh direct take after switching off the microphone was not graded")
         let (silent,listener)=exercise(.middle,.wait)
         silent.tick(now:silent.beatClock+0.7)
+        check(!silent.hasPracticeRecord,"Listening help displaced the first prompt immediately")
         silent.tick(now:silent.beatClock+2)
         check(silent.hasPracticeRecord,"First silent cue has no review action")
         silent.openReport()
         check(listener.send==nil && silent.review.focus?.heard==[] && silent.review.focus?.keysToCheck==[60] &&
               silent.results.total==0,"Silent wait lost its group or generated a miss")
+        silent.sessions=failed.sessions
+        silent.resumeWaitingGroup()
+        silent.tick(now:silent.beatClock+1.7)
+        silent.hearWaitingGroup()
+        check(silent.listening == .check && listener.send==nil && silent.review.focus?.number==1 &&
+              silent.playbackTrack.events.filter{$0.value>0}.compactMap(\.pitch)==[60],
+              "Old results or a live listener replaced the current single-key example")
+        try reportImage(silent,root,"waiting-single")
+        silent.resumeWaitingGroup()
+        check(silent.playing && silent.micLive && silent.listening==nil && silent.stage.targets==[60] &&
+              silent.listeningHelp==nil && silent.review.points.isEmpty,"Single key did not resume in place")
+        listener.send?(.init(key:60,velocity:67,stamp:silent.beatClock+0.1))
+        check(silent.waiting==nil && silent.results.hits==1 && silent.results.total==1,"Lost the first live key")
+        silent.pause()
         let (both,mic)=exercise(.together,.wait)
         let t=both.beatClock+0.65
         both.tick(now:t+0.01)
@@ -388,10 +431,48 @@ import CoreMIDI
         deliver([(first,[0x90,48,76]),(first+0.1,[0x80,48,0])],to:direct.midi)
         direct.pause();direct.play()
         print("Resumed MIDI targets",direct.waiting?.pitches.sorted() ?? [])
-        check(direct.waiting?.pitches==[60],"Resume asked for an answered MIDI key")
+        direct.tick(now:direct.beatClock+2.1)
+        check(direct.stage.targets==[60] && direct.listeningHelp==nil,"Resume asked for an answered MIDI key")
         direct.midi.receive([0x90,60,80],stamp:direct.beatClock+0.1)
         check(direct.results.hits==2 && direct.results.wrong==0 && direct.waiting==nil,
               "Resumed chord did not accept its remaining key")
+        let (partial,source)=exercise(.together,.wait)
+        let due=partial.beatClock+0.65
+        partial.tick(now:due+0.01)
+        try sendPiano([48],to:partial)
+        let detected=partial.results.take.filter{$0.value>0}.compactMap(\.pitch).sorted()
+        print("Model B bass alone",detected,"waiting",partial.stage.targets.sorted())
+        partial.tick(now:due+2)
+        check(partial.listeningHelp != nil && source.send != nil && partial.stage.targets==[60] &&
+              partial.listening==nil,"Model B partial chord skipped, played itself or lost the right hand")
+        partial.hearWaitingGroup()
+        check(detected.contains(48) && !detected.contains(60) && partial.review.focus?.heard==detected &&
+              partial.review.focus?.keysToCheck==[60] && partial.review.focus?.issue==nil &&
+              partial.listening == .check && source.send==nil &&
+              partial.playbackTrack.events.filter{$0.value>0}.compactMap(\.pitch)==[48,60,48,60],
+              "A partial chord did not isolate the missing key and play a broken then blocked chord")
+        partial.stopReplay()
+        partial.report=false
+        partial.openReport()
+        check(partial.review.pending==0,"Reopening the review lost the pending chord")
+        try reportImage(partial,root,"waiting-chord")
+        partial.resumeWaitingGroup()
+        check(partial.stage.targets==[60] && partial.micLive && partial.listeningHelp==nil,
+              "Listening retry asked for both hands")
+        try sendPiano([60],to:partial)
+        print("Model B after retry",partial.results.take.filter{$0.value>0}.compactMap(\.pitch))
+        check(partial.results.hits==2 && partial.results.missed==0 && partial.waiting==nil,
+              "Partial retry lost an earlier hit or added a miss")
+        partial.openReport()
+        check(partial.review.focus?.heard==(detected+[60]).sorted() &&
+              partial.review.focus?.needsCheck==(detected != [48]) && partial.review.focus?.issue==nil &&
+              partial.review.pending==nil && partial.sessions.isEmpty,"Recheck lost pitch evidence or graded a detection")
+        partial.retry(.wait)
+        partial.tick(now:partial.beatClock+0.7)
+        check(partial.stage.targets==[48,60] && partial.results.total==0,"Full retry retained old answers")
+        partial.pause()
+        let history=try JSONDecoder().decode([Attempt].self,from:store.data(forKey:"history") ?? Data())
+        check(history.map(\.score)==[100],"Listening retry changed the direct MIDI history")
         if !failures.isEmpty {throw ImportError.bad(failures.joined(separator:", "))}
         print("PASS input isolation, missing microphone, silent wait and MIDI overlap")
     }
@@ -451,10 +532,11 @@ import CoreMIDI
             throw ImportError.bad("Recognized notes replaced with the reference")
         }
         mic.stopReplay()
+        let level=foot.pedalLevel
         foot.pedalInput(midi:127)
         foot.time=2.85;foot.mark=foot.time;foot.tick()
         let lift=PedalStrip(lesson:foot){}.guide(reduced:true)
-        let guidesLift=foot.pedalLevel==127 && !lift.active && lift.event?.down==true
+        let guidesLift=foot.midiPedal==0 && foot.pedalLevel==level && !lift.active && lift.event?.down==true
         foot.mark=3.25;foot.tick()
         guard foot.waiting?.pitches==[64],foot.pedalDue != nil else {
             throw ImportError.bad("Pedal guidance failed to advance to the second note")
@@ -3722,7 +3804,7 @@ import CoreMIDI
     @MainActor static func main() throws {
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
-        do {try checkMIDIPractice();try checkInputBoundaries();try checkListeningReview(root)}
+        do {try checkMIDIPractice();try checkInputBoundaries(root);try checkListeningReview(root)}
         catch {print("FAIL:",error);exit(1)}
         if CommandLine.arguments.dropFirst(2).first=="--phrasing" {
             do {try checkRecital(root);try checkProgression(root);try checkCoach(root,phrasingOnly:true)}

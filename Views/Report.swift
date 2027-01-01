@@ -58,7 +58,7 @@ struct Report:View {
         if timed {return "按键正确，再听节奏"}
         return "音高正确，试试跟节拍"
     }
-    private var brief:Bool {review.finished && !review.points.isEmpty && lesson.route==nil}
+    private var brief:Bool {review.pending != nil || (review.finished && !review.points.isEmpty && lesson.route==nil)}
     private var referenceKeys:Set<Int> {
         guard lesson.listening == .check else {return []}
         let track=lesson.playbackTrack
@@ -87,14 +87,28 @@ struct Report:View {
                             .background(RoundedRectangle(cornerRadius:5).fill(active ? tint:.clear).padding(-3))
                     }
                 }.lineLimit(1).minimumScaleFactor(0.65)
-                Divider().frame(height:17).padding(.horizontal,3)
-                Text(target.detail).font(.callout).foregroundStyle(Color.milk).lineLimit(2)
+                if review.pending==nil || target.heard?.isEmpty==true {
+                    Divider().frame(height:17).padding(.horizontal,3)
+                    Text(target.detail).font(.callout).foregroundStyle(Color.milk).lineLimit(2)
+                }
             }.accessibilityElement(children:.combine)
-            Text(target.listeningTip).foregroundStyle(Color.milk)
+            Text(listeningTip(target)).foregroundStyle(Color.milk)
         } else {
             Text("听到的音与谱面相符").font(.system(size:20,weight:.semibold))
             Text("再听一遍示范，留意音与音之间的衔接。").foregroundStyle(Color.milk)
         }
+    }
+    private func listeningTip(_ target:Review.Point)->String {
+        guard target.id==review.pending else {return target.listeningTip}
+        let remaining=target.cue.notes.filter{!take.answered.contains($0.id)}
+        if remaining.count==1,let note=remaining.first {
+            let lead=target.cue.notes.count>1 ? "等余音散去，单独用":"听一遍，再用"
+            return lead+(note.left ? "左手":"右手")+"弹 \(note.label)。"
+        }
+        return "跟着示范，逐个弹出还没听清的音。"
+    }
+    private var resumeGroup:some View {
+        Button("接着弹",action:lesson.resumeWaitingGroup).buttonStyle(.borderedProminent)
     }
     var body:some View {
         if brief && !expanded {
@@ -145,7 +159,8 @@ struct Report:View {
                     if target.needsCheck {play(.check,point:target)}
                     else {play(.example,label:"听示范")}
                     Spacer()
-                    Button("再弹一遍"){lesson.retry(lesson.mode)}.buttonStyle(.borderedProminent)
+                    if review.pending != nil {resumeGroup}
+                    else {Button("再弹一遍"){lesson.retry(lesson.mode)}.buttonStyle(.borderedProminent)}
                 }.disabled(!lesson.ready).controlSize(.large)
             } else if let plan {
                 if finding==nil {
@@ -308,7 +323,7 @@ struct Report:View {
                 else {Text(Keys.position(point.cue.time)).monospacedDigit().foregroundStyle(.secondary)}
             }
             if point.needsCheck {
-                Text(point.detail+"  ·  "+point.listeningTip).lineLimit(2).foregroundStyle(Color.milk)
+                Text(point.detail+"  ·  "+listeningTip(point)).lineLimit(2).foregroundStyle(Color.milk)
             } else {
                 Text(point.detail).lineLimit(2).help(point.detail)
                     .foregroundStyle(!take.acoustic && point.priority>0 ? Color.orange:Color.milk)
@@ -345,7 +360,17 @@ struct Report:View {
         }.disabled(!lesson.ready)
     }
     @ViewBuilder private var actions:some View {
-        if let route=lesson.route {
+        if review.pending != nil {
+            HStack {
+                if let route=lesson.route {
+                    Button("重练这一步"){lesson.rehearse(route.current)}
+                } else {
+                    Button("从头再弹"){lesson.retry(.wait)}
+                }
+                Spacer()
+                resumeGroup
+            }
+        } else if let route=lesson.route {
             HStack(spacing:14) {
                 Button("回到乐曲"){lesson.leaveRoute()}
                 if !take.acoustic {

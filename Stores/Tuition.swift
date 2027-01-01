@@ -112,8 +112,8 @@ extension Lesson {
         return results.pedalErrors.remove(at:index).missed
     }
     func pedalInput(midi:Int?=nil,shift:Bool?=nil,mouse:Bool?=nil,stamp:Double=CACurrentMediaTime()) {
-        if original || report || curriculum || desk {return}
-        let packet=midi != nil && playing && mode != .show && !micLive
+        if micLive || original || report || curriculum || desk {return}
+        let packet=midi != nil && playing && mode != .show
         if packet && mode == .wait && directPedal {advanceWait(to:stamp)}
         var t=mark+(stamp-beatClock)*rate
         if mode == .wait {

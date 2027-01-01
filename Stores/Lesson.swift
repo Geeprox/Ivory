@@ -117,7 +117,8 @@ struct RecentScore:Codable,Identifiable,Equatable {
     var examples=Set<Int>()
     var phrasePreview:PhrasePreview?
     var exampleIndex:Int? {phrasePreview?.index}
-    var micRequest=0
+    @ObservationIgnored var micRequest:UUID?
+    @ObservationIgnored var activeWindow=true
     var micEnabled=false
     var micLive=false
     var version=Arrangement.playable
@@ -257,10 +258,11 @@ struct RecentScore:Codable,Identifiable,Equatable {
         midi.onReset={ [weak self] keys,pedal in self?.resetMIDI(keys:keys,pedal:pedal) }
     }
     private func resetMIDI(keys:Set<Int>,pedal:Bool) {
+        guard !micLive else {return}
         let release=keys.intersection(pressed)
         let lifted=pedal && midiPedal>0
         guard !release.isEmpty || lifted else {return}
-        if playing && mode != .show && !micLive {
+        if playing && mode != .show {
             pause()
             results.interrupted=true
             results.inputLost=true
@@ -273,7 +275,8 @@ struct RecentScore:Codable,Identifiable,Equatable {
     var a=0.0
     var b=0.0
     var choosingEnd=false
-    var waiting=Cue?.none
+    var waiting:Cue? {didSet {listeningHelp=nil}}
+    private(set) var listeningHelp:Int?
     var pressed=Set<Int>()
     var mistake:Int?
     var results=Practice()
@@ -564,6 +567,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         if event.keyCode==49 {if !event.isARepeat {toggle()};return true}
         if event.keyCode==123 || event.keyCode==124 {step(event.keyCode==123 ? -1:1);return true}
         if event.keyCode==53 && immersive {immersive=false;return true}
+        guard !micLive else {return false}
         guard let str=event.charactersIgnoringModifiers?.lowercased() else {return false}
         if song.study?.splitKeys==true && (str=="z" || str=="x") {return true}
         if str=="z" || str=="x" {
@@ -708,7 +712,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         job?.cancel();job=nil;analysis=nil;original=false;waitingFile=nil
         source=nil;isolatedPlayer=nil;listeningStem=false
         notice=nil;report=false;curriculum=false
-        micRequest+=1
+        micRequest=nil
         if let data=score.isolatedPiano {
             isolatedPlayer=try? AVAudioPlayer(data:data)
             isolatedPlayer?.enableRate=true
@@ -824,7 +828,6 @@ struct RecentScore:Codable,Identifiable,Equatable {
                 self.pendingDaily=nil
                 if running && self.canStartDemo(token) {self.studyRun(target)}
             }
-            if running && self.playing && self.mode == .wait {self.startListening()}
             if let (token,task)=self.pendingBacking {
                 self.pendingBacking=nil
                 if running && self.auditionID==token && !self.playing && !self.findingScore &&
@@ -1188,8 +1191,9 @@ struct RecentScore:Codable,Identifiable,Equatable {
         if resume {play()}
     }
     func toggle(){
-        if audioFailed && !loading {prepareAudio();return}
-        if playing {pause();save()} else {play()}
+        if playing {pause();save()}
+        else if audioFailed && !loading {prepareAudio()}
+        else {play()}
     }
     func pause(finishing:Bool=false) {
         interruptTake()
@@ -1215,10 +1219,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
             flash("这一段没有要练的音符，请更换片段或音轨")
             return
         }
-        if results.total==0 {startTime=time}
-        if isRecital && takeState == .ready {
-            takeState=time==lower && !original && results.total==0 ? .playing:.interrupted
-        }
+        if mode != .show && !original && (micRequest != nil || (micEnabled && !activeWindow)) {return}
         if ready && !keepTail {audio.silence()}
         sounding=[:]
         if original,let source=playback {
@@ -1226,8 +1227,14 @@ struct RecentScore:Codable,Identifiable,Equatable {
             source.rate=Float(rate)
             if !source.play() {original=false;flash("原曲无法播放，已切换至钢琴改编")}
         }
-        if !original {auditionID+=1;isolatedPlayer?.pause()}
-        if ready {startListening()}
+        if !original {
+            auditionID+=1;isolatedPlayer?.pause()
+            if mode != .show && micEnabled && !startListening() {return}
+        }
+        if results.total==0 {startTime=time}
+        if isRecital && takeState == .ready {
+            takeState=time==lower && !original && results.total==0 ? .playing:.interrupted
+        }
         mark=time;beatClock=CACurrentMediaTime();lastDraw=0
         cursor=stream.lowerBound(time-0.002)
         cueCursor=cues.firstIndex(where:{$0.time>=time-0.005 && !$0.notes.allSatisfy{results.answered.contains($0.id)}}) ?? cues.count
@@ -1246,7 +1253,9 @@ struct RecentScore:Codable,Identifiable,Equatable {
         // The previous audition was silenced. Its queued releases belong to that take.
         midi.clear(at:beatClock)
         pressed.removeAll()
+        if micLive {heldKeys.removeAll();shiftPedal=false;mousePedal=false}
         midiPedal=0
+        if review.pending != nil {review=Review()}
         playing=true
         pedalCursor=firstPedalAction(time)
         pedalLevel=0
@@ -1294,7 +1303,10 @@ struct RecentScore:Codable,Identifiable,Equatable {
                     continue
                 }
                 pedalTarget=pedal
-            } else {waiting=cues[cueCursor]}
+            } else {
+                let cue=cues[cueCursor]
+                waiting=Cue(time:cue.time,notes:cue.notes.filter{!results.answered.contains($0.id)})
+            }
             time=target;mark=target;beatClock=due;lastDraw=stamp
             updateDamper(target,stamp:due)
             advanceStream(to:target)
@@ -1322,6 +1334,11 @@ struct RecentScore:Codable,Identifiable,Equatable {
             advanceWait(to:now)
         }
         if waiting != nil || pedalTarget != nil {
+            let cutoff=now-1.5
+            if micLive,ready,waiting != nil,listeningHelp==nil,beatClock<=cutoff,
+               !cues[cueCursor].notes.contains(where:{(results.touches[$0.id]?.onset ?? beatClock)>cutoff}) {
+                listeningHelp=cueCursor
+            }
             if now-beatClock>0.7 && !sounding.isEmpty {
                 audio.advance([],stop:Array(sounding.keys),focus:focus,backing:backing);sounding=[:]
             }
@@ -1381,7 +1398,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
         key(pitch,vel,stamp:CACurrentMediaTime())
     }
     func key(_ pitch:Int,_ vel:Int,stamp:Double,acoustic:Bool=false,midi:Bool=false) {
-        guard (0...127).contains(pitch), !original, !loading, !report, !curriculum, !desk else {return}
+        guard acoustic || !micLive,(0...127).contains(pitch), !original, !loading, !report, !curriculum, !desk else {return}
         if midi && playing && (mode == .tempo || mode == .memory) && vel>0 && stamp<beatClock {return}
         if guessingChord && !playing {
             if !acoustic {answerOnPiano(pitch,velocity:vel)}
@@ -1390,12 +1407,12 @@ struct RecentScore:Codable,Identifiable,Equatable {
         if midi && mode == .wait && vel>0 {advanceWait(to:stamp)}
         let t=mode == .wait ? time:mark+(stamp-beatClock)*rate
         let measuring=playing && mode != .show && (mode == .wait || t>=countTarget-0.18*rate)
-        if measuring && (acoustic || micLive) {results.acoustic=true}
+        if measuring && acoustic {results.acoustic=true}
         if measuring && (vel>0 || pressed.contains(pitch)) {
             if mode != .wait,results.scoreOrigin==nil {results.scoreOrigin=stamp-t/rate}
             results.record(pitch,vel,at:stamp)
         }
-        if ready && !acoustic && !micLive {audio.play(pitch,velocity:vel)}
+        if ready && !acoustic {audio.play(pitch,velocity:vel)}
         if vel==0 {pressed.remove(pitch);results.release(pitch,at:stamp);return}
         pressed.insert(pitch);mistake=nil
         guard measuring else {return}

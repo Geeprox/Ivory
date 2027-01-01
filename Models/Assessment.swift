@@ -153,6 +153,7 @@ struct Review {
         ms==0 ? "正拍":(ms<0 ? "早 ":"晚 ")+"\(abs(ms)) ms"
     }
     var points=[Point]()
+    private(set) var pending:Int?
     var expressionTip:String?
     var pedalCorrection:Expression?
     var maxSync:Int?
@@ -161,6 +162,7 @@ struct Review {
     var finished=false
     var steady=false
     var focus:Point? {
+        if let pending {return points.first{$0.id==pending}}
         if points.first?.heard != nil {return points.first(where:\.needsCheck) ?? points.first}
         return points.max{$0.priority<$1.priority}
     }
@@ -168,7 +170,7 @@ struct Review {
     var lastTime:Double {points.last?.cue.notes.map(\.end).max() ?? 0}
 
     init() {}
-    init(_ take:Practice,cues:[Cue],section:Range<Double>,study:Study?,finished:Bool,balanceTip:Bool=true) {
+    init(_ take:Practice,cues:[Cue],section:Range<Double>,study:Study?,finished:Bool,balanceTip:Bool=true,pending:Int?=nil) {
         self.finished=finished
         let ids=cues.indices.filter{section.contains(cues[$0].time)}
         guard !ids.isEmpty else {return}
@@ -190,7 +192,8 @@ struct Review {
                 for n in cue.notes where take.touches[n.id] != nil {
                     heard.append(n.pitch)
                 }
-                guard !heard.isEmpty || cue.notes.contains(where:{take.omissions.contains($0.id)}) else {continue}
+                if i==pending && !finished {self.pending=i}
+                guard i==self.pending || !heard.isEmpty || cue.notes.contains(where:{take.omissions.contains($0.id)}) else {continue}
                 var keys=Set<Int>()
                 let written=Cue(time:cue.time,notes:cue.notes.filter{keys.insert($0.pitch).inserted})
                 points.append(Point(id:i,number:i-ids[0]+1,cue:written,heard:heard.sorted()))

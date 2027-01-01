@@ -322,14 +322,14 @@ struct ContentView:View {
                     Button{lesson.toggle()}label:{
                         ZStack {
                             Circle().fill(LinearGradient(colors:[Color(red:1,green:0.94,blue:0.79),Color.champagne],startPoint:.top,endPoint:.bottom))
-                            if (lesson.ready || lesson.visualDemo || (lesson.visualPractice && !lesson.audioFailed)) && !lesson.loading {
+                            if (lesson.playing || lesson.ready || lesson.visualDemo || (lesson.visualPractice && !lesson.audioFailed)) && !lesson.loading {
                                 Image(systemName:lesson.playing ? "pause.fill":"play.fill").font(.system(size:19,weight:.semibold)).offset(x:lesson.playing ? 0:1).foregroundStyle(Color.black)
                             } else if lesson.audioFailed && !lesson.loading {
                                 Image(systemName:"arrow.clockwise").font(.system(size:19,weight:.semibold)).foregroundStyle(.black)
                             } else {ProgressView().controlSize(.small)}
                         }.frame(width:48,height:48).shadow(color:.champagne.opacity(0.23),radius:13)
-                    }.buttonStyle(.plain).help(lesson.audioFailed ? "重试音频输出":lesson.playing ? "暂停  空格":lesson.visualDemo ? "静音示范  空格":"播放  空格").accessibilityLabel(lesson.audioFailed ? "重试音频输出":lesson.playing ? "暂停":lesson.visualDemo ? "静音示范":"播放")
-                    .disabled((!lesson.ready && !lesson.visualDemo && !lesson.visualPractice && !lesson.audioFailed) || lesson.loading)
+                    }.buttonStyle(.plain).help(lesson.playing ? "暂停  空格":lesson.audioFailed ? "重试音频输出":lesson.visualDemo ? "静音示范  空格":"播放  空格").accessibilityLabel(lesson.playing ? "暂停":lesson.audioFailed ? "重试音频输出":lesson.visualDemo ? "静音示范":"播放")
+                    .disabled((!lesson.playing && !lesson.ready && !lesson.visualDemo && !lesson.visualPractice && !lesson.audioFailed) || lesson.loading)
                     Tool("forward.end.fill","下一个音  →"){lesson.step(1)}
                 }
                 HStack(spacing:6){
@@ -361,7 +361,12 @@ struct PracticePrompt:View {
                 }
                 Text(event.down ? "踩下右踏板  ·  按住 ⇧":"抬起右踏板  ·  松开 ⇧")
             } else if let cue=lesson.waiting {
-                if lesson.micLive && cue.pitches.count>1 {
+                if lesson.listeningHelp != nil {
+                    Button(action:lesson.hearWaitingGroup) {
+                        Label("听这一组",systemImage:"play.fill")
+                            .foregroundStyle(Color.champagne).padding(.vertical,6)
+                    }.buttonStyle(.plain)
+                } else if lesson.micLive && cue.pitches.count>1 {
                     Text("和弦可以逐音弹").foregroundStyle(.secondary)
                 } else if let tip=(acoustic ? nil:lesson.atDifficultSpot) ?? lesson.turnTip(cue) {
                     Text(tip).foregroundStyle(.secondary)
