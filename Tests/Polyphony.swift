@@ -309,14 +309,14 @@ enum Polyphony {
     private static func pedalLimits(_ bank:PianoBank,reserve:Bool)
         ->(extra:Int,missing:Int,replayExtra:Int,replayMissing:Int,clean:Int,phantom:Int)? {
         switch (bank,reserve) {
-        case (.salamander,false):return (7,38,4,20,12,0)
-        case (.modelB,false):return (17,35,11,28,9,1)
+        case (.salamander,false):return (3,32,4,20,12,0)
+        case (.modelB,false):return (11,30,4,19,12,1)
         case (.studio,false):return (10,2,1,12,13,1)
-        case (.steinway,false):return (17,42,4,24,10,0)
-        case (.salamander,true):return (4,37,0,20,13,0)
-        case (.modelB,true):return (4,34,14,22,9,3)
-        case (.studio,true):return (4,0,1,12,13,1)
-        case (.steinway,true):return (14,52,4,40,7,0)
+        case (.steinway,false):return (17,36,4,18,12,0)
+        case (.salamander,true):return (4,32,0,20,13,0)
+        case (.modelB,true):return (4,30,14,16,11,3)
+        case (.studio,true):return (4,0,1,8,14,1)
+        case (.steinway,true):return (14,43,4,36,8,0)
         default:return nil
         }
     }
@@ -333,18 +333,20 @@ enum Polyphony {
             }
             func listen(_ strikes:[Strike])throws->[PitchFollower.Event] {
                 let dry=play(piano,keys:strikes,pedal:true)
-                return try tally.listen(reserve ? resample(reflected(dry)):dry,
-                                        rate:reserve ? 48000:44100,keys:strikes)
+                let hits=try tally.listen(reserve ? resample(reflected(dry)):dry,
+                                          rate:reserve ? 48000:44100,keys:strikes)
+                // Scan all three strings even when the second chord omits one.
+                // The first onset's timing is already charged to the tally.
+                for note in next {
+                    let same=hits.filter{$0.key==note.key}
+                    stray+=same.dropFirst().filter{abs($0.stamp-note.time)>0.09}.count
+                }
+                return hits
             }
             let all=try listen(initial+next)
             for target in next {
                 let absent=try listen(initial+next.filter{$0.key != target.key})
                 let a=absent.filter{$0.key==target.key},b=all.filter{$0.key==target.key}
-                // Keep a late first attack in the timing tally. Only count
-                // additional presses outside the second attack here.
-                for hits in [a,b] {
-                    stray+=hits.dropFirst().filter{abs($0.stamp-target.time)>0.09}.count
-                }
                 if a.contains(where:{abs($0.stamp-target.time)<=0.09}) {phantom+=1}
                 if !b.contains(where:{abs($0.stamp-target.time)<=0.09}) {missed+=1}
                 if a.count==1,b.count==2,abs(a[0].stamp-0.17)<=0.09,

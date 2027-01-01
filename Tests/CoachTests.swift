@@ -390,7 +390,8 @@ import CoreMIDI
         shared.key(voice.pitch,70,stamp:CACurrentMediaTime(),acoustic:true)
         guard shared.waiting==nil else {throw ImportError.bad("One key shared by two voices did not advance")}
         shared.openReport()
-        guard let unison=shared.review.focus,!unison.needsCheck,unison.notes=="C4",unison.heard==[60] else {
+        guard let unison=shared.review.focus,!unison.needsCheck,unison.keysToCheck.isEmpty,
+              unison.notes=="C4",unison.heard==[60] else {
             throw ImportError.bad("Two voices on one piano key requested another strike")
         }
         let rolled=exercise(.together,.wait,mic:true)
@@ -404,6 +405,11 @@ import CoreMIDI
         guard rolled.review.focus?.heard==[48,60],rolled.review.focus?.needsCheck==false else {
             throw ImportError.bad("Could not play an acoustic chord one note at a time")
         }
+        var check=rolled.review.points[0]
+        check.heard=[48,60,60]
+        guard check.keysToCheck==[60] else {throw ImportError.bad("Duplicate note flagged both hands")}
+        check.heard=[48,60,67]
+        guard check.keysToCheck==[48,60] else {throw ImportError.bad("Unwritten note blamed one hand")}
         func chord(_ order:[Int])->[Int]? {
             let app=exercise(.together,.wait,mic:true)
             app.mark=app.cues[0].time;app.tick()
@@ -485,6 +491,7 @@ import CoreMIDI
             }
         }
         print("PASS acoustic melody waits for the second strike before and after the clock tick")
+        try checkSustainedChords(store,root)
         let duo=exercise(.together,.tempo,mic:true)
         try checkListeningChord(duo,root)
         guard try saved().isEmpty else {throw ImportError.bad("Stored microphone grades")}
@@ -514,6 +521,72 @@ import CoreMIDI
         }
         try reportImage(silent,root,"hearing-silence")
         print("PASS acoustic review, ungraded history, pedal guidance and MIDI scoring")
+    }
+    @MainActor static func checkSustainedChords(_ store:UserDefaults,_ root:URL)throws {
+        guard let piano=Grand.select(.modelB),piano.bank == .modelB else {
+            throw ImportError.bad("Missing Model B for sustained chords")
+        }
+        let dt=512.0/44100
+        for bass in [41,60] {
+            let first=[bass,bass+4,bass+7],second=[bass,bass+5,bass+9]
+            for repeatBass in [false,true] {
+                let played=repeatBass ? second:Array(second.dropFirst())
+                piano.reset()
+                var signal=[[Float]]()
+                for block in 0..<138 {
+                    if block==17 || block==42 {
+                        for (i,key) in first.enumerated() {
+                            piano.play(i,key,block==17 ? 82:0)
+                            if block==17 && i==0 {piano.pedal(127)}
+                        }
+                    }
+                    if block==72 || block==97 {
+                        for (i,key) in played.enumerated() {piano.play(i+3,key,block==72 ? 82:0)}
+                    }
+                    if block==110 {piano.pedal(0)}
+                    var l=[Float](repeating:0,count:512),r=l
+                    ivoryRender(piano.piano,&l,&r,512)
+                    signal.append(l.indices.map{(l[$0]+r[$0])*0.21})
+                }
+                for tickFirst in [true,false] {
+                    let app=Lesson(store:store)
+                    app.song=Study.together.score
+                    app.song.notes=(first+second).enumerated().map {i,p in
+                        let t=Double(i<3 ? 17:55)*dt
+                        return Note(id:i,track:0,pitch:p,velocity:82,start:t,end:t+25*dt,release:t+25*dt,
+                                    left:i%3==0,finger:[5,1,3][i%3])
+                    }
+                    app.focus=[0];app.ready=true;app.studyRun(.wait);app.micLive=true
+                    let ear=try AcousticInput.Stream(44100,polyphonic:true)
+                    let start=app.beatClock
+                    var resumed=0
+                    for (i,block) in signal.enumerated() {
+                        func tick() {app.tick(now:app.beatClock+Double(i+1-resumed)*dt)}
+                        if tickFirst {tick()}
+                        let pending=app.waiting != nil
+                        for hit in ear.feed(block,start:start+Double(i)*dt) {
+                            app.key(hit.key,hit.velocity,stamp:hit.stamp,acoustic:true)
+                        }
+                        if pending && app.waiting==nil {resumed=i+1}
+                        if !tickFirst {tick()}
+                    }
+                    let attacks=app.results.take.filter{$0.value>0}.compactMap(\.pitch)
+                    guard app.waiting?.pitches==(repeatBass ? nil:[bass]),attacks.sorted()==(first+played).sorted(),
+                          app.results.hits==3+played.count,app.results.acoustic else {
+                        throw ImportError.bad("Sustained chord \(bass), played \(played), heard \(attacks), waiting \(app.waiting?.pitches ?? [])")
+                    }
+                    app.openReport()
+                    let points=app.review.points
+                    guard points.count==2,points[0].heard==first,points[1].heard==played,
+                          points[0].keysToCheck.isEmpty,points[1].keysToCheck==(repeatBass ? []:[bass]),
+                          points[1].needsCheck != repeatBass,points.allSatisfy({$0.issue==nil}) else {
+                        throw ImportError.bad("Sustained chord review \(bass), played \(played), heard \(points.map(\.heard))")
+                    }
+                    if !repeatBass && tickFirst && bass==60 {try reportImage(app,root,"ringing-chord",width:634)}
+                }
+            }
+        }
+        print("PASS Model B sustained chord change waits for the common key, both callback orders, ungraded review")
     }
     @MainActor static func sendPiano(_ keys:[Int],to app:Lesson)throws {
         guard let piano=Grand.select(.modelB),piano.bank == .modelB,

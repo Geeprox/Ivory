@@ -299,11 +299,15 @@ struct Report:View {
                 Text("第 \(point.number) 组").foregroundStyle(.secondary)
                 Text(point.placement).foregroundStyle(Color.champagne).lineLimit(1)
                 Spacer(minLength:0)
-                if let tip=lesson.cueTip(point.cue) {Text(tip).font(.callout)}
+                if let tip=lesson.cueTip(point.cue),!point.needsCheck {Text(tip).font(.callout)}
                 else {Text(Keys.position(point.cue.time)).monospacedDigit().foregroundStyle(.secondary)}
             }
-            Text(point.detail).lineLimit(2).help(point.detail)
-                .foregroundStyle(!take.acoustic && point.priority>0 ? Color.orange:Color.milk)
+            if point.needsCheck {
+                Text(point.detail+"  ·  "+point.listeningTip).lineLimit(2).foregroundStyle(Color.milk)
+            } else {
+                Text(point.detail).lineLimit(2).help(point.detail)
+                    .foregroundStyle(!take.acoustic && point.priority>0 ? Color.orange:Color.milk)
+            }
         }.frame(maxWidth:.infinity,minHeight:48,alignment:.topLeading)
     }
     private var listening:some View {
@@ -605,7 +609,12 @@ private struct NoteStrip:View {
         }
     }
     private var compact:Bool {
-        review.points.count<=15 && review.points.allSatisfy{$0.cue.notes.count<=2}
+        review.points.count<=15 && review.points.allSatisfy{minimumWidth($0)<=columnWidth}
+    }
+    private var columnWidth:CGFloat {570/CGFloat(max(1,review.points.count))-2}
+    private func minimumWidth(_ pt:Review.Point)->CGFloat {
+        let notes=pt.cue.notes.count
+        return notes==1 ? 32:max(60,CGFloat(notes)*11+8)
     }
     private var cells:some View {
         ForEach(review.points) {pt in
@@ -617,6 +626,7 @@ private struct NoteStrip:View {
     }
     private func cell(_ pt:Review.Point)->some View {
         let flagged = !acoustic && pt.priority>0
+        let check=pt.keysToCheck
         return VStack(spacing:4) {
             Text("\(pt.number)").foregroundStyle(flagged ? Color.orange:Color.secondary)
             ZStack {
@@ -624,7 +634,7 @@ private struct NoteStrip:View {
                 ForEach(Array(pt.cue.notes.enumerated()),id:\.element.id) {i,n in
                     let x=(CGFloat(i)-CGFloat(pt.cue.notes.count-1)*0.5)*11
                     let tint=n.left ? Color.frost:Color.champagne
-                    if acoustic && pt.needsCheck {
+                    if acoustic && check.contains(n.pitch) {
                         Circle().strokeBorder(tint,lineWidth:1.5).frame(width:8,height:8).offset(x:x)
                     } else if acoustic || pt.hits.contains(n.id) {
                         let dy=acoustic ? 0:CGFloat(pt.signed[n.id] ?? 0)/180*18
@@ -636,7 +646,7 @@ private struct NoteStrip:View {
             }.frame(height:42)
             Text(pt.notes).lineLimit(1).minimumScaleFactor(0.74).foregroundStyle(flagged ? Color.orange:Color.milk)
         }.font(.system(size:11,weight:.medium,design:.rounded)).padding(.vertical,5)
-            .frame(width:max(570/CGFloat(max(1,review.points.count))-2,compact ? 0:pt.cue.notes.count>1 ? 60:32))
+            .frame(width:max(columnWidth,minimumWidth(pt)))
             .background(.white.opacity(pt.id==current ? 0.115:0),in:RoundedRectangle(cornerRadius:7))
             .contentShape(Rectangle())
     }

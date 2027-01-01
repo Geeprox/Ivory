@@ -207,14 +207,15 @@ final class ChordFollower {
         return (at,prior,audible)
     }
 
-    private func hasIndependentDip(_ k:Int,audible:[Int],floor:Float)->Bool {
+    private func hasIndependentAttack(_ k:Int,audible:[Int],floor:Float,prominent:Bool)->Bool {
         let resolution=4096/Float(window.count)
-        // Neighbouring bass notes beat inside a single analysis band.
-        // In a chord, require the usual upper-partial attack in that range.
+        // In the bass two neighbouring fundamentals may share one bin.
         let narrow=positions[k*48+2]-positions[k*48+1]<resolution
-        if narrow && audible.count>1 && attacks[k]<=0.37 {return false}
+        let allowDip = !narrow || audible.count==1 || attacks[k]>0.37
+        guard allowDip || prominent else {return false}
         let width=2*resolution // Hann main lobe, from centre to first null.
         var bend:Float=0,total:Float=0,count=0
+        var renewed=0,upperOdd=false
         // The chord can brighten even as every partial of this key fades.
         var rise=audible.count==1
         for j in stride(from:1,through:22,by:3) {
@@ -228,6 +229,15 @@ final class ChordFollower {
                 return s[i]+(s[i+1]-s[i])*(z-Float(i))
             }
             let before=value(0),middle=value(3),after=value(6)
+            // A prominent repeated note can have no trough. Require two
+            // unshared partials above the fundamental, including the 5th or
+            // 7th. Neither is explained by an octave or the level estimate.
+            if prominent && j>1 && after>1.4*before && after-before>2*floor {
+                renewed+=1
+                if j==13 || j==19 {upperOdd=true}
+                if renewed>=2 && upperOdd {return true}
+            }
+            if !allowDip {continue}
             if after>max(before,floor) {rise=true}
             let baseline=(before+after)*0.5
             bend+=max(0,baseline-middle)
@@ -238,6 +248,20 @@ final class ChordFollower {
             if min(before,after)>max(1.04*middle,floor) {count+=1}
         }
         return rise && count>=2 && bend>0.20*(total+floor)
+    }
+
+    private func oddPartialRecovered(_ k:Int,framesAgo:Int,floor:Float)->Bool {
+        let last=history.count-1
+        let trough=history[last-framesAgo],current=history[last]
+        for j in stride(from:7,through:19,by:6) {
+            let z=positions[k*48+j],i=Int(z)
+            guard i+1<current.count else {continue}
+            let f=z-Float(i)
+            let low=trough[i]+(trough[i+1]-trough[i])*f
+            let high=current[i]+(current[i+1]-current[i])*f
+            if high>max(1.3*low,low+floor) {return true}
+        }
+        return false
     }
 
     private func track(_ probability:[Float],at t:Double,events:inout [Event]) {
@@ -312,9 +336,14 @@ final class ChordFollower {
                           let dip=previousLevels.indices.min(by:{previousLevels[$0][k]<previousLevels[$1][k]}),
                           dip>0 && previousLevels.count-dip>=2 && previousLevels.count-dip<history.count,
                           min(old[k],levels[k])>previousLevels[dip][k]*1.45 {
-                    let delay=(previousLevels.count-dip)*hop+window.count/2
+                    let framesAgo=previousLevels.count-dip
+                    let delay=framesAgo*hop+window.count/2
                     let at=t-Double(delay*divisor)/rate
-                    needsTreble=levels[k]<=max(top*0.75,v.peak*0.25)
+                    // Beating in a chord can modulate the strongest bass note
+                    // without a second hammer strike.
+                    let overlap=probability.indices.contains{$0 != k && probability[$0]>0.5 && levels[$0]>top*0.065}
+                    needsTreble=levels[k]<=max(top*0.75,v.peak*0.25) ||
+                        (overlap && !oddPartialRecovered(k,framesAgo:framesAgo,floor:partialFloor))
                     if at-v.last>0.18 {onset=at}
                 }
                 // Shared partials alone cannot establish a second strike.
@@ -343,11 +372,16 @@ final class ChordFollower {
                     }
                     if shared && gain<=0.10*max(partialFloor,own) {onset=nil}
                 }
+                // Just after a dropout, a faint ringing note can cross the
+                // confidence threshold again as the chord changes. Wait one
+                // more hop unless the partials show a distinct new attack.
+                let prominent=levels[k]>0.50*top
                 if onset==nil,let restrike,v.held,v.stable>=3,confidence>0.90,
                    oddAttack[k] || restrike.audible.count==1,
+                   v.stable>3 || prominent || attacks[k]>0.10 || restrike.audible.count==1,
                    levels[k]>max(0.0016,top*0.12,v.peak*0.25),restrike.at-v.last>0.18,
                    restrike.prior[k]>max(0.0007,v.peak*0.25),
-                   hasIndependentDip(k,audible:restrike.audible,floor:partialFloor) {
+                   hasIndependentAttack(k,audible:restrike.audible,floor:partialFloor,prominent:prominent) {
                     onset=restrike.at
                     needsTreble=false
                 }

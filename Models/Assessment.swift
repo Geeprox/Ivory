@@ -60,6 +60,14 @@ struct Review {
             guard let heard else {return false}
             return heard != cue.pitches.sorted()
         }
+        var keysToCheck:Set<Int> {
+            guard let heard,needsCheck else {return []}
+            let written=cue.pitches
+            let counts=Dictionary(grouping:heard,by:{$0})
+            let uncertain=written.filter{counts[$0]?.count != 1}
+            // An unrelated extra sound cannot be assigned to a written key.
+            return uncertain.isEmpty ? written:uncertain
+        }
         var listeningTip:String {
             guard needsCheck,let heard,let first=cue.notes.first else {return ""}
             let written=cue.pitches,detected=Set(heard)
