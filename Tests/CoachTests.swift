@@ -569,7 +569,7 @@ import CoreMIDI
     }
     @MainActor static func checkChordBalance(_ root:URL,_ student:(Study,Mode)->Lesson) throws {
         enum Playing {case heavy,light,fixed,oneAccent,oneFinger}
-        func play(_ app:Lesson,_ style:Playing,withoutVelocity target:Int?=nil) {
+        func play(_ app:Lesson,_ style:Playing,withoutVelocity target:Int?=nil,keepingHeavy:Int?=nil) {
             var packets=[(Double,[UInt8])]()
             var computer:(pitch:UInt8,start:Double,end:Double)?
             for i in app.segment?.span ?? app.cues.indices {
@@ -580,7 +580,7 @@ import CoreMIDI
                     let shift=Double((i%3)-1)*0.013+Double(k)*0.004
                     let start=app.beatClock+(note.start-app.mark)/app.rate+shift
                     let end=app.beatClock+(note.end-app.mark)/app.rate+shift-0.041
-                    let heavy=style == .heavy || (style == .oneAccent && i==2) || (style == .oneFinger && k==0)
+                    let heavy=i==keepingHeavy || style == .heavy || (style == .oneAccent && i==2) || (style == .oneFinger && k==0)
                     let left=(heavy ? 88:39)+k*2
                     let v=style == .fixed ? 80:(note.left ? left:61)+i%4
                     if i==target,note.left,k==0 {computer=(UInt8(note.pitch),start,end)}
@@ -654,13 +654,49 @@ import CoreMIDI
             check(app.coaching?.step == .restore && app.teacher.history.isEmpty,"Did not restore the chord lesson")
             app.followCoach()
             check(app.rate==1 && app.segment==nil && app.playing,"Lost the original tempo or passage")
+            let observations=app.profile.history.filter{$0.skill == .balance}.count
             play(app,.light,withoutVelocity:omit ? drill.target:nil)
+            let added=app.profile.history.filter{$0.skill == .balance}.count-observations
+            check(added==(omit ? 0:1),"A partial return changed the balance profile")
             let promoted=app.revisits.first?.passed != nil
             print("Voicing return missing target",omit,"policy count",app.teacher.history.count,"promoted",promoted)
             check(app.review.comparedDynamics && promoted == !omit &&
                   (omit ? app.teacher.history.isEmpty:app.teacher.history.first?.passed==true),
                   "Transfer ignored the target chord's own evidence")
         }
+        for returning in [false,true] {
+            let app=student(.waltz,.tempo)
+            play(app,.heavy)
+            guard let target=app.coaching?.target else {throw ImportError.bad("No target chord")}
+            if returning {
+                app.followCoach();play(app,.light)
+                app.followCoach();play(app,.light)
+            }
+            app.followCoach();play(app,.light,keepingHeavy:target)
+            print("Voicing unchanged target",target,"return",returning,"steady",app.review.steady)
+            check(!app.review.steady && app.coaching?.target==target && app.coaching?.step == .drill &&
+                  app.revisits.first?.passed==nil && app.teacher.history.first?.passed != true,
+                  "A loud target was passed by improving other chords")
+        }
+        let block=student(.bassPattern,.tempo)
+        block.hearBar(0,pattern:.block)
+        block.studyRun(.tempo)
+        play(block,.heavy)
+        block.studyRun(.tempo)
+        play(block,.light)
+        guard var due=block.revisits.first,due.skill == .balance,due.passed != nil else {
+            throw ImportError.bad("Missing block-chord review")
+        }
+        due.passed=Date().addingTimeInterval(-90000)
+        let next=student(.bassPattern,.show)
+        next.revisits=StudyReview.decode(try JSONEncoder().encode([due]))
+        next.startDaily(next.dailyTask())
+        let sizes=next.cues.map{$0.notes.filter(\.left).count}.filter{$0>0}
+        print("Voicing next day",next.bassStudy?.pattern.rawValue ?? "none","left sizes",sizes)
+        check(next.playing && next.mode == .tempo && next.bassStudy?.pattern == .block &&
+              sizes==[3,3,3,3],"Daily review changed the left hand pattern")
+        play(next,.light)
+        check(next.revisits.first?.stage==1,"A valid daily block-chord trial did not advance")
         guard errors.isEmpty else {throw ImportError.bad("Voicing failed \(errors.count) checks")}
         print("PASS voicing: chord evidence and an unchanged melody, timing and release")
     }
