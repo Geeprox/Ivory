@@ -2,6 +2,9 @@ import AVFoundation
 @main enum ListenTest {
     static func main() throws {
         setbuf(stdout,nil)
+        #if TRAIN_ONSETS
+        try OnsetExamples.export(URL(fileURLWithPath:CommandLine.arguments[1]))
+        #else
         if CommandLine.arguments.last=="--export-notes" {
             try Polyphony.exportNotes(URL(fileURLWithPath:CommandLine.arguments[1]))
             return
@@ -25,6 +28,7 @@ import AVFoundation
             guard let model=Grand.select(.modelB),model.bank == .modelB else {fatalError("Missing Model B")}
             try single(model,bundled:true)
         }
+        #endif
     }
     private static func recording(_ file:URL)throws->([Float],[Float]) {
         let source=try AVAudioFile(forReading:file)
@@ -296,7 +300,7 @@ import AVFoundation
             }
             // Matching two empty event streams proves nothing about piano recognition.
             // Bound missed keys and extra attacks independently at each sample rate.
-            let baseline=rate==44100 ? (exact:166,extra:100):(exact:167,extra:97)
+            let baseline=rate==44100 ? (exact:176,extra:88):(exact:176,extra:86)
             guard exact>=baseline.exact,missed<=16,extra<=baseline.extra else {
                 throw ImportError.bad("More errors on isolated Model B key recordings")
             }

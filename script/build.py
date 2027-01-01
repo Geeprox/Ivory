@@ -14,7 +14,8 @@ fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
 manifest=cache/"manifest.json"
 mode=sys.argv[1] if len(sys.argv)>1 else "run"
 train_ear=mode=="--train-listener"
-if train_ear:mode="--pitch"
+train_attacks=mode=="--train-attacks"
+if train_ear or train_attacks:mode="--pitch"
 baseline=mode=="--baseline"
 if baseline:mode="--benchmark"
 popmode=mode in ("--prepare-pop","--cover","--cover-test","--cover-preview","--prepare-singing","--melody-test","--melody-audit","--melody-render","--compare-covers","--reference","--reference-audit","--compare-reference","--legato-audit")
@@ -36,6 +37,8 @@ entry=dict(source=str(root),toolchain="swiftc / swift5 arm64 macOS 14+ / Metal r
            disposable=["work (compiler cache, icon build, compiled ML, validation binaries, MusicXML and MXL fixtures, reference snapshot, audio fixtures, temporary validation samples, feature matrices, separation probes, synthesized WAV, rendered test frames)"],retention="clean after validation, keep only receipt and lock")
 if train_ear:
     entry.update(purpose="Offline chord detector training with isolated notes, never microphone input",command="./script/build_and_run.sh --train-listener",outputs=[str(work/"ear.json")])
+if train_attacks:
+    entry.update(purpose="Offline key attack training on generated keyboard exercises",outputs=[str(work/"attacks.json")])
 if mode=="--songs":
     entry.update(purpose="Compare full-song piano and vocal estimates with the shipping models",command=subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:]))
 pop=Path.home()/"Library/Application Support/Ivory/Pop2Piano-v1"
@@ -167,7 +170,7 @@ if task.startswith("ivory-search-"):
                          reproduction="Tests/Projection.swift")
 if mode in ("--coach","--pitch") or "--personal-pop" in sys.argv:
     entry["command"]=subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:])
-    if mode in ("--coach","--pitch") and not train_ear:
+    if mode in ("--coach","--pitch") and not (train_ear or train_attacks):
         entry.update(purpose="Offline practice regression with synthetic test material",
                      outputs=[str(work/("CoachTest" if mode=="--coach" else "Pitch"))])
         if mode=="--coach" and len(sys.argv)>3 and sys.argv[2]=="--phrasing":
@@ -192,7 +195,7 @@ if mode=="--release-test" and not entry.get("steps"):
     entry.update(command=" ".join(flags+[subprocess.list2cmdline(["./script/build_and_run.sh"]+sys.argv[1:])]),
                  purpose="Offline piano timing, pedal and release energy checks",
                  outputs=[str(work/"ReleaseTest")])
-holdout=mode=="--pitch" and not train_ear and os.getenv("IVORY_LISTENER_HOLDOUT")=="1"
+holdout=mode=="--pitch" and not (train_ear or train_attacks) and os.getenv("IVORY_LISTENER_HOLDOUT")=="1"
 if holdout:entry["command"]="IVORY_LISTENER_HOLDOUT=1 "+entry["command"]
 for flag in ("IVORY_COACH_DEBUG","IVORY_VERIFY_EPHEMERAL","IVORY_TUTOR_ONLY","IVORY_BAND_COMPARE"):
     if os.getenv(flag)=="1":
@@ -217,7 +220,7 @@ def inputs():
     h=hashlib.sha256()
     files=[Path("script")/s for s in ("build.py","Icon.swift","PersonalScores.py")]
     files.extend(Path("Tests")/s for s in ("Release.swift","Movement.swift","PracticeFiles.swift","CoachTests.swift","BeatDynamics.py","BeatDynamics.csv",
-                                         "ComparePhrasing.py","TestPhrasingGate.py","Pitch.swift","Polyphony.swift"))
+                                         "ComparePhrasing.py","TestPhrasingGate.py","Pitch.swift","Polyphony.swift","OnsetExamples.swift","TrainAttacks.py"))
     for folder in ("App","Services","Stage","Stores","Views","Models","Resources"):
         for f in Path(folder).rglob("*"):
             if f.name.startswith(".") or f.name=="Hand.glb":continue
@@ -240,6 +243,18 @@ def open_unchanged(digest):
     print("Opening verified Ivory without rebuilding or signing",flush=True)
     run("open",app)
     return True
+
+def check_listener(folder):
+    import math
+    digests={}
+    for name,width,hidden in (("ear.json",49,48),("attacks.json",115,64)):
+        data=(folder/name).read_bytes()
+        weights=json.loads(data)
+        if ([len(row) for row in weights]!=[width*hidden,hidden,hidden*24,24,24,1] or
+            not all(type(w) in (int,float) and math.isfinite(w) and abs(w)<3.4e38 for row in weights for w in row)):
+            sys.exit("Invalid listening model: "+name)
+        digests[name]=hashlib.sha256(data).hexdigest()
+    return digests
 
 def stop():
     # Match only an instance launched from this checkout.
@@ -396,6 +411,8 @@ def main():
         run(executable,"-IB","Tests/BeatLearning.py",mode,work)
         return
     build_inputs=inputs() if mode in ("run","--build","--verify","--debug","--telemetry","--logs","--rehearse") else None
+    if build_inputs or mode in ("--coach","--pitch") and not (train_ear or train_attacks):
+        entry["listenerModels"]=check_listener(root/"Resources")
     if mode=="run" and len(sys.argv)<=2 and open_unchanged(build_inputs):return
     if mode=="--active-audio":
         run("codesign","--verify","--strict",app)
@@ -585,8 +602,12 @@ def main():
         run(work/"Mixtures",work,mode)
         return
     if mode in ("--pitch","--verify"):
-        run(*compiler,"-O","-whole-module-optimization",*bridge,"Services/Grand.swift","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Services/Listening.swift","Services/ChordFollower.swift","Tests/Pitch.swift","Tests/Polyphony.swift","-o",work/"Pitch")
-        if train_ear:
+        run(*compiler,"-O","-whole-module-optimization",*(["-DTRAIN_ONSETS"] if train_attacks else []),
+            *bridge,"Services/Grand.swift","Services/Instrument.swift","Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift","Services/Listening.swift","Services/ChordFollower.swift","Tests/Pitch.swift","Tests/Polyphony.swift","Tests/OnsetExamples.swift","-o",work/"Pitch")
+        if train_attacks:
+            run(work/"Pitch",work)
+            run(runtime/"python/bin/python","-IB","Tests/TrainAttacks.py",work)
+        elif train_ear:
             run(work/"Pitch",work,"--export-notes")
             run(runtime/"python/bin/python","-IB","Tests/TrainListener.py",work)
         else:
@@ -712,6 +733,7 @@ def main():
     if (work/"Ivory.icns").exists():shutil.copyfile(work/"Ivory.icns",res/"Ivory.icns")
     for file in Path("Resources").glob("*"):
         if file.is_file() and file.name!="Hand.glb" and not file.name.startswith("."):shutil.copyfile(file,res/file.name)
+    if check_listener(res)!=entry["listenerModels"]:sys.exit("Packaged listening models changed during build")
     (app/"Contents/Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="Ivory",IvoryInputs=build_inputs,
         CFBundleIdentifier="studio.dailybits.Ivory",CFBundleIconFile="Ivory.icns",CFBundleName="Ivory",
         CFBundlePackageType="APPL",CFBundleShortVersionString="1.0",CFBundleVersion="1",

@@ -564,6 +564,52 @@ import CoreMIDI
             throw ImportError.bad("Missing Model B for sustained chords")
         }
         let dt=512.0/44100
+        func exercise(_ signal:[[Float]],_ first:[Int],_ second:[Int],_ played:[Int],
+                      common:Int,deferred:Int?=nil,snapshot:Bool=false)throws {
+            let complete=played==second
+            for tickFirst in [true,false] {
+                let app=Lesson(store:store)
+                app.song=Study.together.score
+                app.song.notes=(first+second).enumerated().map {i,p in
+                    let t=Double(i<3 ? 17:55)*dt
+                    return Note(id:i,track:0,pitch:p,velocity:82,start:t,end:t+25*dt,release:t+25*dt,
+                                left:i%3==0,finger:[5,1,3][i%3])
+                }
+                app.focus=[0];app.ready=true;app.studyRun(.wait);app.micLive=true
+                let ear=try AcousticInput.Stream(44100,polyphonic:true)
+                let start=app.beatClock
+                var resumed=0
+                for (i,block) in signal.enumerated() {
+                    func tick() {app.tick(now:app.beatClock+Double(i+1-resumed)*dt)}
+                    if tickFirst {tick()}
+                    let pending=app.waiting != nil
+                    for hit in ear.feed(block,start:start+Double(i)*dt) {
+                        app.key(hit.key,hit.velocity,stamp:hit.stamp,acoustic:true)
+                    }
+                    if pending && app.waiting==nil {resumed=i+1}
+                    if !tickFirst {tick()}
+                    if let due=deferred,i<due,app.results.answered.contains(4) {
+                        throw ImportError.bad("Inner note accepted before the student's correction")
+                    }
+                    if let due=deferred,i==due-1,app.waiting?.pitches != [60] {
+                        throw ImportError.bad("Did not wait for the inner note")
+                    }
+                }
+                let attacks=app.results.take.filter{$0.value>0}.compactMap(\.pitch)
+                guard app.waiting?.pitches==(complete ? nil:[common]),attacks.sorted()==(first+played).sorted(),
+                      app.results.hits==(complete ? 6:5),app.results.acoustic else {
+                    throw ImportError.bad("Sustained chord \(common), played \(played), heard \(attacks), waiting \(app.waiting?.pitches ?? [])")
+                }
+                app.openReport()
+                let points=app.review.points
+                guard points.count==2,points[0].heard==first,points[1].heard==played,
+                      points[0].keysToCheck.isEmpty,points[1].keysToCheck==(complete ? []:[common]),
+                      points[1].needsCheck != complete,points.allSatisfy({$0.issue==nil}) else {
+                    throw ImportError.bad("Sustained chord review \(common), played \(played), heard \(points.map(\.heard))")
+                }
+                if snapshot && tickFirst {try reportImage(app,root,"ringing-chord",width:634)}
+            }
+        }
         for bass in [41,60] {
             let first=[bass,bass+4,bass+7],second=[bass,bass+5,bass+9]
             for repeatBass in [false,true] {
@@ -585,45 +631,36 @@ import CoreMIDI
                     ivoryRender(piano.piano,&l,&r,512)
                     signal.append(l.indices.map{(l[$0]+r[$0])*0.21})
                 }
-                for tickFirst in [true,false] {
-                    let app=Lesson(store:store)
-                    app.song=Study.together.score
-                    app.song.notes=(first+second).enumerated().map {i,p in
-                        let t=Double(i<3 ? 17:55)*dt
-                        return Note(id:i,track:0,pitch:p,velocity:82,start:t,end:t+25*dt,release:t+25*dt,
-                                    left:i%3==0,finger:[5,1,3][i%3])
-                    }
-                    app.focus=[0];app.ready=true;app.studyRun(.wait);app.micLive=true
-                    let ear=try AcousticInput.Stream(44100,polyphonic:true)
-                    let start=app.beatClock
-                    var resumed=0
-                    for (i,block) in signal.enumerated() {
-                        func tick() {app.tick(now:app.beatClock+Double(i+1-resumed)*dt)}
-                        if tickFirst {tick()}
-                        let pending=app.waiting != nil
-                        for hit in ear.feed(block,start:start+Double(i)*dt) {
-                            app.key(hit.key,hit.velocity,stamp:hit.stamp,acoustic:true)
-                        }
-                        if pending && app.waiting==nil {resumed=i+1}
-                        if !tickFirst {tick()}
-                    }
-                    let attacks=app.results.take.filter{$0.value>0}.compactMap(\.pitch)
-                    guard app.waiting?.pitches==(repeatBass ? nil:[bass]),attacks.sorted()==(first+played).sorted(),
-                          app.results.hits==3+played.count,app.results.acoustic else {
-                        throw ImportError.bad("Sustained chord \(bass), played \(played), heard \(attacks), waiting \(app.waiting?.pitches ?? [])")
-                    }
-                    app.openReport()
-                    let points=app.review.points
-                    guard points.count==2,points[0].heard==first,points[1].heard==played,
-                          points[0].keysToCheck.isEmpty,points[1].keysToCheck==(repeatBass ? []:[bass]),
-                          points[1].needsCheck != repeatBass,points.allSatisfy({$0.issue==nil}) else {
-                        throw ImportError.bad("Sustained chord review \(bass), played \(played), heard \(points.map(\.heard))")
-                    }
-                    if !repeatBass && tickFirst && bass==60 {try reportImage(app,root,"ringing-chord",width:634)}
-                }
+                try exercise(signal,first,second,played,common:bass,snapshot:!repeatBass && bass==60)
             }
         }
+        // The old middle C is still ringing when the new bass supplies
+        // its octave. Compare silence, a re-strike, a neighbour and a late C.
+        let first=[56,60,63],second=[48,60,64]
+        for (inner,at) in [(nil as Int?,62),(60,62),(59,62),(60,86)] {
+            piano.reset()
+            var signal=[[Float]]()
+            for block in 0..<146 {
+                if block==17 || block==37 {
+                    for (i,key) in first.enumerated() {
+                        piano.play(i,key,block==17 ? 82:0)
+                        if block==17 && i==0 {piano.pedal(127)}
+                    }
+                }
+                if block==62 || block==107 {
+                    for (i,key) in [48,64].enumerated() {piano.play(3+i,key,block==62 ? 84:0)}
+                }
+                if let inner,block==at || block==at+21 {piano.play(5,inner,block==at ? 82:0)}
+                if block==118 {piano.pedal(0)}
+                var l=[Float](repeating:0,count:512),r=l
+                ivoryRender(piano.piano,&l,&r,512)
+                signal.append(l.indices.map{(l[$0]+r[$0])*0.21})
+            }
+            let played=inner.map{[48,$0,64]} ?? [48,64]
+            try exercise(signal,first,second,played,common:60,deferred:at==86 ? at:nil)
+        }
         print("PASS Model B sustained chord change waits for the common key, both callback orders, ungraded review")
+        print("PASS Model B inner voice, omission, wrong key, re-strike and delayed correction")
     }
     @MainActor static func sendPiano(_ keys:[Int],to app:Lesson)throws {
         guard let piano=Grand.select(.modelB),piano.bank == .modelB,

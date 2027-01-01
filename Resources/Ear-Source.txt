@@ -23,3 +23,30 @@ Verify the candidate with --pitch after copying it to Resources. Inference
 uses Swift and Accelerate on the Mac. No samples are stored in ear.json.
 These estimates are for practice feedback. Closely overlapping notes,
 octaves and damped repetitions remain difficult. No endorsement implied.
+
+Temporal attack detector
+
+attacks.json estimates whether a sounding key was recently struck.
+The input is the same 49 features as above, 48 changes over six hops,
+16 changes over three hops, the pitch score and upper-partial flux.
+All frames use the current spectral peak. Two ReLU layers (64 and 24)
+feed a sigmoid. Prediction covers MIDI 36 through 82. The recognizer
+also checks timing, the attack edge and competing pitches. Neither
+classifier receives the expected notes or timing from a lesson.
+
+Tests/OnsetExamples.swift generates 800 short keyboard drills on each
+of the three sources credited above. Key events control the label times
+and the sound engine, including key release and pedal resonance.
+No songs, Apple samples, user performances or microphone recordings
+enter this training run. Tests/TrainAttacks.py fits 2,160 drills and
+selects weights on the other 240. Its subsampled frame loss is for
+model selection only. Use the full event tests in Tests/Polyphony.swift
+and Tests/CoachTests.swift to assess omissions and false advances.
+
+To refit, install both open packs and the local NumPy runtime used for
+ear.json. Keep ear.json fixed, then run
+./script/build_and_run.sh --train-attacks
+The printed task directory contains work/attacks.json. A training run
+never replaces the packaged model. To evaluate candidate weights, copy
+them into Resources and run --pitch with and without IVORY_LISTENER_HOLDOUT=1,
+then --verify. Build receipts record the two model hashes.

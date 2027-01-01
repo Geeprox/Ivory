@@ -9,19 +9,29 @@ final class ChordFollower {
     private let plan:FFTSetup
     private let window:[Float],positions:[Float],weights:[[Float]]
     private var levels=[Float](repeating:0,count:88),previousLevels=[[Float]]()
-    private static let model:[[Float]]? = {
+    private static let model=load("ear",features:49,hidden:48)
+    private static func load(_ name:String,features:Int,hidden:Int)->[[Float]]? {
         let url=Bundle.main.bundleURL.pathExtension=="app" ?
-            Bundle.main.url(forResource:"ear",withExtension:"json"):URL(fileURLWithPath:"Resources/ear.json")
+            Bundle.main.url(forResource:name,withExtension:"json"):URL(fileURLWithPath:"Resources/\(name).json")
         guard let url,let data=try? Data(contentsOf:url),
               let w=try? JSONDecoder().decode([[Float]].self,from:data),
-              w.map(\.count)==[49*48,48,48*24,24,24,1],
+              w.map(\.count)==[features*hidden,hidden,hidden*24,24,24,1],
               w.joined().allSatisfy(\.isFinite) else {return nil}
         return w.enumerated().map {index,matrix in
             if index%2==1 {return matrix}
             let rows=w[index+1].count,cols=matrix.count/rows
             return matrix.indices.map {matrix[($0%rows)*cols+$0/rows]}
         }
-    }()
+    }
+    private static let onsetSize=115
+    // The training drills cover MIDI 36 through 82. Outside this span
+    // keep the existing pitch and harmonic rules.
+    private static let trainedKeys=(36-21)...(82-21)
+    private static let onsetModel=load("attacks",features:onsetSize,hidden:64)
+    private var attackProbability=[Float](repeating:0,count:88)
+    #if TRAIN_ONSETS
+    var observe:((Double,Int,ArraySlice<Float>)->Void)?
+    #endif
     private var samples:[Float],real=[Float](repeating:0,count:4096),imag=[Float](repeating:0,count:4096)
     private var head=0,step=0,sum:Float=0,phase=0,dc:Float=0
     private var previous:Float=0,strike = -1.0,noise:Float=0.00015
@@ -40,10 +50,22 @@ final class ChordFollower {
         var released = -1.0
         var stable=0
         var missing=0
+        var recent=SIMD3<Float>(repeating:0)
+        var leadingEdge = -1.0
+        mutating func press(_ key:Int,level:Float,at estimate:Double,into events:inout [Event]) {
+            let at=max(estimate,released)
+            if held {events.append(Event(key:key,velocity:0,stamp:at))}
+            let velocity=min(116,max(32,Int(89+19*log10(level/0.04))))
+            events.append(Event(key:key,velocity:velocity,stamp:at))
+            last=at;held=true;peak=level;pending = -1;missing=0
+        }
     }
     private var voices=[Voice](repeating:Voice(),count:88)
 
     init?(rate:Double) {
+        #if !TRAIN_ONSETS
+        guard Self.onsetModel != nil else {return nil}
+        #endif
         guard (8000...192000).contains(rate),let w=Self.model,
               let plan=vDSP_create_fftsetup(12,FFTRadix(kFFTRadix2)) else {return nil}
         weights=w
@@ -92,10 +114,11 @@ final class ChordFollower {
             previous=0.47*previous+0.53*rms
             if rms<max(0.001,noise*1.8) {noise=min(0.001,0.96*noise+0.04*rms)}
             let energy:[Float]
-            if previous>max(0.00085,noise*2.5) {energy=analyse()}
+            if previous>max(0.00085,noise*2.5) {energy=analyse(at:time)}
             else {
                 history.removeAll()
                 levels=[Float](repeating:0,count:88)
+                attackProbability=levels
                 energy=levels
             }
             track(energy,at:time,events:&events)
@@ -103,7 +126,71 @@ final class ChordFollower {
         return events
     }
 
-    private func analyse()->[Float] {
+    private func predict(_ input:[Float],_ size:Int,_ weights:[[Float]])->[Float] {
+        let rows=input.count/size
+        func dense(_ x:[Float],_ index:Int)->[Float] {
+            let bias=weights[index+1],width=bias.count
+            var output=[Float](repeating:0,count:rows*width)
+            vDSP_mmul(x,1,weights[index],1,&output,1,vDSP_Length(rows),vDSP_Length(width),vDSP_Length(x.count/rows))
+            for j in output.indices {
+                let z=output[j]+bias[j%width]
+                output[j]=width==1 ? 1/(1+expf(-z)):max(z,0)
+            }
+            return output
+        }
+        return dense(dense(dense(input,0),2),4)
+    }
+
+    // Measure the change in each key's partials over 48 and 96 ms.
+    // Use the current spectral peak for all three frames. Normalising each
+    // independently would hide a second strike of the same loud key.
+    private func transients(_ input:[Float],_ voice:[Float],peak:Float,at time:Double) {
+        #if !TRAIN_ONSETS
+        guard let model=Self.onsetModel else {return}
+        #endif
+        let now=history.count-1
+        var keys=[Int](),rows=[Float]()
+        attackProbability=[Float](repeating:0,count:88)
+        #if TRAIN_ONSETS
+        let candidates=0...87
+        #else
+        let candidates=Self.trainedKeys
+        #endif
+        rows.reserveCapacity(12*Self.onsetSize)
+        for k in candidates {
+            let base=k*49
+            guard levels[k]>0.0007,max(input[base+1],input[base+4],input[base+7])>0.26 else {continue}
+            #if TRAIN_ONSETS
+            let start=rows.count
+            #endif
+            keys.append(k)
+            rows.append(contentsOf:input[base..<(base+49)])
+            for lag in [6,3] {
+                for j in stride(from:lag==6 ? 0:1,to:48,by:lag==6 ? 1:3) {
+                    let z=positions[k*48+j],i=Int(z)
+                    var before:Float=0
+                    if now>=lag,i+1<2048 {
+                        let prior=history[now-lag]
+                        let value=prior[i]+(prior[i+1]-prior[i])*(z-Float(i))
+                        before=log1pf(80*value/peak)/logf(81)
+                    }
+                    rows.append(input[base+j]-before)
+                }
+            }
+            rows.append(voice[k])
+            rows.append(attacks[k])
+            #if TRAIN_ONSETS
+            observe?(time,k+21,rows[start...])
+            #endif
+        }
+        #if !TRAIN_ONSETS
+        if keys.isEmpty {return}
+        let values=predict(rows,Self.onsetSize,model)
+        for (k,p) in zip(keys,values) {attackProbability[k]=p}
+        #endif
+    }
+
+    private func analyse(at time:Double)->[Float] {
         var spectrum=[Float](repeating:0,count:2048)
         real.withUnsafeMutableBufferPointer {x in
             imag.withUnsafeMutableBufferPointer {y in
@@ -144,17 +231,8 @@ final class ChordFollower {
             input[k*49+48]=Float(k)/87
             levels[k]=level*4/Float(window.count)
         }
-        func dense(_ input:[Float],_ size:Int,_ index:Int)->[Float] {
-            let bias=weights[index+1],width=bias.count
-            var output=[Float](repeating:0,count:88*width)
-            vDSP_mmul(input,1,weights[index],1,&output,1,88,vDSP_Length(width),vDSP_Length(size))
-            for j in output.indices {
-                let z=output[j]+bias[j%width]
-                output[j]=width==1 ? 1/(1+expf(-z)):max(z,0)
-            }
-            return output
-        }
-        var result=dense(dense(dense(input,49,0),48,2),24,4)
+        var result=predict(input,49,weights)
+        transients(input,result,peak:peak,at:time)
         func amplitude(_ bin:Float)->Float {
             let i=Int(bin)
             guard bin>=0,i+1<spectrum.count else {return 0}
@@ -268,6 +346,7 @@ final class ChordFollower {
         let top=levels.max() ?? 0
         let old=previousLevels.first ?? levels
         let restrike=restrikeWindow(probability,at:t,top:top)
+        let struckRecently=trebleRises.contains{abs($0-(t-0.095))<0.040}
         lazy var spectrumPeak:Float=self.history.last?.max() ?? 0
         lazy var partialFloor:Float=0.018*spectrumPeak
         if t-strike<0.024 {
@@ -285,6 +364,18 @@ final class ChordFollower {
             var v=voices[k]
             if v.held {v.peak=max(v.peak,levels[k])}
             let confidence=probability[k]
+            let trigger=attackProbability[k]
+            let recent=max(trigger,v.recent.max())
+            let persistent=min(trigger,v.recent.x,v.recent.y)
+            let prior=v.recent.x
+            v.recent=SIMD3(trigger,prior,v.recent.y)
+            let aboveBass=k>=12 && probability[k-12]>0.5 && levels[k-12]>0.1*top
+            let supported=Self.trainedKeys.contains(k)
+            if t-strike>=0.05 && t-strike<=0.14 && trigger>0.9 && confidence>0.8 {
+                v.leadingEdge=strike
+            }
+            let revisiting=v.last>=0 && (v.held || t-v.last<=1.0)
+            let stable=v.stable>=2
             var softUpper=false
             if let upperOctave,k==upperOctave.key,!v.held,oddAttack[k],
                t-strike>=0.05,t-strike<0.155,confidence>upperOctave.threshold {
@@ -385,18 +476,55 @@ final class ChordFollower {
                     onset=restrike.at
                     needsTreble=false
                 }
+                if supported,onset != nil {
+                    // A ringing note can cross the pitch threshold a second
+                    // time. Look for a fresh envelope on that key, especially
+                    // when the new bass also supplies its fundamental.
+                    let strong=confidence>0.8 && attacks[k]>0.50 && levels[k]>0.25*top
+                    if revisiting {
+                        // In isolated octave practice the upper note may
+                        // legitimately be much quieter than its bass.
+                        let inChord=probability.indices.contains {q in
+                            (q-k)%12 != 0 && (probability[q]>0.5 || voices[q].held) && levels[q]>0.065*top
+                        }
+                        if (recent<0.12 && !strong) || (inChord && aboveBass && max(trigger,prior)<0.75) {onset=nil}
+                    } else if !softUpper {
+                        if v.leadingEdge==strike && t-strike>0.18 && t-strike<0.23 && recent>0.65 && !struckRecently {
+                            // A low note may stabilise several hops after the
+                            // rest of its chord. Reuse the leading edge.
+                            onset=strike
+                        } else if !aboveBass && t-strike<=0.165 && recent<0.12 && !strong {
+                            onset=nil
+                        }
+                    }
+                }
                 if let estimate=onset, !needsTreble || trebleRises.contains(where:{abs($0-estimate)<=0.048}) {
-                    let at=max(estimate,v.released)
-                    if v.held {events.append(Event(key:k+21,velocity:0,stamp:at))}
-                    let velocity=min(116,max(32,Int(89+19*log10(levels[k]/0.04))))
-                    events.append(Event(key:k+21,velocity:velocity,stamp:at))
-                    v.last=at;v.held=true;v.peak=levels[k];v.pending = -1
+                    v.press(k+21,level:levels[k],at:estimate,into:&events)
                 }
             } else {
                 v.stable=0;v.missing+=1
                 if v.held && v.missing>=5 {
                     v.released=t-0.05
                     events.append(Event(key:k+21,velocity:0,stamp:v.released));v.held=false
+                }
+            }
+            // Only recover an already heard note. Three strong adjacent
+            // frames and a separate hammer edge are required, never a score.
+            if supported,persistent>=0.95,revisiting,t-v.last>0.275,struckRecently {
+                // A new chord can brighten the upper partials of a decaying
+                // note without replenishing its lower partials.
+                let minimum=previousLevels.lazy.map{$0[k]}.min() ?? old[k]
+                let renewed=levels[k]>old[k] || levels[k]>1.20*minimum
+                let solid=stable && renewed && confidence>0.5 && levels[k]>max(0.0016,top*0.1)
+                // The upper octave of an isolated bass strike can have
+                // nearly the same envelope as the note itself. Only use
+                // weaker pitch evidence within a chord.
+                let octave=aboveBass && attacks[k]>0.37 && levels[k]>top*0.25 && confidence>0.35 &&
+                    probability.indices.contains {q in
+                        (q-k)%12 != 0 && probability[q]>0.5 && levels[q]>0.1*top
+                    }
+                if solid || octave {
+                    v.press(k+21,level:levels[k],at:t-0.092,into:&events)
                 }
             }
             voices[k]=v

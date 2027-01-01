@@ -116,6 +116,8 @@ enum Polyphony {
             try restrikes(piano,reserve:reserve)
             if bundled {try restrikes(piano,reserve:true)}
             try interference(piano)
+            try innerVoice(piano)
+            if bank == .modelB {try separation(piano)}
         }
         let quiet=ChordFollower(rate:48000)!
         precondition(quiet.feed([Float](repeating:0,count:96000),start:0).isEmpty)
@@ -171,7 +173,8 @@ enum Polyphony {
         var p95:Int {delays.sorted().dropFirst(delays.count*95/100).first ?? -1}
 
         @discardableResult
-        mutating func listen(_ input:[Float],rate:Double,keys:[Strike])throws->[PitchFollower.Event] {
+        mutating func listen(_ input:[Float],rate:Double,keys:[Strike],
+                             arrival:((PitchFollower.Event,Double)->Void)?=nil)throws->[PitchFollower.Event] {
             var hits=[PitchFollower.Event]()
             guard let detector=ChordFollower(rate:rate) else {throw ImportError.bad("No chord detector")}
             var pending=keys
@@ -189,6 +192,7 @@ enum Polyphony {
                     previous[e.key]=e.stamp
                     guard e.velocity>0 else {continue}
                     hits.append(e)
+                    arrival?(e,Double(end)/rate)
                     guard let j=pending.firstIndex(where:{$0.key==e.key && abs(e.stamp-$0.time)<=0.09}) else {
                         extra+=1
                         continue
@@ -307,16 +311,16 @@ enum Polyphony {
     // Count extra notes separately. Finding more real attacks cannot offset
     // inventing a keystroke where only the sustained chord is audible.
     private static func pedalLimits(_ bank:PianoBank,reserve:Bool)
-        ->(extra:Int,missing:Int,replayExtra:Int,replayMissing:Int,clean:Int,phantom:Int)? {
+        ->(extra:Int,missing:Int,exact:Int,replayExtra:Int,replayMissing:Int,clean:Int,phantom:Int)? {
         switch (bank,reserve) {
-        case (.salamander,false):return (3,32,4,20,12,0)
-        case (.modelB,false):return (11,30,4,19,12,1)
-        case (.studio,false):return (10,2,1,12,13,1)
-        case (.steinway,false):return (17,36,4,18,12,0)
-        case (.salamander,true):return (4,32,0,20,13,0)
-        case (.modelB,true):return (4,30,14,16,11,3)
-        case (.studio,true):return (4,0,1,8,14,1)
-        case (.steinway,true):return (14,43,4,36,8,0)
+        case (.salamander,false):return (2,24,4,4,19,12,0)
+        case (.modelB,false):return (8,26,2,3,18,12,1)
+        case (.studio,false):return (8,2,8,0,4,16,0)
+        case (.steinway,false):return (13,35,0,4,18,12,0)
+        case (.salamander,true):return (4,28,6,0,10,17,0)
+        case (.modelB,true):return (2,25,4,14,12,11,3)
+        case (.studio,true):return (4,0,8,0,6,15,0)
+        case (.steinway,true):return (13,40,0,0,27,10,0)
         default:return nil
         }
     }
@@ -335,11 +339,10 @@ enum Polyphony {
                 let dry=play(piano,keys:strikes,pedal:true)
                 let hits=try tally.listen(reserve ? resample(reflected(dry)):dry,
                                           rate:reserve ? 48000:44100,keys:strikes)
-                // Scan all three strings even when the second chord omits one.
-                // The first onset's timing is already charged to the tally.
-                for note in next {
-                    let same=hits.filter{$0.key==note.key}
-                    stray+=same.dropFirst().filter{abs($0.stamp-note.time)>0.09}.count
+                for (first,note) in zip(initial,next) {
+                    let outside=hits.filter{$0.key==note.key && abs($0.stamp-note.time)>0.09}
+                    let matchedFirst=outside.contains{abs($0.stamp-first.time)<=0.09}
+                    stray+=outside.count-(matchedFirst ? 1:0)
                 }
                 return hits
             }
@@ -414,6 +417,78 @@ enum Polyphony {
         }
     }
 
+    private static func innerVoice(_ piano:Grand)throws {
+        let start=0.19,change=0.61
+        let first=[55,60,64].map{Strike(key:$0,time:start,level:82,length:0.215)}
+        let outer=[48,67].map{Strike(key:$0,time:change,level:94,length:0.485)}
+        let cases:[(String,Strike?)]=[
+            ("omitted",nil),
+            ("soft",Strike(key:60,time:change,level:58,length:0.245)),
+            ("wrong",Strike(key:59,time:change,level:58,length:0.245)),
+            ("delayed",Strike(key:60,time:change+0.24,level:58,length:0.245))
+        ]
+        for (name,inner) in cases {
+            let notes=first+outer+(inner.map{[$0]} ?? [])
+            let dry=play(piano,keys:notes,pedal:true)
+            let due=inner.flatMap{$0.key==60 ? $0.time:nil} ?? Double.infinity
+            for echo in [false,true] {
+                var tally=Tally(),earlyKeys=Set<Int>()
+                let input=echo ? resample(reflected(dry)):dry
+                let hits=try tally.listen(input,rate:echo ? 48000:44100,keys:notes) {event,end in
+                    if event.stamp>start+0.09 && end<=due {earlyKeys.insert(event.key)}
+                }
+                let middle=hits.filter{$0.key==60}.map{Int(($0.stamp*1000).rounded())}
+                let earlyChord=[48,60,67].allSatisfy{earlyKeys.contains($0)}
+                print("InnerVoice",piano.bank,echo ? "reflected":"direct",name,
+                      "TP",tally.notes-tally.missing,"FP",tally.extra,"FN",tally.missing,
+                      "early60",earlyKeys.contains(60) ? 1:0,"earlyChord",earlyChord ? 1:0,"60ms",middle)
+                // A missed quiet correction is a miss. Reporting it before
+                // the student's attack is more damaging and never acceptable.
+                guard piano.bank != .garage else {continue}
+                let matching=hits.filter{$0.key==60 && abs($0.stamp-start)>0.09}
+                let requireSoft=name=="soft" && (piano.bank == .modelB || piano.bank == .studio)
+                guard middle.first.map({abs($0-190)<=90})==true, !earlyKeys.contains(60),
+                      matching.count<=1,matching.allSatisfy({abs($0.stamp-due)<=0.09}),
+                      !requireSoft || matching.count==1 else {
+                    throw ImportError.bad("Inner voice regression on \(piano.bank), \(name), echo \(echo)")
+                }
+            }
+        }
+    }
+
+    private static func separation(_ piano:Grand)throws {
+        // Use a running host clock as the input tap does. A distinct weak
+        // note must stay separate from the preceding attack. A key that
+        // has gone silent must work when it returns above a new bass.
+        let notes=[
+            Strike(key:60,time:0.20,level:84,length:0.32),
+            Strike(key:64,time:0.39,level:72,length:0.23),
+            Strike(key:48,time:2.52,level:72,length:0.26),
+            Strike(key:60,time:2.52,level:88,length:0.26)
+        ]
+        let raw=play(piano,keys:notes,pedal:false)
+        for rate in [44100.0,48000.0] {
+            let signal=rate==44100 ? raw:resample(raw)
+            let stream=try AcousticInput.Stream(rate,polyphonic:true)
+            var pending=notes,times=[Double]()
+            let clock=91234.125
+            for first in stride(from:0,to:signal.count,by:512) {
+                let block=Array(signal[first..<min(first+512,signal.count)])
+                let now=DispatchTime.now().uptimeNanoseconds
+                let events=stream.feed(block,start:clock+Double(first)/rate)
+                times.append(Double(DispatchTime.now().uptimeNanoseconds-now)/1e6)
+                for e in events where e.velocity>0 {
+                    guard let i=pending.firstIndex(where:{$0.key==e.key && abs(e.stamp-clock-$0.time)<=0.09}) else {
+                        throw ImportError.bad("Unexpected key \(e.key) at \(e.stamp-clock), \(rate) Hz")
+                    }
+                    pending.remove(at:i)
+                }
+            }
+            guard pending.isEmpty else {throw ImportError.bad("Lost separated keys \(pending.map(\.key)), \(rate) Hz")}
+            print("Separated",rate,"host clock, short gap, long rest, block p95 ms",times.sorted()[95*times.count/100])
+        }
+    }
+
     private static func exercises(_ piano:Grand,reserve:Bool)throws {
         let roots=reserve ? [38,43,49,52,58,64]:[36,41,46,51,56,61]
         var total=Tally()
@@ -459,7 +534,8 @@ enum Polyphony {
             print("Attacks",piano.bank,test,"keys",tally.notes,"FP",tally.extra,"FN",tally.missing,
                   "exact",tally.exact,"/",tally.trials,"p95",tally.p95)
             if test=="pedal",let limit=pedalLimits(piano.bank,reserve:reserve) {
-                guard tally.notes==144,tally.trials==12,tally.extra<=limit.extra,tally.missing<=limit.missing else {
+                guard tally.notes==144,tally.trials==12,tally.exact>=limit.exact,
+                      tally.extra<=limit.extra,tally.missing<=limit.missing else {
                     throw ImportError.bad("Pedalled chord change regression on "+piano.bank.rawValue)
                 }
             }
