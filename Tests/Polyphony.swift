@@ -323,7 +323,7 @@ enum Polyphony {
 
     private static func restrikes(_ piano:Grand,reserve:Bool)throws {
         let roots=reserve ? [40,43,49,54,59,65]:[37,44,47,52,57,62]
-        var tally=Tally(),clean=0,phantom=0,missed=0
+        var tally=Tally(),clean=0,phantom=0,missed=0,stray=0
         for (index,root) in roots.enumerated() {
             let keys=[root,root+(index%2==0 ? 3:4),root+7]
             let second=0.51+Double(index%3)*0.087
@@ -340,6 +340,11 @@ enum Polyphony {
             for target in next {
                 let absent=try listen(initial+next.filter{$0.key != target.key})
                 let a=absent.filter{$0.key==target.key},b=all.filter{$0.key==target.key}
+                // Keep a late first attack in the timing tally. Only count
+                // additional presses outside the second attack here.
+                for hits in [a,b] {
+                    stray+=hits.dropFirst().filter{abs($0.stamp-target.time)>0.09}.count
+                }
                 if a.contains(where:{abs($0.stamp-target.time)<=0.09}) {phantom+=1}
                 if !b.contains(where:{abs($0.stamp-target.time)<=0.09}) {missed+=1}
                 if a.count==1,b.count==2,abs(a[0].stamp-0.17)<=0.09,
@@ -347,7 +352,8 @@ enum Polyphony {
             }
         }
         print("Restrikes",piano.bank,reserve ? "reflected":"direct","keys",tally.notes,"errors",tally.errors,
-              "FP",tally.extra,"FN",tally.missing,"clean",clean,"phantom",phantom,"missed",missed,"p95",tally.p95)
+              "FP",tally.extra,"FN",tally.missing,"clean",clean,"phantom",phantom,"missed",missed,"p95",tally.p95,"stray",stray)
+        guard stray==0 else {throw ImportError.bad("Stray key between strikes on "+piano.bank.rawValue)}
         guard tally.notes==126,tally.trials==24,(0...175).contains(tally.p95) else {
             throw ImportError.bad("Incomplete or delayed pedal retriggers on "+piano.bank.rawValue)
         }
