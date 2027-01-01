@@ -283,9 +283,9 @@ extension Lesson {
             return
         }
         guard clean,coaching==nil else {return}
-        if previous?.issue == .balance && !review.comparedDynamics {
-            reviewNote="节奏已稳，声部平衡留到接上力度键盘再测。"
-            return
+        if previous?.issue == .balance {
+            let target=previous?.group.flatMap{review.points.indices.contains($0) ? review.points[$0].id:nil}
+            guard checkBalance(at:target) else {return}
         }
         if let previous,rate+0.0001<previous.position.rate {
             reviewNote=String(format:"这次慢练已稳，复测目标仍为 %g×。",previous.position.rate)

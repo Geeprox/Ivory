@@ -6,6 +6,12 @@ extension Lesson {
         return due.last(where:{$0.passed != nil}) ?? due.first
     }
 
+    func checkBalance(at id:Int?)->Bool {
+        if let id,review.hasBalanceEvidence(at:id) {return true}
+        if review.steady {reviewNote="这组的力度数据不足，请用力度感应 MIDI 琴再弹一次。"}
+        return false
+    }
+
     private func recordStudyReview(at now:Date) {
         guard testItem==nil,let study=song.study,part == .both,!loop,exercise==nil else {return}
         if let pending=revisits.first(where:{$0.lesson==study.id}),rate<pending.speed {return}
@@ -18,9 +24,10 @@ extension Lesson {
                   let index=revisits.firstIndex(where:{$0.lesson==study.id}),
                   rate>=revisits[index].speed else {return}
             let item=revisits[index]
-            if item.skill == .balance && (!review.comparedDynamics || review.expressionTip != nil) {return}
             guard item.due(now) else {return}
-            if let point=review.points.first(where:{$0.number==item.group}) {
+            let point=review.points.first(where:{$0.id+1==item.group})
+            if item.skill == .balance && (!checkBalance(at:point?.id) || review.expressionTip != nil) {return}
+            if let point {
                 let key=learningID(point,item.skill)
                 var trace=learner.previous(key)
                 trace.observe(correct:true,rate:rate,ms:point.measures[item.skill])
@@ -110,14 +117,19 @@ extension Lesson {
         let success=issues.isEmpty
         let ms=point.measures[skill]
         if success && skill == .balance {
-            guard point.dynamics != nil,review.comparedDynamics,review.expressionTip==nil else {
-                if !review.comparedDynamics {reviewNote="节奏已稳，这遍没有足够的 MIDI 力度数据。"}
+            guard checkBalance(at:point.id) else {
+                if let exercise,let reviewNote {
+                    coaching=Coaching(context:exercise.context,skill:skill,target:point.id,span:exercise.span,
+                                      rate:rate,step:.drill,prompt:reviewNote,evidence:"",trial:exercise.trial)
+                }
                 return
             }
+            guard review.expressionTip==nil else {return}
         } else if success && skill.retryMode == .tempo && ms==nil {
             guard skill == .legato,point.cue.notes.allSatisfy({results.touches[$0.id]?.release != nil}) else {return}
         }
-        let context=contextForPractice(at:point.id,within:bounds)
+        let window=skill == .balance ? (point.id-3..<point.id+4).clamped(to:bounds):nil
+        let context=contextForPractice(at:point.id,within:bounds,including:window)
         var trace=learner.previous(learningID(point,skill))
         let comparison:String
         if let previous=trace.lastMS,let ms,trace.lastRate==rate {
@@ -163,7 +175,7 @@ extension Lesson {
               mode == .tempo || mode == .memory,exercise==nil,segment?.drill != true,
               review.points.contains(where:{$0.id==plan.target}),
               plan.skill != .pedal || (pedalMode == .manual && pedalHits+pedalMisses>0) else {return}
-        if plan.skill == .balance && !review.comparedDynamics {return}
+        if plan.skill == .balance && !checkBalance(at:plan.target) {return}
         let stable=review.steady && review.expressionTip==nil
         teacher.observe(trial,passed:stable,store:store)
         if stable {reviewNote="回到原速后，这一段也弹稳了。"}

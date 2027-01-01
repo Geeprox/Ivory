@@ -11,6 +11,7 @@ struct Review {
     // Keep MIDI velocity separate from time offsets. Compare hands within
     // a strike, never relative to the level of the output device.
     struct Balance {
+        static func limit(melody:Int?)->Int {melody==nil ? -6:8}
         let left:Int,right:Int
         let leftLevels:[Int:Int]
         var difference:Int {left-right}

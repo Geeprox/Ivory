@@ -131,7 +131,7 @@ extension Lesson {
         }
         if (coaching ?? exercise)?.skill == .balance {
             guard coaching?.step == .drill else {return}
-            comparison=pair([],nil,balanceLimit:song.melodyTrack==nil ? -6:8)
+            comparison=pair([],nil,balanceLimit:Review.Balance.limit(melody:song.melodyTrack))
             return
         }
         let keys=cues[span].flatMap(\.notes).map{voiced[$0.id] ?? $0}

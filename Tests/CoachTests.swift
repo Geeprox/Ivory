@@ -571,7 +571,7 @@ import CoreMIDI
         enum Playing {case heavy,light,fixed,oneAccent,oneFinger}
         func play(_ app:Lesson,_ style:Playing,withoutVelocity target:Int?=nil) {
             var packets=[(Double,[UInt8])]()
-            var computer=Set<Double>()
+            var computer:(pitch:UInt8,start:Double,end:Double)?
             for i in app.segment?.span ?? app.cues.indices {
                 let cue=app.cues[i]
                 let bass=cue.notes.filter(\.left).map(\.pitch).sorted()
@@ -583,7 +583,7 @@ import CoreMIDI
                     let heavy=style == .heavy || (style == .oneAccent && i==2) || (style == .oneFinger && k==0)
                     let left=(heavy ? 88:39)+k*2
                     let v=style == .fixed ? 80:(note.left ? left:61)+i%4
-                    if i==target,note.left,k==0 {computer.insert(start);computer.insert(end)}
+                    if i==target,note.left,k==0 {computer=(UInt8(note.pitch),start,end)}
                     packets.append((start,[0x90,UInt8(note.pitch),UInt8(v)]))
                     packets.append((end,[0x80,UInt8(note.pitch),0]))
                 }
@@ -594,13 +594,13 @@ import CoreMIDI
                 app.results.record(nil,0,at:start+0.62)
             }
             let ordered=packets.sorted{$0.0<$1.0}
-            if computer.isEmpty {deliver(ordered,to:app.midi)}
-            else {
+            if let computer {
                 for (stamp,bytes) in ordered {
-                    if computer.contains(stamp) {app.key(Int(bytes[1]),Int(bytes[2]),stamp:stamp)}
-                    else {app.midi.receive(bytes,stamp:stamp)}
+                    if bytes[1]==computer.pitch,stamp==computer.start || stamp==computer.end {
+                        app.key(Int(bytes[1]),Int(bytes[2]),stamp:stamp)
+                    } else {app.midi.receive(bytes,stamp:stamp)}
                 }
-            }
+            } else {deliver(ordered,to:app.midi)}
             app.pause(finishing:true);app.assess(finished:true);app.report=true
         }
         var errors=[String]()
@@ -625,9 +625,17 @@ import CoreMIDI
                 print("Voicing same right hand and timing",preserved,"events",a.count,b.count)
                 check(preserved,"Comparison changed my performance beyond the left-hand velocity in "+study.title)
             } else {check(false,"Missing comparison in "+study.title)}
-            if study == .chordColor {
-                check(app.comparison?.model.steps.filter{$0.id<0}.map(\.velocity)==[103,32,0],"Changed the recorded pedal")
+            if study == .chordColor,let pair=app.comparison {
+                check(pair.model.steps.filter{$0.id<0}.map(\.velocity)==[103,32,0],"Changed the recorded pedal")
                 try reportImage(app,root,"chord-balance")
+                app.listen(.compare)
+                let duration=app.playbackTrack.duration
+                app.advanceReview(app.replayStart+duration+0.01)
+                check(app.hearingExample && app.playbackTrack.duration==duration,"Balance preview changed the clock")
+                try reportImage(app,root,"chord-lighter")
+                app.advanceReview(app.replayStart+duration+0.01)
+                check(app.listening==nil,"Balance playback did not finish")
+                try renderPair(pair,root,"chord")
             }
         }
         for style in [Playing.light,.fixed,.oneAccent,.oneFinger] {
@@ -1515,7 +1523,10 @@ import CoreMIDI
                 }
                 return max(1e-16,sum/Double(hi-lo))
             }
-            if !pair.contour.isEmpty {
+            if !pair.lighterLeft.isEmpty {
+                guard let opening=clip.strokes.first(where:{$0.pitch==48}) else {throw ImportError.bad("Missing chord bass")}
+                contrasts.append(10*log10(power(opening.start,0.22)))
+            } else if !pair.contour.isEmpty {
                 guard let peak=pair.contour.first(where:\.focus) else {throw ImportError.bad("Missing peak")}
                 contrasts.append(10*log10(power(peak.time,0.22)/power(pair.lead,0.22)))
             } else {
@@ -1525,6 +1536,10 @@ import CoreMIDI
             try file.write(from:pcm)
         }
         print("Model B A/B",name,levels,"local contrast dB",contrasts)
+        if !pair.lighterLeft.isEmpty {
+            guard contrasts[0]-contrasts[1]>1 else {throw ImportError.bad("Chord comparison did not soften the opening")}
+            return
+        }
         guard abs(20*log10(levels[0]/levels[1]))<1.0,
               contrasts[1]-contrasts[0]>(pair.contour.isEmpty ? 6:1.5) else {throw ImportError.bad("Contrast lost or dominated by volume")}
     }

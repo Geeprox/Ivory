@@ -149,10 +149,13 @@ struct Report:View {
                 if finding==nil {
                     let passage=review.points.filter{(pair?.span ?? plan.span).contains($0.id)}
                     FocusLine(points:passage,plan:plan,playTime:playTime(plan),
-                              preview:lesson.hearingExample || lesson.listening == .focus)
+                              preview:lesson.hearingExample || lesson.listening == .focus,
+                              touches:take.touches,lighterLeft:lesson.hearingExample ? pair?.lighterLeft ?? [:]:[:])
                 }
                 HStack {
-                    if pair != nil {compare} else {play(.focus)}
+                    if pair != nil {compare}
+                    else if plan.skill == .balance {play(.player)}
+                    else {play(.focus)}
                     Spacer()
                     let speed=plan.step == .restore ? plan.context.rate:plan.rate
                     Button(plan.action+String(format:"  ·  %g×",speed)){lesson.followCoach()}
@@ -215,9 +218,7 @@ struct Report:View {
         return Button{lesson.listen(.compare)} label:{
             Label(title,systemImage:active ? "stop.fill":"play.fill")
                 .foregroundStyle(active ? Color.champagne:Color.milk)
-        }.help(lesson.comparison?.finding?.kind == .line
-            ? "先听原来的一遍，再听相同节奏、伴奏和踏板下的旋律强弱变化。"
-            : "先听自己的按键，再听 Ivory 用同一音色演奏的示范。示范参考钢琴家的演奏统计。")
+        }.help(lesson.comparison?.guidance ?? "先听自己的按键，再听示范。")
             .disabled(!lesson.ready)
     }
     private var nextRate:Double {
@@ -402,7 +403,15 @@ struct Report:View {
 }
 
 private extension PerformancePair {
-    var modelTitle:String {contour.isEmpty ? "示范":"力度示范"}
+    var modelTitle:String {
+        if !lighterLeft.isEmpty {return "左手收轻"}
+        return contour.isEmpty ? "示范":"力度示范"
+    }
+    var guidance:String {
+        if !lighterLeft.isEmpty {return "第二遍只收轻左手，右手、节奏和踏板都照你刚才弹的。"}
+        if !contour.isEmpty {return "先听原来的一遍，再听相同节奏、伴奏和踏板下的旋律强弱变化。"}
+        return "先听自己的按键，再听 Ivory 用同一音色演奏的示范。示范参考钢琴家的演奏统计。"
+    }
 }
 
 private struct ListeningStrip:View {
@@ -489,6 +498,20 @@ private struct FocusLine:View {
     let points:[Review.Point],plan:Coaching,playTime:Double?
     @Environment(\.accessibilityReduceMotion) private var reduced
     let preview:Bool
+    let touches:[Int:Touch],lighterLeft:[Int:Int]
+    private func level(_ point:Review.Point,left:Bool)->Int? {
+        if let balance=point.dynamics {
+            return left ? (lighterLeft[point.id] ?? balance.left):balance.right
+        }
+        guard point.cue.notes.count==1,let note=point.cue.notes.first,note.left==left else {return nil}
+        return touches[note.id]?.velocity
+    }
+    private func spokenLevels(_ point:Review.Point)->String {
+        guard plan.skill == .balance else {return ""}
+        return [false,true].compactMap { left in
+            level(point,left:left).map{(left ? "左手":"右手")+"力度 \($0)"}
+        }.joined(separator:"，")
+    }
     private var sounding:Int? {
         guard let elapsed=playTime,let start=points.first?.cue.time else {return nil}
         return points.last{$0.cue.time<=start+elapsed}?.id
@@ -523,8 +546,7 @@ private struct FocusLine:View {
                                     Capsule().fill(.white.opacity(0.25)).frame(width:1,height:9)
                                 }
                                 if plan.skill == .balance {
-                                    if let level=point.dynamics,let key=keys.first {
-                                        let value=preview ? plan.example(key).velocity:(left ? level.left:level.right)
+                                    if let value=level(point,left:left) {
                                         GeometryReader {bounds in
                                             Capsule().fill(tint)
                                                 .frame(width:max(2,(bounds.size.width-8)*CGFloat(value)/127),height:4)
@@ -547,7 +569,7 @@ private struct FocusLine:View {
                 .animation(reduced ? nil:.easeInOut(duration:0.22),value:preview)
                 .accessibilityElement(children:.ignore)
                 .accessibilityLabel("第 \(point.number) 组，"+point.placement)
-                .accessibilityValue(point.dynamics.map{"右手力度 \($0.right)，左手力度 \($0.left)"} ?? "")
+                .accessibilityValue(spokenLevels(point))
             }
         }
     }

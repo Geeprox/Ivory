@@ -22,7 +22,7 @@ extension Review {
             points[i].dynamics=Balance(points[i].cue,take:take,melody:melody,replacing:replacing)
         }
         comparedDynamics=false
-        let limit=melody==nil ? -6:8
+        let limit=Balance.limit(melody:melody)
         for i in points.indices {
             guard let level=points[i].dynamics,let local=balanceWindow(at:i) else {continue}
             comparedDynamics=true
@@ -55,17 +55,18 @@ extension Review {
         guard pairs.count>=3 else {return nil}
         let count=pairs.filter{$0.difference>=8}.count
         guard count*3>=pairs.count*2 else {return "两手力度接近，旋律还不够突出"}
+        if pairs.contains(where:{$0.leftLevels.count>1}) {
+            return count==pairs.count ? "左手和弦比旋律重":"有 \(count) 处左手比旋律重"
+        }
         return count==pairs.count ? "这 \(count) 组都是左手更重":"\(pairs.count) 组里有 \(count) 组左手更重"
     }
 }
 
 extension Coaching {
     func example(_ note:Note)->Note {
-        guard skill == .balance else {return note}
-        // Preserve timing, phrase shape and the original file. Only the
-        // short demonstration exaggerates the difference between hands.
+        guard skill == .balance,note.left else {return note}
         var copy=note
-        copy.velocity=note.left ? min(54,max(32,note.velocity-16)):max(72,note.velocity)
+        copy.velocity=min(note.velocity,min(54,max(32,note.velocity-16)))
         return copy
     }
 }
