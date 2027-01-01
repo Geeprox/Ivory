@@ -141,6 +141,12 @@ IVORY_COACH_DEBUG=1 ./script/build_and_run.sh --coach
 
 在已安装 Steinway Grand Piano 2 的 Mac 上，直接运行 `./script/build_and_run.sh --release-test` 并核对输出中的 `steinway`。用 `--piano-render live steinway --paired` 明确指定该音源，缺少采样时测试会停止。采样和个人乐谱不随源码分发。
 
+用不同的 `IVORY_TASK` 分别运行 `./script/build_and_run.sh --piano-render 921f1de steinway --decay` 和 `./script/build_and_run.sh --piano-render live steinway --decay`。指定 `IVORY_NUMPY` 为已安装 NumPy 和 SciPy 的 Python 路径，或使用已配置的本地改编环境。执行 `python3 -IB Tests/DecayAtlas.py --compare 旧任务目录/work 新任务目录/work` 检查独立音符的双声道波形摘要与频带能量是否一致。两次测量须使用同一台机器和音源。
+
+每次扫描按 88 键、11 档 MIDI 力度分别测量持键、全踏板延音、松键和部分踏板。后三种在第 0.5 秒松键，部分踏板在松键时设为 CC64 40。每个音持续测量 3 秒，使用 200 毫秒 Hann 窗，每 100 毫秒计算一次双声道功率，保存九段电平到 `decay.npz`。这是通过实际采样插值和制音器模型得到的发声曲线。检测时单独旁路共鸣弦、回键声与音板，完整演奏仍保留它们。测量不包含房间响应。
+
+在带踏板的双手示范中，先前已松开的低音与高八度重叠时，四层钢琴音源会在调度阶段分析所选采样。分别跟踪低音基频、二次谐波和高八度的双声道相位与能量。只在旧弦的二次谐波突出、两者都有足够能量且彼此增强时，平滑降低该泛音。重击和换踏会限制预测时长。合成测试覆盖延迟增强、相消、自然衰减、重击、跳转与不同渲染块大小。
+
 自动双手改编会检查过长的开关式踏板。已有多根松开的低音弦持续发声时，若新低音改变且手指能按到重新踩下踏板，示范会在落键后短暂换踏。踏板深度由力度和经过时间估算。保留原生钢琴谱、连续深度踏板和分轨单练的控制数据。
 
 改动踏板时分两步验证。先固定原踏板，使用下述 `ComparePhrasing.py --paired` 检查新发声引擎。再保持发声引擎一致，对同一组双手渲染运行 `python3 -IB Tests/ComparePedal.py 原踏板目录/work 新踏板目录/work`。验证原有控制点、音符、力度和时间完全一致，新换踏有手指支撑。换踏至原抬踏点之间，以一秒窗每 250 毫秒测量 35–150 和 150–360 Hz。任一频带高于 −45 dBFS 且增加超过 1.5 dB 时停止。仍需在实际输出设备上听辨旋律和残响。

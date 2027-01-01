@@ -19,6 +19,7 @@ typedef struct {
     float bassOverlap, bassDepth, partialPole, partial[4], felt;
     int id, pitch, lifted, age, stopped, releaseAgeFrames, returnFrames, restruck, resumed;
     int previewStep;
+    IvoryDecay decay;
 } Voice;
 typedef struct {
     int kind,id,pitch,velocity,elapsed,keyReleased,attackPedal;
@@ -26,6 +27,7 @@ typedef struct {
     int ticket,returnFrames,singingFrames,bassOverlapFrame,comparison;
     float attackTrim, partialPole, bassDepth;
     IvoryRelease release;
+    IvoryDecay decay;
 } Event;
 struct IvoryPiano {
     Sample bank[bankSize];
@@ -545,6 +547,7 @@ static void dispatch(IvoryPiano *p,Event e) {
         slot->bassOverlap=e.bassOverlapFrame/p->speed;
         slot->bassDepth=e.bassDepth;
         slot->partialPole=e.partialPole;
+        slot->decay=e.decay;
     }
     if(e.elapsed>0){
         double samples=e.elapsed/p->speed;
@@ -569,7 +572,7 @@ static void playStep(IvoryPiano *p,IvoryStep step){
                               .returnFrames=step.returnFrames,.singingFrames=step.singingFrames,
                               .bassOverlapFrame=step.bassOverlapFrame,
                               .attackTrim=step.attackTrim,.partialPole=step.partialPole,
-                              .bassDepth=step.bassDepth,.release=step.release});
+                              .bassDepth=step.bassDepth,.release=step.release,.decay=step.decay});
     } else if(p->automatic)dispatch(p,(Event){3,0,0,step.velocity});
 }
 // Four-point interpolation keeps the attack spectrum stable as keys are
@@ -819,12 +822,70 @@ static void sharedPartial(const IvoryPiano *p,const Voice *a,const Voice *b,Ivor
         s->partialPole=2*cosf(omega)*(1-partialWidth);
     }
 }
-static void checkBass(IvoryPiano *p,IvoryStep *steps){
+static float unit(float x){return fminf(1,fmaxf(0,x));}
+enum { decayStride=10584, attackGuard=4410 }; // 240 and 100 ms at 44.1 kHz
+// In some layers a bass second harmonic outlasts its own fundamental.
+// A static cut based on the first attack either misses the later beat
+// or suppresses the entire tail. Measure the actual transposed stereo
+// voices as the octave settles. Use absolute sample ages even on seeks.
+static void octaveDecay(const Voice *a,const Voice *b,IvoryStep *s,
+                        const IvoryStep *next,int remaining,double rate){
+    float hz=880*exp2f((a->pitch-69)/12.f);
+    if(hz>=360 || a->bassOverlap<=0)return;
+    float omega=6.283185307f*hz/44100;
+    float pole=2*cosf(omega)*(1-partialWidth);
+    if(s->partialPole && fabsf(s->partialPole-pole)>1.e-6f)return;
+    float lag=fmaxf(0,(float)(a->position/a->step)-a->bassOverlap);
+    if(b->position/b->step+1<lag)return;
+    // A new strike replaces the measured layer and phase. End this
+    // prediction at a retake or damper contact. A key-up by itself
+    // leaves the sample ringing under the pedal.
+    int64_t origin=(int64_t)s->frame+s->bassOverlapFrame-s->elapsed;
+    double until=(IvoryDecayPoints+1)*decayStride;
+    for(int i=0;i<remaining;i++){
+        const IvoryStep *e=next+i;
+        double time=(e->frame-origin)/rate;
+        if(time>=until)break;
+        if(e->id<0 ? e->velocity<64:e->velocity && (e->pitch==a->pitch || e->pitch==b->pitch)){
+            until=time;
+            break;
+        }
+    }
+    float cs=cosf(omega*27),sn=sinf(omega*27);
+    float lowC=cosf(omega*13.5f),lowS=sinf(omega*13.5f);
+    for(int j=0;j<IvoryDecayPoints;j++){
+        // Only use complete windows inside the lifetime of this pair.
+        if((j+1)*decayStride+5243>=until)break;
+        float aa=0,bb=0,ab=0,base=0,energy=0;
+        for(int k=0;k<3;k++){
+            Pressure x={0},y={0},root={0};
+            float offset=(j+1)*decayStride+(k-1)*(decayStride/3)-1714-lag;
+            if(!project(a,offset,cs,sn,&x,&energy) ||
+               !project(a,offset,lowC,lowS,&root,NULL) ||
+               !project(b,offset,cs,sn,&y,NULL))return;
+            aa+=cross(x,x);bb+=cross(y,y);ab+=cross(x,y);base+=cross(root,root);
+        }
+        // A 128-point complex projection has power |X|² / 128²
+        // averaged over both stereo channels. Never fill in a cancellation.
+        if(aa<=base || energy<=0 || ab<=0 || bb<=0)continue;
+        float power=fminf(aa,bb)/(3.f*128*128);
+        float dominant=unit((aa/(64*energy)-.42f)/.29f)*unit(1-base/aa);
+        float audible=unit((power-.000063f)/.00019f); // fade in from -42 to -36 dBFS
+        float reinforcement=unit((ab/sqrtf(aa*bb)-.04f)/.18f);
+        float loss=.56f*dominant*audible*reinforcement;
+        if(loss>0){
+            s->decay.loss[j]=loss;
+            s->partialPole=pole;
+        }
+    }
+}
+static void checkBass(IvoryPiano *p,IvoryStep *steps,int next,int countSteps){
     for(int i=0;i<voices;i++){
         Voice *v=p->active+i;
         if(!v->sample || !v->previewStep || !v->lifted || v->position/v->step+1<v->bassOverlap)continue;
         IvoryStep *s=&steps[v->previewStep-1];
         int count=0;
+        Voice *octave=NULL;
         v->previewStep=0;
         if(p->damper<64 || v->restruck || v->stopped || v->damping<1)continue;
         for(int j=0;j<voices;j++){
@@ -839,10 +900,13 @@ static void checkBass(IvoryPiano *p,IvoryStep *steps){
             if(b->lifted && !(v->resumed && b->resumed &&
                 fabs(v->position/v->step-v->bassOverlap-b->position/b->step)<=1))continue;
             sharedPartial(p,v,b,s);
+            if(b->pitch==v->pitch+12)octave=b;
         }
         if(count>=6 || s->bassNeighbours>=6){
             s->partialPole=0;
             s->bassDepth=.50f*fminf(1,fmaxf(0,(56-v->pitch)/8.f));
+        } else if(p->dryLayers==4 && octave){
+            octaveDecay(v,octave,s,steps+next,countSteps-next,p->speed);
         }
         v->partialPole=s->partialPole;
         v->bassDepth=s->bassDepth;
@@ -876,6 +940,7 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         if(steps[i].singingFrames>0 || steps[i].bassOverlapFrame>0)any=1;
         if(steps[i].bassOverlapFrame>0)hasBassOverlap=1;
         steps[i].attackTrim=steps[i].partialPole=steps[i].bassDepth=0;
+        steps[i].decay=(IvoryDecay){0};
     }
     if(!any || !instrument->count)return;
     IvoryPiano *p=calloc(1,sizeof *p+count*sizeof(AttackGroup));
@@ -912,7 +977,7 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
                 }
             }
         }
-        checkBass(p,steps);
+        checkBass(p,steps,k,count);
         if(lead<0)continue;
         if(size)groups[size-1].heldByPedal=previousRinging;
         // A low melody on its own has no accompaniment to balance.
@@ -934,7 +999,13 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         float correction=(.44f+.05f*loud)*excess+(.15f+.02f*loud)*fmaxf(0,excess-1);
         // A changing pedal tail can make a connected attack stand out.
         // Ease only excess contrast, never compress the ringing bass.
-        if(a->ringingBass || b->ringingBass)correction+=.025f*excess;
+        if(a->ringingBass || b->ringingBass){
+            correction+=.025f*excess;
+            // The sampled bass tail changes the apparent contrast
+            // between close, equally voiced melody notes. Compensate
+            // only within a connected pair and preserve written accents.
+            if(p->dryLayers==4)correction+=.05f*excess*unit(1-abs(x.velocity-y.velocity)/8.f);
+        }
         float db=copysignf(fminf(1.4f,correction),jump);
         a->db+=db;b->db-=db;
     }
@@ -987,6 +1058,15 @@ static inline float relieve(float in,float *z,float pole,float amount){
     z[1]=-partialWidth*in-(1-2*partialWidth)*band;
     return in-amount*band;
 }
+static inline float decayAt(const IvoryDecay *curve,float elapsed){
+    if(elapsed<=attackGuard || elapsed>=(IvoryDecayPoints+1)*decayStride)return 0;
+    float t=elapsed*(1.f/decayStride);
+    int n=(int)t;
+    float a=n ? curve->loss[n-1]:0;
+    float b=n<IvoryDecayPoints ? curve->loss[n]:0;
+    float u=n ? t-n:(elapsed-attackGuard)*(1.f/(decayStride-attackGuard));
+    return a+(b-a)*u*u*(3-2*u);
+}
 static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
     memset(l,0,frames*sizeof(float));memset(r,0,frames*sizeof(float));
     for(int i=0;i<voices;i++) {
@@ -1014,6 +1094,7 @@ static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
             if(v->partialPole && v->lifted && samples>v->bassOverlap){
                 float t=(samples-v->bassOverlap)*(1.f/2205.f);
                 float amount=v->bassDepth*(t*t/(1+t*t));
+                amount+=(1-amount)*decayAt(&v->decay,samples-v->bassOverlap);
                 left=relieve(left,v->partial,v->partialPole,amount);
                 right=relieve(right,v->partial+2,v->partialPole,amount);
             }

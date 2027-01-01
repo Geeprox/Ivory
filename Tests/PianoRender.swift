@@ -3,6 +3,38 @@ import AVFoundation
 /// A controlled pass over a local score. Use the same touch, hand planner,
 /// instrument, tempo, pedal, render quantum and warm-up for each engine.
 @main enum PianoRender {
+    // Stream isolated voices through the production sampler and damper.
+    // Bypass only the shared soundboard, key returns and sympathetic strings.
+    // This measures the actual layer interpolation and keyboard transposition.
+    static func decay(_ g:Grand,_ velocities:[Int])throws {
+        let frames=44100*3
+        var left=[Float](repeating:0,count:frames),right=left
+        ivoryAcoustics(g.piano,0)
+        for pitch in 21...108 {
+            for velocity in velocities {
+                for depth in [-1,127,0,40] {
+                    g.reset()
+                    ivoryRender(g.piano,&left,&right,4096)
+                    if depth==127 {g.pedal(depth)}
+                    g.play(1,pitch,velocity)
+                    let split=22050
+                    ivoryRender(g.piano,&left,&right,Int32(split))
+                    if depth>=0 {
+                        if depth==40 {g.pedal(depth)}
+                        g.play(1,pitch,0)
+                    }
+                    left.withUnsafeMutableBufferPointer { l in
+                        right.withUnsafeMutableBufferPointer { r in
+                            ivoryRender(g.piano,l.baseAddress!+split,r.baseAddress!+split,Int32(frames-split))
+                        }
+                    }
+                    for channel in [left,right] {
+                        try channel.withUnsafeBytes { try FileHandle.standardOutput.write(contentsOf:Data($0)) }
+                    }
+                }
+            }
+        }
+    }
     static func main() throws {
         let args=CommandLine.arguments
         let root=URL(fileURLWithPath:args[1])
@@ -13,6 +45,12 @@ import AVFoundation
         #endif
         guard let bank=PianoBank(rawValue:args[2]),let g=Grand.select(bank),g.bank==bank else {
             throw ImportError.bad("Requested sample bank unavailable")
+        }
+        if args[3]=="--decay" {
+            let velocities=args.dropFirst(4).compactMap{Int($0)}
+            precondition(!velocities.isEmpty && velocities.allSatisfy{(1...127).contains($0)})
+            try decay(g,velocities)
+            return
         }
         let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:44100,channels:2,interleaved:true)!
         let block=AVAudioPCMBuffer(pcmFormat:Grand.format,frameCapacity:4096)!

@@ -331,9 +331,10 @@ def render(compiler):
     # Use the same probe against the historical engines without
     # checking out another app, its resources, or any personal files.
     if len(sys.argv)<5 or (len(sys.argv)==5 and sys.argv[4] in ("--unshaped","--right-hand","--paired","--piano-track")):
-        sys.exit("Usage: --piano-render REVISION BANK ([--unshaped | --right-hand | --paired] MIDI... | --piano-track LOCAL_ID...)")
+        sys.exit("Usage: --piano-render REVISION BANK ([--unshaped | --right-hand | --paired] MIDI... | --piano-track LOCAL_ID... | --decay)")
     tag=sys.argv[2]
-    revisions={"4545bd8":"4545bd849ca4bb8463564423d67184d60f8e7bb6",
+    revisions={"921f1de":"921f1de9d7bf273fcda6862e2503c34624617a51",
+               "4545bd8":"4545bd849ca4bb8463564423d67184d60f8e7bb6",
                "e057893":"e057893cf4a8893c9d651f735932e877427feff4",
                "3fd5f53":"3fd5f538ba1301d4240a118e91302344f0175abd",
                "c66d9eb":"c66d9eb21e1a8d6e41a4b85fc606468df8c43ba1",
@@ -353,7 +354,7 @@ def render(compiler):
            "Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift",
            "Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift"]
     if tag!="77fa9b6":names.append("Services/GarageProject.swift")
-    contextual=("4545bd8","e057893","3fd5f53","c66d9eb","ed3088a","8cd9d51")
+    contextual=("921f1de","4545bd8","e057893","3fd5f53","c66d9eb","ed3088a","8cd9d51")
     if tag=="live" or tag in contextual:names.append("Models/PopTouch.swift")
     obj=work/"Grand.o"
     flags=["-DLEGACY"] if tag=="77fa9b6" else []
@@ -365,7 +366,7 @@ def render(compiler):
         probe.parent.mkdir(exist_ok=True)
         (probe.parent/"PopTouch.json").write_bytes(subprocess.check_output(
             ["git","show",revisions[tag]+":Resources/PopTouch.json"]))
-        if tag in ("4545bd8","e057893","3fd5f53","c66d9eb"):
+        if tag in ("921f1de","4545bd8","e057893","3fd5f53","c66d9eb"):
             (probe.parent/"BeatDynamics.json").write_bytes(subprocess.check_output(
                 ["git","show",revisions[tag]+":Resources/BeatDynamics.json"]))
         flags=["-DPOP_V1" if tag=="8cd9d51" else "-DPOP_CURRENT"]
@@ -374,7 +375,12 @@ def render(compiler):
     run("xcrun","clang","-arch","arm64","-mmacosx-version-min=14.0","-std=c11","-O3","-c",source("Services/Grand.c"),"-o",obj)
     run(*compiler,"-O","-whole-module-optimization",*flags,"-import-objc-header",header,obj,
         *[source(n) for n in names],"Tests/PianoRender.swift","-o",probe)
-    if sys.argv[4]=="--paired":
+    if sys.argv[4]=="--decay":
+        if len(sys.argv)!=5:sys.exit("Use --piano-render live BANK --decay without MIDI files")
+        py=os.environ.get("IVORY_NUMPY",str(pop/"python/bin/python"))
+        if not Path(py).is_file():sys.exit("Set IVORY_NUMPY to a Python interpreter with NumPy and SciPy")
+        run(py,"-IB","Tests/DecayAtlas.py",work,sys.argv[3],probe)
+    elif sys.argv[4]=="--paired":
         # Both renders must use the same executable and independent sampler
         # instances. Do not let the left hand mask a disappearing melody.
         solo=work/"right"

@@ -102,7 +102,7 @@ extension Grand {
                                     attackPedal:plan.down(n.start) ? 1:0,connection:n.connection,returnFrames:0,
                                     singingFrames:n.singing ? Int32(clamping:Int(sample(min(n.end+n.earlyLift,end))-sample(n.start))):0,
                                     bassOverlapFrame:overlaps[n.id] ?? 0,bassNeighbours:neighbours[n.id] ?? 0,
-                                    attackTrim:0,partialPole:0,bassDepth:0,release:IvoryRelease()))
+                                    attackTrim:0,partialPole:0,bassDepth:0,release:IvoryRelease(),decay:IvoryDecay()))
             if replayDepths,n.end<=start {
                 let i=events.count-1,from=sample(n.end)
                 var level=plan.level(n.end),prior:Int32=0

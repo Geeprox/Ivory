@@ -23,6 +23,10 @@ typedef struct {
     int32_t frames;
     float gain,damping,cutoff,filter;
 } IvoryRelease;
+// Additional loss in one partial, sampled at 240 ms intervals after
+// an octave overlap. Only the producer examines the recorded layers.
+enum { IvoryDecayPoints=6 };
+typedef struct { float loss[IvoryDecayPoints]; } IvoryDecay;
 typedef struct {
     int32_t frame,id,pitch,velocity;
     int32_t elapsed, keyReleased, attackPedal;
@@ -36,6 +40,7 @@ typedef struct {
     // Private scheduling outputs, initialized from the recorded voices.
     float partialPole,bassDepth;
     IvoryRelease release;
+    IvoryDecay decay;
 } IvoryStep;
 void ivoryAdvanceRelease(IvoryStep *,int level,int frames);
 int ivorySchedule(IvoryPiano *,const IvoryStep *,int count,double speed,int automatic);

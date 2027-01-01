@@ -611,6 +611,80 @@ import AVFoundation
             }
         }
     }
+    // The old partial and the octave start in quadrature. After 420 ms
+    // they either reinforce, oppose, or the old partial has faded. Matching
+    // only the first few cycles cannot distinguish these three cases.
+    static func checkLateOctave() {
+        let sr=44100,hit=17640,n=sr*2
+        let hz=440*pow(2.0,-9.0/12)
+        func pressure(_ x:[Float],_ f:Double)->Double {
+            var a=0.0,b=0.0
+            for i in hit+22050..<hit+39690 {
+                let phase=2 * Double.pi*f*Double(i)/44100
+                let v=Double(x[i])*(1-cos(2 * Double.pi*Double(i-hit-22050)/17640))
+                a+=v*cos(phase);b+=v*sin(phase)
+            }
+            return hypot(a,b)
+        }
+        for sign in [1.0,-1.0,0.0] {
+            let p=ivoryCreate()!
+            defer {ivoryDestroy(p)}
+            ivoryAcoustics(p,0)
+            for key:Int32 in [48,60] {
+                var pcm=[Int16]()
+                for i in 0..<n {
+                    let t=Double(i+(key==48 ? 0:hit))/44100
+                    let a=2 * Double.pi*t*hz
+                    let w=min(1,max(0,(t-0.79)/0.05))
+                    let partial=(1-w)*cos(a)+w*sign*sin(a)
+                    let value=key==48 ? 0.38*sin(a/2)+partial:sin(a)
+                    let sample=Int16(5600*value*exp(-0.45*t))
+                    pcm.append(sample);pcm.append(-sample)
+                }
+                precondition(ivorySample(p,key,0,1,pcm,Int32(n))==1)
+                precondition(ivorySample(p,key,3,0,pcm,Int32(n))==1)
+            }
+            func render(_ guardBass:Bool,_ quantum:Int,seek:Int=0,interrupt:Bool=false)->[Float] {
+                var l=[Float](repeating:0,count:n),r=l
+                ivoryReset(p);ivoryRender(p,&l,&r,4096)
+                var steps=[IvoryStep(frame:0,id:-1,pitch:0,velocity:127),
+                           IvoryStep(frame:0,id:0,pitch:48,velocity:55),
+                           IvoryStep(frame:8820,id:0,pitch:48,velocity:0),
+                           IvoryStep(frame:Int32(hit),id:1,pitch:60,velocity:42)]
+                if guardBass {steps[1].bassOverlapFrame=Int32(hit)}
+                if interrupt {
+                    steps.append(IvoryStep(frame:Int32(hit+8820),id:1,pitch:60,velocity:0))
+                    steps.append(IvoryStep(frame:Int32(hit+8820),id:2,pitch:60,velocity:36))
+                }
+                if seek>0 {
+                    steps.remove(at:2)
+                    for k in 1...2 {
+                        steps[k].elapsed=Int32(seek)-steps[k].frame
+                        steps[k].frame=0;steps[k].keyReleased=1;steps[k].attackPedal=1
+                    }
+                }
+                precondition(ivorySchedule(p,steps,Int32(steps.count),1,1)==1)
+                for i in stride(from:seek,to:n,by:quantum) {
+                    l.withUnsafeMutableBufferPointer { x in
+                        r.withUnsafeMutableBufferPointer { y in
+                            ivoryRender(p,x.baseAddress!+i,y.baseAddress!+i,Int32(min(quantum,n-i)))
+                        }
+                    }
+                }
+                return l
+            }
+            let raw=render(false,512),out=render(true,127)
+            let delta=20*log10(pressure(out,hz)/pressure(raw,hz))
+            let body=20*log10(pressure(out,hz/2)/pressure(raw,hz/2))
+            print("Late octave",sign,"partial dB",delta,"body dB",body)
+            precondition(out==render(true,1024) && raw.prefix(hit+4410)==out.prefix(hit+4410))
+            if sign<=0 {precondition(raw==out);continue}
+            precondition((-3.5 ... -0.7).contains(delta) && abs(body)<0.05,"Uncontrolled late octave")
+            precondition(render(true,257,interrupt:true)==render(false,257,interrupt:true))
+            let seek=render(true,257,seek:hit+8820)
+            precondition(zip(out[(hit+22050)...],seek[(hit+22050)...]).allSatisfy{abs($0-$1)<0.0001})
+        }
+    }
     // A four-layer fixture keeps the bright bank test available even
     // on a clean checkout. Only the projected attack should change.
     static func checkHammerColour() {
@@ -762,6 +836,7 @@ import AVFoundation
         checkPhrasing()
         checkSeekPhase()
         checkSharedPartial()
+        checkLateOctave()
         checkHammerColour()
         checkFeltContact()
         checkStringBody()
