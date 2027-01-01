@@ -21,6 +21,11 @@ private final class Speaker {
     private var device:AudioQueueRef?
     private(set) var route:PlaybackRoute?
     var active:Bool {device != nil}
+    var running:Bool {
+        guard let device else {return false}
+        var value:UInt32=0,size=UInt32(MemoryLayout<UInt32>.size)
+        return AudioQueueGetProperty(device,kAudioQueueProperty_IsRunning,&value,&size)==noErr && value != 0
+    }
     private func check(_ status:OSStatus)throws {
         if status != noErr {throw NSError(domain:NSOSStatusErrorDomain,code:Int(status))}
     }
@@ -94,14 +99,20 @@ final class PianoAudio {
     private lazy var engine=AVAudioEngine()
     private let speaker=Speaker()
     private var routeListener:AudioObjectPropertyListenerBlock?
+    private let routeChanges=PlaybackRoute.Changes()
     private func observeRoute() {
         guard routeListener==nil else {return}
         var address=PlaybackRoute.defaultAddress
         let listener:AudioObjectPropertyListenerBlock={ [weak self] _,_ in
-            guard let self, self.engine.isRunning, self.speaker.route?.target != PlaybackRoute.current else {return}
-            self.speaker.stop()
-            do {try self.speaker.start(self.engine)}
-            catch {self.engine.stop();self.outputLost?()}
+            guard let self else {return}
+            self.routeChanges.notify(on:self.queue){[weak self] in
+                guard let self,self.engine.isRunning,
+                      self.routeChanges.needsRestart(bound:self.speaker.route?.target,
+                                                     current:PlaybackRoute.current,running:self.speaker.running) else {return}
+                self.speaker.stop()
+                do {try self.speaker.start(self.engine)}
+                catch {self.engine.stop();self.outputLost?()}
+            }
         }
         if AudioObjectAddPropertyListenerBlock(PlaybackRoute.system,&address,queue,listener)==noErr {
             routeListener=listener

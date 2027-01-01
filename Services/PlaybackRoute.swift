@@ -8,6 +8,22 @@ import CoreAudio
 /// A private, non-persistent playback aggregate keeps the same destination.
 /// Never change the system default, volume, mute, sample rate or input device.
 final class PlaybackRoute {
+    // HAL can announce a temporary endpoint and restore the same default
+    // while AudioQueue still owns its device lock. Return from the listener
+    // before touching the queue and service only the last notification.
+    final class Changes {
+        private var pending:DispatchWorkItem?
+        func notify(on queue:DispatchQueue,settled:@escaping ()->Void) {
+            dispatchPrecondition(condition:.onQueue(queue))
+            pending?.cancel()
+            let work=DispatchWorkItem(block:settled)
+            pending=work
+            queue.asyncAfter(deadline:.now()+0.45,execute:work)
+        }
+        func needsRestart(bound:AudioObjectID?,current:AudioObjectID,running:@autoclosure ()->Bool)->Bool {
+            bound != current || !running()
+        }
+    }
     static let system=AudioObjectID(kAudioObjectSystemObject)
     static var defaultAddress:AudioObjectPropertyAddress {address(kAudioHardwarePropertyDefaultOutputDevice)}
     static func address(_ selector:AudioObjectPropertySelector,

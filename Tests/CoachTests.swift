@@ -3855,8 +3855,25 @@ import CoreMIDI
             p.pause()
         }
     }
+    static func checkOutputChanges() {
+        let queue=DispatchQueue(label:"Ivory.route-test")
+        let settled=DispatchSemaphore(value:0)
+        let changes=PlaybackRoute.Changes()
+        queue.sync {
+            changes.notify(on:queue){preconditionFailure("Reopened an intermediate device")}
+            changes.notify(on:queue){preconditionFailure("Reopened a withdrawn device")}
+            changes.notify(on:queue){settled.signal()}
+            precondition(settled.wait(timeout:.now()) == .timedOut)
+        }
+        precondition(settled.wait(timeout:.now()+3) == .success)
+        precondition(!changes.needsRestart(bound:12,current:12,running:true))
+        precondition(changes.needsRestart(bound:12,current:12,running:false))
+        precondition(changes.needsRestart(bound:12,current:34,running:true))
+        print("PASS coalesced audio route changes and inactive output recovery")
+    }
     @MainActor static func main() throws {
         setbuf(stdout,nil)
+        checkOutputChanges()
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
         do {try checkMIDIPractice();try checkMIDITrial(root);try checkInputBoundaries(root);try checkListeningReview(root)}
         catch {print("FAIL:",error);exit(1)}
