@@ -210,7 +210,7 @@ struct Report:View {
         }.buttonStyle(.borderedProminent).disabled(!lesson.ready)
     }
     private func playTime(_ plan:Coaching)->Double? {
-        let elapsed=lesson.replayProgress*lesson.playbackTrack.duration
+        let elapsed=lesson.playbackTrack.contentTime(lesson.replayProgress)
         if lesson.listening == .focus {return elapsed*plan.rate}
         if lesson.listening?.paired==true,let pair=lesson.comparison,
            lesson.hearingExample || timed {return (elapsed-pair.lead)*pair.speed}
@@ -450,7 +450,7 @@ private struct ListeningStrip:View {
         let tint:Color=model ? .champagne:.milk
         let clip=model ? pair.model:pair.player
         let duration=max(0.1,pair.player.length,pair.model.length)
-        let time=active ? lesson.replayProgress*lesson.playbackTrack.duration:nil
+        let time=active ? lesson.playbackTrack.contentTime(lesson.replayProgress):nil
         return Button{lesson.listen(active ? lesson.listening ?? kind:kind)} label:{
             HStack(spacing:12) {
                 HStack(spacing:6) {

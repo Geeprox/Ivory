@@ -115,4 +115,8 @@ extension Grand {
         guard !events.isEmpty,events.count<=16384 else {return false}
         return ivorySchedule(piano,events,Int32(events.count),rate,automatic ? 1:0)==1
     }
+    func scheduleComparison(_ events:[IvoryStep])->Bool {
+        guard !events.isEmpty,events.count<=16384 else {return false}
+        return ivoryScheduleComparison(piano,events,Int32(events.count))==1
+    }
 }

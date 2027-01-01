@@ -248,6 +248,26 @@ import CoreMIDI
                 if case .releaseBeforeLift=pair?.adjustment?.move {} else {check(false,"Lost isolated key correction")}
             }
         }
+        let takeover=lesson(.change,.tempo)
+        takeover.pause();takeover.pedalMode = .auto;takeover.rebuild();takeover.play()
+        let zero=takeover.beatClock-takeover.mark
+        takeover.midi.receive([0x90,60,79],stamp:zero+0.65)
+        takeover.tick(now:zero+0.89)
+        check(takeover.pedalLevel==127 && !takeover.directPedal,"No automatic pedal before MIDI takeover")
+        takeover.midi.receive([0xb0,64,127],stamp:zero+0.92)
+        var rest=[(Double,[UInt8])]()
+        for n in takeover.targets {
+            if n.id != 0 {rest.append((zero+n.start,[0x90,UInt8(n.pitch),76]))}
+            rest.append((zero+n.end,[0x80,UInt8(n.pitch),0]))
+        }
+        for (i,e) in takeover.pedalPlan.events.enumerated() where i>0 {
+            let time=i==2 ? takeover.cues[1].time+0.065:e.time
+            rest.append((zero+time,[0xb0,64,UInt8(e.level)]))
+        }
+        deliver(rest.sorted{$0.0<$1.0},to:takeover.midi)
+        takeover.tick(now:zero+takeover.upper+0.01)
+        check(takeover.pedalHits==10 && takeover.review.pedalCorrection?.exchange == .caught(20) && !takeover.studied,
+              "Same-depth takeover hid the player's immediate re-press")
         guard failures.isEmpty else {throw ImportError.bad("MIDI practice failed \(failures.count) checks")}
         print("PASS MIDI practice follows the packet clock, extra notes, pedal takeover and the independent exam")
     }
@@ -1606,6 +1626,40 @@ import CoreMIDI
         let wet=student(.steps,.tempo)
         play(wet,short:1,pedal:true)
         guard wet.comparison?.finding==nil else {throw ImportError.bad("Finger lift through sustain described as silence")}
+        // Imported melody with a written pedal release. Send both attempts
+        // through CoreMIDI instead of injecting a damper into a dry lesson.
+        let manualLine=student(.steps,.tempo)
+        manualLine.pause()
+        let arrival=manualLine.cues[2].time
+        let press=manualLine.cues[1].time+0.10
+        manualLine.song.study=nil
+        manualLine.song.pedalEvents=[PedalEvent(time:press,down:true),PedalEvent(time:arrival-0.22,down:false)]
+        manualLine.pedalMode = .manual
+        manualLine.rebuild();manualLine.play()
+        for offset in [0.22,0.06] {
+            let origin=manualLine.beatClock-manualLine.mark
+            var packets:[(Double,[UInt8])]=[(origin+press,[0xb0,64,127]),(origin+arrival-offset,[0xb0,64,0])]
+            for i in manualLine.segment?.span ?? manualLine.cues.indices {
+                for n in manualLine.cues[i].notes {
+                    packets.append((origin+n.start,[0x90,UInt8(n.pitch),71]))
+                    packets.append((origin+n.end-(i==1 ? 0.29:0),[0x80,UInt8(n.pitch),0]))
+                }
+            }
+            deliver(packets.sorted{$0.0<$1.0},to:manualLine.midi)
+            manualLine.tick(now:origin+manualLine.upper+0.01)
+            guard manualLine.pedalHits==2,manualLine.pedalMisses==0,
+                  let target=manualLine.comparison?.finding,target.kind == .link,!target.reached else {
+                throw ImportError.bad("Pedal hid a real MIDI key gap at \(offset), hits \(manualLine.pedalHits), misses \(manualLine.pedalMisses)")
+            }
+            if offset==0.22 {manualLine.polishPhrase()}
+            else {
+                guard target.measured==target.previous,target.title.contains("踏板接住"),
+                      manualLine.comparison?.adjustment==nil else {
+                    throw ImportError.bad("Repeated gap treated as corrected by delayed CC64")
+                }
+            }
+        }
+        print("PASS MIDI recorded legato retry separates the key release from the pedal release")
         let breath=student(.rest,.tempo)
         play(breath,hold:1)
         guard let rest=breath.comparison,rest.finding?.kind == .breath else {throw ImportError.bad("Lost the written rest")}
@@ -1746,20 +1800,100 @@ import CoreMIDI
         print("PASS paired review: contour, repeat and return, pedal carry and bleed, release, rest, half-speed extra key, interruption, microphone, stop and direct A/B")
     }
 
+    // Keep the actual room unit running between A and B. This graph has
+    // no hardware input or output, even on a Mac with a duplex device.
+    static func checkRoomComparison(_ pair:PerformancePair,_ grand:Grand,until firstEdit:Int,output:URL)throws {
+        let engine=AVAudioEngine(),room=AVAudioUnitReverb(),music=AVAudioMixerNode()
+        try engine.enableManualRenderingMode(.offline,format:Grand.format,maximumFrameCount:512)
+        PianoAudio.connectRoom(engine,music:music,room:room,mix:Room.night.mix)
+        engine.mainMixerNode.outputVolume=0.76
+        var format=Grand.format.settings
+        format[AVLinearPCMIsNonInterleaved]=false
+        let file=try AVAudioFile(forWriting:output,settings:format)
+        let source=grand.source()
+        engine.attach(source);engine.connect(source,to:music,format:Grand.format)
+        try engine.start()
+        defer {engine.stop()}
+        guard let buffer=AVAudioPCMBuffer(pcmFormat:Grand.format,frameCapacity:256),
+              let pcm=buffer.floatChannelData else {throw ImportError.bad("Missing room output")}
+        let lead=Int(IvoryComparisonLead)
+        var first=[Float](),power=0.0,error=0.0,quiet=0.0
+        for (pass,clip) in [pair.player,pair.model].enumerated() {
+            guard PianoAudio.beginComparison(clip.steps,on:grand,room:room) else {throw ImportError.bad("Room replay schedule")}
+            let frames=Int((clip.length+0.78)*44100)+lead
+            for at in stride(from:0,to:frames,by:256) {
+                let size=min(frames-at,256)
+                guard try engine.renderOffline(AVAudioFrameCount(size),to:buffer) == .success,
+                      buffer.frameLength==size else {throw ImportError.bad("Incomplete room replay")}
+                try file.write(from:buffer)
+                for i in 0..<size where (lead..<(lead+firstEdit)).contains(at+i) {
+                    for channel in 0..<2 {
+                        let value=pcm[channel][i]
+                        if pass==0 {first.append(value);power+=Double(value*value)}
+                        else {
+                            let diff=value-first[2*(at+i-lead)+channel]
+                            error+=Double(diff*diff)
+                            if at+i-lead<2205 {quiet+=Double(value*value)}
+                        }
+                    }
+                }
+            }
+        }
+        let residual=10*log10(max(1e-18,error)/power)
+        let carry=10*log10(max(1e-18,quiet)/4410)
+        print("Room A/B",output.lastPathComponent,"prefix residual dB",residual,"mix",room.wetDryMix,"opening rms dBFS",carry)
+        guard first.count==firstEdit*2,power>1,room.wetDryMix==Room.night.mix,residual < -70,carry < -85 else {
+            throw ImportError.bad("Reverberation carried into the next example")
+        }
+    }
+
     static func renderPair(_ pair:PerformancePair,_ root:URL,_ name:String)throws {
         guard let grand=Grand.select(.modelB),grand.bank == .modelB else {throw ImportError.bad("Missing Model B")}
         var format=Grand.format.settings
         format[AVLinearPCMIsNonInterleaved]=false
         let file=try AVAudioFile(forWriting:root.appendingPathComponent(name+".wav"),settings:format)
         var levels=[Double](),contrasts=[Double]()
+        // Keep the established chord and phrase renders as independent
+        // regression fixtures for ordinary playback. For single edits,
+        // test the actual A/B path, across irregular callback sizes.
+        let isolated=pair.adjustment != nil
+        let difference=zip(pair.player.steps,pair.model.steps).first {a,b in
+            a.frame != b.frame || a.id != b.id || a.velocity != b.velocity
+        }.map{Int(min($0.frame,$1.frame))}
+        var original=[Float]()
         for clip in [pair.player,pair.model] {
-            ivoryReset(grand.piano)
             let count=Int((clip.length+0.78)*44100)
-            guard grand.schedule(clip.steps,rate:1,automatic:true),
-                  let pcm=AVAudioPCMBuffer(pcmFormat:Grand.format,frameCapacity:AVAudioFrameCount(count)),
+            guard let pcm=AVAudioPCMBuffer(pcmFormat:Grand.format,frameCapacity:AVAudioFrameCount(count)),
                   let samples=pcm.floatChannelData else {throw ImportError.bad("Offline comparison")}
             pcm.frameLength=pcm.frameCapacity
-            ivoryRender(grand.piano,samples[0],samples[1],Int32(count))
+            if isolated {
+                guard let difference,difference>0,difference<count,
+                      grand.scheduleComparison(clip.steps) else {throw ImportError.bad("Missing isolated edit")}
+                let lead=Int(IvoryComparisonLead),first=min(512,count)
+                let track=ReviewTrack(clip:clip.steps,scheduled:true)
+                guard abs(track.contentTime(1)*44100-Double(count))<1,
+                      abs(track.contentTime(0.03/track.duration))<1e-9,
+                      abs(track.contentTime(0.53/track.duration)-0.5)<1e-9 else {throw ImportError.bad("Comparison clock drift")}
+                var left=[Float](repeating:0,count:lead+first),right=left
+                ivoryRender(grand.piano,&left,&right,Int32(lead+first))
+                for i in 0..<first {samples[0][i]=left[lead+i];samples[1][i]=right[lead+i]}
+                var at=first
+                while at<count {
+                    let size=min(count-at,original.isEmpty ? 256:511)
+                    ivoryRender(grand.piano,samples[0]+at,samples[1]+at,Int32(size));at+=size
+                }
+                let prefix=(0..<2).flatMap{Array(UnsafeBufferPointer(start:samples[$0],count:difference))}
+                if original.isEmpty {original=prefix}
+                else {
+                    let delta=zip(original,prefix).reduce(Float(0)){max($0,abs($1.0-$1.1))}
+                    print("Listening prefix",name,difference,"frames, peak delta",delta)
+                    guard delta<1e-7 else {throw ImportError.bad("Another sound leaked into the A/B prefix")}
+                }
+            } else {
+                ivoryReset(grand.piano)
+                guard grand.schedule(clip.steps,rate:1,automatic:true) else {throw ImportError.bad("Offline schedule")}
+                ivoryRender(grand.piano,samples[0],samples[1],Int32(count))
+            }
             var energy=0.0,peak:Float=0
             for i in 0..<count {
                 for c in 0..<2 {
@@ -1810,6 +1944,9 @@ import CoreMIDI
             try file.write(from:pcm)
         }
         print("Model B A/B",name,levels,"local contrast dB",contrasts)
+        if isolated,let difference {
+            try checkRoomComparison(pair,grand,until:difference,output:root.appendingPathComponent(name+"-room.wav"))
+        }
         if case .pedal=pair.adjustment?.move {
             guard contrasts[0]-contrasts[1]>3,abs(20*log10(levels[0]/levels[1]))<1 else {
                 throw ImportError.bad("Old pedal partials survived the change, or total volume shifted")

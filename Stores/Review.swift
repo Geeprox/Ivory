@@ -195,9 +195,8 @@ extension Lesson {
     private func startClip(_ clip:PerformancePair.Clip) {
         // Finish the first release before resetting the voices. A stale CC64
         // or a very long sample tail must not colour the second interpretation.
-        audio.silence()
         replayCursor=0;replayProgress=0
-        let scheduled=audio.schedule(clip.steps,rate:1,automatic:true)
+        let scheduled=audio.scheduleComparison(clip.steps)
         playbackTrack=ReviewTrack(clip:clip.steps,scheduled:scheduled)
     }
 

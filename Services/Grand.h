@@ -6,6 +6,8 @@ typedef struct IvoryPiano IvoryPiano;
 // At 44.1 kHz, a damper must close for this long before a new pedal
 // press can no longer catch the released string.
 enum { IvoryRecatchFrames = 2205 };
+// Only between listening examples, before frame zero of each clip.
+enum { IvoryComparisonLead = 1323 };
 IvoryPiano *ivoryCreate(void);
 int ivoryBuildStrings(IvoryPiano *);
 void ivoryPrepare(IvoryPiano *,double sourceA4);
@@ -35,6 +37,7 @@ typedef struct {
 } IvoryStep;
 void ivoryAdvanceRelease(IvoryStep *,int level,int frames);
 int ivorySchedule(IvoryPiano *,const IvoryStep *,int count,double speed,int automatic);
+int ivoryScheduleComparison(IvoryPiano *,const IvoryStep *,int count);
 int ivoryRetime(IvoryPiano *,const IvoryStep *,int count,double speed);
 void ivorySpeed(IvoryPiano *,double speed);
 void ivoryAutomatic(IvoryPiano *,int automatic);

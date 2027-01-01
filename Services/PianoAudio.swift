@@ -145,14 +145,17 @@ final class PianoAudio {
         dispatchPrecondition(condition:.onQueue(queue))
         guard !connected else {return}
         try engine.enableManualRenderingMode(.realtime,format:Grand.format,maximumFrameCount:512)
+        Self.connectRoom(engine,music:music,room:room,mix:roomMix)
+        engine.mainMixerNode.outputVolume=volume
+        connected=true
+    }
+    static func connectRoom(_ engine:AVAudioEngine,music:AVAudioMixerNode,room:AVAudioUnitReverb,mix:Float) {
         engine.attach(music)
         engine.attach(room)
         room.loadFactoryPreset(.mediumHall)
-        room.wetDryMix=roomMix
+        room.wetDryMix=mix
         engine.connect(music,to:room,format:nil)
         engine.connect(room,to:engine.mainMixerNode,format:nil)
-        engine.mainMixerNode.outputVolume=volume
-        connected=true
     }
     func configure(_ score:Score,bank:PianoBank = .automatic,completion:@escaping ([Int:String],String?,Bool,PianoBank?)->Void) {
         queue.async { [self] in
@@ -269,6 +272,19 @@ final class PianoAudio {
             guard let grand,connected else {return false}
             return engine.isRunning && grand.schedule(events,rate:rate,automatic:automatic)
         }
+    }
+    func scheduleComparison(_ events:[IvoryStep])->Bool {
+        queue.sync {
+            stopAll()
+            guard let grand,connected,engine.isRunning else {return false}
+            return Self.beginComparison(events,on:grand,room:room)
+        }
+    }
+    static func beginComparison(_ events:[IvoryStep],on grand:Grand,room:AVAudioUnitReverb)->Bool {
+        // The preceding clip has had its full release. Drop only the
+        // shared hall's memory, leaving its preset and mix untouched.
+        room.reset()
+        return grand.scheduleComparison(events)
     }
     func speed(_ rate:Double) {
         queue.async { [self] in if let grand {ivorySpeed(grand.piano,rate)} }

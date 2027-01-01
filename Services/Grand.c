@@ -6,7 +6,7 @@
 
 // One producer (PianoAudio's serial queue) and one consumer (the Core Audio
 // render thread). The render path never allocates, takes locks or calls Swift.
-enum { voices=96, bankSize=480, capacity=4096, board=5, modes=board+88, maxSteps=16384 };
+enum { voices=96, bankSize=480, capacity=4096, board=5, modes=board+88, maxSteps=16384, actionSeed=281511 };
 typedef struct {float c,s,x,y,pan,loss;} Resonance;
 typedef struct { int root,layer,pedalled,frames; int16_t *pcm; float trim,alignment,fall,late; } Sample;
 typedef struct {
@@ -23,7 +23,7 @@ typedef struct {
 typedef struct {
     int kind,id,pitch,velocity,elapsed,keyReleased,attackPedal;
     float connection;
-    int ticket,returnFrames,singingFrames,bassOverlapFrame;
+    int ticket,returnFrames,singingFrames,bassOverlapFrame,comparison;
     float attackTrim, partialPole, bassDepth;
     IvoryRelease release;
 } Event;
@@ -46,7 +46,7 @@ struct IvoryPiano {
 IvoryPiano *ivoryCreate(void) {
     IvoryPiano *p=calloc(1,sizeof(IvoryPiano));
     if(!p)return NULL;
-    p->seed=281511;
+    p->seed=actionSeed;
     p->tuning=1.;
     p->current=-1;
     // Short, wide soundboard modes and longer, narrow speaking strings.
@@ -293,7 +293,7 @@ static int post(IvoryPiano *p,Event e) {
 static void voiceAttacks(const IvoryPiano *,IvoryStep *,int,double,int);
 // Single producer. A positive ticket can be superseded until the renderer
 // claims it (-1). A ticket outlives every older event still in the ring.
-static int enqueueTimeline(IvoryPiano *p,const IvoryStep *steps,int count,double speed,int automatic,int retime) {
+static int enqueueTimeline(IvoryPiano *p,const IvoryStep *steps,int count,double speed,int automatic,int retime,int comparison) {
     if(!steps || count<=0 || count>maxSteps || !(speed>=.05 && speed<=5))return 0;
     for(int i=0;i<count;i++) if(steps[i].frame<0 || (i && steps[i].frame<steps[i-1].frame))return 0;
     int ticket=1+(int)(atomic_load_explicit(&p->write,memory_order_relaxed)%(capacity*2));
@@ -305,7 +305,8 @@ static int enqueueTimeline(IvoryPiano *p,const IvoryStep *steps,int count,double
         if(prior<0 || !atomic_compare_exchange_strong(&p->owner[i],&prior,ticket))continue;
         memcpy(p->timeline[i],steps,count*sizeof(IvoryStep));
         voiceAttacks(p,p->timeline[i],count,speed,automatic);
-        Event replacement={.kind=retime?11:7,.id=i,.pitch=count,.velocity=(int)round(speed*100000)*(automatic?1:-1),.ticket=ticket};
+        Event replacement={.kind=retime?11:7,.id=i,.pitch=count,.velocity=(int)round(speed*100000)*(automatic?1:-1),
+                           .ticket=ticket,.comparison=comparison};
         if(post(p,replacement))return 1;
         atomic_store(&p->owner[i],0);
         return 0;
@@ -313,10 +314,13 @@ static int enqueueTimeline(IvoryPiano *p,const IvoryStep *steps,int count,double
     return 0;
 }
 int ivorySchedule(IvoryPiano *p,const IvoryStep *steps,int count,double speed,int automatic) {
-    return enqueueTimeline(p,steps,count,speed,automatic,0);
+    return enqueueTimeline(p,steps,count,speed,automatic,0,0);
+}
+int ivoryScheduleComparison(IvoryPiano *p,const IvoryStep *steps,int count) {
+    return enqueueTimeline(p,steps,count,1,1,0,1);
 }
 int ivoryRetime(IvoryPiano *p,const IvoryStep *steps,int count,double speed) {
-    return enqueueTimeline(p,steps,count,speed,1,1);
+    return enqueueTimeline(p,steps,count,speed,1,1,0);
 }
 void ivorySpeed(IvoryPiano *p,double speed){if(speed>=.05 && speed<=5)post(p,(Event){8,0,0,(int)round(speed*100000)});}
 void ivoryAutomatic(IvoryPiano *p,int automatic){post(p,(Event){9,0,0,automatic});}
@@ -384,7 +388,11 @@ static void dispatch(IvoryPiano *p,Event e) {
         p->current=-1;
         if(e.kind==7){
             if(!atomic_compare_exchange_strong(&p->owner[e.id],&e.ticket,-1))return;
-            p->clock=0;p->cursor=0;p->current=e.id;p->countSteps=e.pitch;
+            // Only a claimed A/B clip owns the transition. Let the previous
+            // voices take the normal soft stop before starting its clock.
+            if(e.comparison)dispatch(p,(Event){4});
+            p->clock=e.comparison ? -IvoryComparisonLead:0;
+            p->cursor=0;p->current=e.id;p->countSteps=e.pitch;
             p->speed=abs(e.velocity)/100000.;p->automatic=e.velocity>0;return;
         }
         if(e.kind==10){
@@ -1023,6 +1031,19 @@ void ivoryRender(IvoryPiano *p,float *l,float *r,int frames) {
     while(pos<frames){
         int size=frames-pos;
         if(p->current>=0 && p->cursor<p->countSteps){
+            if(p->clock<0){
+                if(size > -p->clock)size=(int)-p->clock;
+                renderSpan(p,l+pos,r+pos,size);
+                pos+=size;p->clock+=size;
+                if(p->clock==0){
+                    // Reset only between examples, never at normal score
+                    // boundaries. Identical strokes now get identical noise.
+                    for(int i=0;i<voices;i++)if(p->active[i].stopped)p->active[i].sample=NULL;
+                    for(int i=0;i<modes;i++)p->strings[i].x=p->strings[i].y=0;
+                    p->seed=actionSeed;
+                }
+                continue;
+            }
             IvoryStep step=p->timeline[p->current][p->cursor];
             double remaining=(step.frame-p->clock)/p->speed;
             if(remaining<.5) {

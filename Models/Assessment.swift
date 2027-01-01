@@ -317,12 +317,15 @@ enum Listen:String {
 struct ReviewTrack {
     let events:[PerformanceEvent]
     let duration:Double
+    private var lead=0.0
+    func contentTime(_ progress:Double)->Double {max(0,progress*duration-lead)}
     init(scheduled:Double) {
         events=[]
         duration=scheduled+0.85
     }
     init(clip:[IvoryStep],scheduled:Bool) {
-        duration=Double(clip.last?.frame ?? 0)/44100+0.78
+        lead=scheduled ? Double(IvoryComparisonLead)/44100:0
+        duration=Double(clip.last?.frame ?? 0)/44100+0.78+lead
         events=scheduled ? []:clip.map {
             PerformanceEvent(time:Double($0.frame)/44100,pitch:$0.id<0 ? nil:Int($0.pitch),value:Int($0.velocity))
         }
