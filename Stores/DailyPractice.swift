@@ -51,7 +51,9 @@ extension Lesson {
                 record(.harmony,review.steady || review.comparedDynamics)
             }
         }
-        if pedalMode == .manual && pedalMisses+pedalHits>0 {record(.pedal,pedalMisses==0)}
+        if pedalMode == .manual && pedalMisses+pedalHits>0 {
+            record(.pedal,pedalMisses==0 && review.pedalCorrection==nil)
+        }
         profile.save(store)
     }
 

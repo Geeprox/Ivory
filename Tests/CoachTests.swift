@@ -210,7 +210,8 @@ import CoreMIDI
             check(app.pedalHits==(hold ? 3:1) && app.pedalMisses==(hold ? 0:2) &&
                   app.results.pedalErrors.allSatisfy{$0.detail.contains("按住")},"A delayed retake lost its timing or key hold")
         }
-        for controller:UInt8 in [64,123,120] {
+        // A quick re-press can hit every CC64 target and still catch the old string.
+        for (controller,press) in [(UInt8(64),230),(64,65),(64,105),(123,230),(120,230)] {
             let app=lesson(.change,.memory)
             let start=app.beatClock-app.mark
             var input=[(Double,[UInt8])]()
@@ -219,7 +220,8 @@ import CoreMIDI
                 input.append((n.end,[0x80,UInt8(n.pitch),0]))
             }
             for (i,event) in app.pedalPlan.events.enumerated() {
-                input.append((event.time,[0xb0,i==9 ? controller:64,UInt8(event.level)]))
+                let time=i==2 ? app.cues[1].time+Double(press)/1000:event.time
+                input.append((time,[0xb0,i==9 ? controller:64,UInt8(event.level)]))
             }
             let packets=input.sorted{$0.0<$1.0}.map{(start+$0.0,$0.1)}
             deliver(packets,to:app.midi)
@@ -228,8 +230,11 @@ import CoreMIDI
                   "Native MIDI packet conversion lost notes, timestamps or velocity")
             app.tick(now:start+app.upper+0.01)
             let passed=app.independentStudies.contains(Study.change.id)
-            print("MIDI final lift CC",controller,"pedal hits",app.pedalHits,"independent",passed)
-            check(app.pedalHits==(controller==64 ? 10:9) && passed==(controller==64),"Pedal exam confused a reset with a lift")
+            let clean=controller==64 && press != 65
+            print("MIDI final lift CC",controller,"release ms",press-45,"pedal hits",app.pedalHits,"independent",passed)
+            check(app.pedalHits==(controller==64 ? 10:9) && passed==clean &&
+                  app.completed.contains(Study.change.id)==clean && app.review.steady==clean,
+                  "Pedal exam credited a recatch or a reset, or missed a clean lift")
         }
         guard failures.isEmpty else {throw ImportError.bad("MIDI practice failed \(failures.count) checks")}
         print("PASS MIDI practice follows the packet clock, extra notes, pedal takeover and the independent exam")
@@ -1573,14 +1578,33 @@ import CoreMIDI
         let dry=student(.steps,.tempo)
         play(dry,short:1)
         guard let linked=dry.comparison,linked.finding?.kind == .link else {throw ImportError.bad("Gap not heard")}
+        try picture(dry,"touch-link")
+        dry.polishPhrase()
+        play(dry,short:1,pedal:true)
+        guard let covered=dry.comparison?.finding,covered.kind == .link,
+              covered.previous==covered.measured,!covered.reached,dry.comparison?.next?.returning==false else {
+            throw ImportError.bad("Sustain hid the same short finger release on retry")
+        }
         let wet=student(.steps,.tempo)
         play(wet,short:1,pedal:true)
         guard wet.comparison?.finding==nil else {throw ImportError.bad("Finger lift through sustain described as silence")}
         let breath=student(.rest,.tempo)
         play(breath,hold:1)
-        guard breath.comparison?.finding?.kind == .breath else {throw ImportError.bad("Lost the written rest")}
+        guard let rest=breath.comparison,rest.finding?.kind == .breath else {throw ImportError.bad("Lost the written rest")}
         func keys(_ clip:PerformancePair.Clip)->[[Int32]] {
             clip.steps.filter{$0.id>=0}.map{[$0.frame,$0.pitch,$0.velocity]}
+        }
+        func foot(_ clip:PerformancePair.Clip)->[[Int32]] {
+            clip.steps.filter{$0.id<0}.map{[$0.frame,$0.velocity]}
+        }
+        for pair in [linked,rest] {
+            var a=keys(pair.player),b=keys(pair.model)
+            let common=Set(a).intersection(b)
+            a.removeAll(where:common.contains);b.removeAll(where:common.contains)
+            guard case .release=pair.adjustment?.move,pair.landmark != nil,
+                  a.count==1,b.count==1,a[0][1]==b[0][1],a[0][2]==0,b[0][2]==0,
+                  (a[0][0]<b[0][0])==(pair.finding?.kind == .link),
+                  foot(pair.player)==foot(pair.model) else {throw ImportError.bad("Changed more than one key release")}
         }
         let change=student(.change,.tempo)
         play(change,manual:true,change:(0.21,0.31))
@@ -1591,12 +1615,31 @@ import CoreMIDI
         let tooFast=change.comparison?.finding
         print("Pedal lesson, key stream unchanged",keys(late.player)==keys(late.model),
               "20 ms caught old note, accepted",tooFast?.reached as Any)
-        guard tooFast?.kind == .pedal,tooFast?.reached==false,
+        guard let quick=change.comparison,tooFast?.exchange == .caught(20),tooFast?.reached==false,
               change.comparison?.next?.returning==false else {throw ImportError.bad("Cleared old harmony after only 20 ms")}
-        guard keys(late.player)==keys(late.model) else {throw ImportError.bad("Pedal example changed the player's notes")}
+        try picture(change,"pedal-catch")
+        for pair in [late,quick] {
+            let a=foot(pair.player),b=foot(pair.model)
+            guard case .pedal=pair.adjustment?.move,let at=pair.landmark,
+                  keys(pair.player)==keys(pair.model),a.count==b.count,a.count>2,
+                  a[0]==b[0],a.dropFirst(3)==b.dropFirst(3),a.map({$0[1]})==b.map({$0[1]}),
+                  abs(Double(b[1][0])/44100-at-0.045)<0.00003,
+                  abs(Double(b[2][0])/44100-at-(pair.finding?.exchange == .caught(20) ? 0.23:0.31))<0.00003 else {
+                throw ImportError.bad("Pedal example changed the player's notes or another controller")
+            }
+        }
+        try renderPair(quick,root,"pedal")
         change.polishPhrase()
         play(change,manual:true)
-        guard change.comparison?.finding?.reached==true else {throw ImportError.bad("Clean pedal change rejected")}
+        guard change.comparison?.finding?.reached==true,change.comparison?.next?.returning==true else {
+            throw ImportError.bad("Clean pedal change rejected")
+        }
+        change.polishPhrase()
+        play(change,manual:true,change:(0.21,0.31))
+        guard let again=change.comparison?.finding,again.returned,!again.reached,again.exchange == .late(210),
+              !change.review.steady,change.comparison?.next?.returning==false else {
+            throw ImportError.bad("Missed relapse on the return to the whole pedal lesson")
+        }
         let early=student(.change,.tempo)
         play(early,manual:true,change:(-0.26,0.23))
         guard let lifted=early.comparison,lifted.finding?.kind == .pedal,lifted.finding?.reached==false,
@@ -1673,7 +1716,26 @@ import CoreMIDI
                 }
                 return max(1e-16,sum/Double(hi-lo))
             }
-            if !pair.lighterLeft.isEmpty {
+            if case .pedal=pair.adjustment?.move,let at=pair.landmark {
+                // C4 should decay under the next D4. Project the first
+                // three C4 partials rather than comparing overall volume.
+                let lo=Int(((at+0.30)*44100).rounded()),n=Int(0.34*44100)
+                guard lo+n<=count else {throw ImportError.bad("Truncated pedal exchange")}
+                var partials=0.0
+                for h in 1...3 {
+                    let omega=2*Double.pi*261.6256*Double(h)/44100
+                    for c in 0..<2 {
+                        var re=0.0,im=0.0
+                        for i in 0..<n {
+                            let window=0.5-0.5*cos(2*Double.pi*Double(i)/Double(n-1))
+                            let x=Double(samples[c][lo+i])*window/Double(n)
+                            re+=x*cos(omega*Double(i));im+=x*sin(omega*Double(i))
+                        }
+                        partials+=re*re+im*im
+                    }
+                }
+                contrasts.append(10*log10(max(1e-16,partials)))
+            } else if !pair.lighterLeft.isEmpty {
                 guard let opening=clip.strokes.first(where:{$0.pitch==48}) else {throw ImportError.bad("Missing chord bass")}
                 contrasts.append(10*log10(power(opening.start,0.22)))
             } else if !pair.contour.isEmpty {
@@ -1686,6 +1748,12 @@ import CoreMIDI
             try file.write(from:pcm)
         }
         print("Model B A/B",name,levels,"local contrast dB",contrasts)
+        if case .pedal=pair.adjustment?.move {
+            guard contrasts[0]-contrasts[1]>3,abs(20*log10(levels[0]/levels[1]))<1 else {
+                throw ImportError.bad("Old pedal partials survived the change, or total volume shifted")
+            }
+            return
+        }
         if !pair.lighterLeft.isEmpty {
             guard contrasts[0]-contrasts[1]>1 else {throw ImportError.bad("Chord comparison did not soften the opening")}
             return

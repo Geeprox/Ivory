@@ -81,6 +81,14 @@ extension Lesson {
         if song.study?.usesPedal == true && route==nil {
             let expected=max(0,pedalPlan.nextIndex(upper.nextDown)-firstPedalAction(lower))
             if pedalMode != .manual || pedalMisses>0 || pedalHits != expected {review.steady=false}
+            // The hit counter checks each edge separately. Two on-time
+            // edges can still leave the damper open across the new attack.
+            if finished,directPedal,mode == .tempo || mode == .memory,
+               song.study == .change || song.study == .recital,
+               let finding=expressionReader.read(review),finding.kind == .pedal {
+                review.pedalCorrection=finding
+                review.steady=false
+            }
         }
         if finished {
             if compare {

@@ -36,6 +36,7 @@ struct Report:View {
         if take.hits+take.wrong==0 {return "还没收到按键"}
         if !take.mistimed.isEmpty {return "跟着拍子再弹一遍"}
         if take.wrong+take.missed>0 {return "再听一遍这几个音"}
+        if let correction=review.pedalCorrection {return correction.feedback}
         if lesson.pedalMisses>0 {return "把落键和换踏连起来"}
         if lesson.isRecital {
             if !lesson.eligibleTake {return "从头再来，试着一口气弹完"}
@@ -284,7 +285,11 @@ struct Report:View {
             if let ms=take.meanError {figure("命中音平均偏差","\(ms) ms")}
             if let ms=review.maxSync {figure("双手最大时差","\(ms) ms")}
             if let ms=review.maxGap {figure("最大断开或重叠","\(ms) ms")}
-            if lesson.pedalHits+lesson.pedalMisses>0 {figure("踏板对 / 错","\(lesson.pedalHits) / \(lesson.pedalMisses)")}
+            if let correction=review.pedalCorrection {
+                figure("换踏再练","第 \(correction.target+1) 组")
+            } else if lesson.pedalHits+lesson.pedalMisses>0 {
+                figure("踏板对 / 错","\(lesson.pedalHits) / \(lesson.pedalMisses)")
+            }
         }
     }
     private func figure(_ label:String,_ number:String)->some View {
@@ -410,11 +415,19 @@ struct Report:View {
 }
 
 private extension PerformancePair {
+    var focusPedal:Bool {
+        if case .pedal=adjustment?.move {return true}
+        return false
+    }
     var modelTitle:String {
+        if focusPedal {return "换踏示范"}
+        if adjustment != nil {return finding?.kind == .breath ? "留出休止":"连奏示范"}
         if !lighterLeft.isEmpty {return "左手收轻"}
         return contour.isEmpty ? "示范":"力度示范"
     }
     var guidance:String {
+        if focusPedal {return "第二遍只调整这次换踏，保留你弹的每一次触键和松键。"}
+        if adjustment != nil {return "第二遍只改前一个音的松键时间，落键、力度和踏板都不变。"}
         if !lighterLeft.isEmpty {return "第二遍只收轻左手，右手、节奏和踏板都照你刚才弹的。"}
         if !contour.isEmpty {return "先听原来的一遍，再听相同节奏、伴奏和踏板下的旋律强弱变化。"}
         return "先听自己的按键，再听 Ivory 用同一音色演奏的示范。示范参考钢琴家的演奏统计。"
@@ -442,7 +455,7 @@ private struct ListeningStrip:View {
                 HStack(spacing:6) {
                     Image(systemName:active ? "stop.fill":"play.fill").font(.system(size:9))
                     Text(label).font(.callout.weight(.medium))
-                }.frame(width:pair.contour.isEmpty ? 62:74,alignment:.leading).foregroundStyle(tint)
+                }.frame(width:label.count>3 || pair.modelTitle.count>3 ? 76:62,alignment:.leading).foregroundStyle(tint)
                 Canvas {context,size in
                     if !pair.contour.isEmpty {
                         drawContour(&context,size:size,model:model,time:time,tint:tint)
@@ -453,9 +466,16 @@ private struct ListeningStrip:View {
                         let x=bar.start*scale
                         let lit=time.map{bar.start<=$0 && $0<bar.end} ?? false
                         let foot=bar.pitch==nil
-                        let height=foot ? 2:max(2,min(24,(CGFloat(bar.level)-30)/2.6))
-                        let box=CGRect(x:x,y:foot ? 29:26-height,width:max(1.5,(bar.end-bar.start)*scale-(foot ? 0:1.4)),height:height)
-                        context.fill(Path(roundedRect:box,cornerRadius:2),with:.color(tint.opacity(lit ? 1:foot ? 0.5:0.66)))
+                        let height:CGFloat=foot ? (bar.level<64 ? 1:pair.focusPedal ? 4:2):max(2,min(24,(CGFloat(bar.level)-30)/2.6))
+                        let width=max(foot ? 0.5:1.5,(bar.end-bar.start)*scale-(foot ? 0:1.4))
+                        let box=CGRect(x:x,y:foot ? 32-height:25-height,width:width,height:height)
+                        let opacity=pair.focusPedal ? (foot ? 0.92:0.36):(foot ? 0.5:0.66)
+                        context.fill(Path(roundedRect:box,cornerRadius:2),with:.color(tint.opacity(lit ? 1:opacity)))
+                    }
+                    if let at=pair.landmark {
+                        let x=at*scale
+                        context.fill(Path(CGRect(x:x-0.5,y:3,width:1,height:29)),with:.color(tint.opacity(0.8)))
+                        context.fill(Path(ellipseIn:CGRect(x:x-2.5,y:0,width:5,height:5)),with:.color(tint))
                     }
                     if let time,time<clip.length {
                         context.fill(Path(CGRect(x:time*scale,y:0,width:1.5,height:32)),with:.color(.white))
@@ -464,7 +484,8 @@ private struct ListeningStrip:View {
             }.contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!lesson.ready)
             .accessibilityLabel((active ? "停止":"播放")+label)
-            .help(pair.contour.isEmpty ? "横条越长，按键越久。横条越高，触键越重。下方细线表示右踏板。":"只看旋律。圆点越高，触键越重。")
+            .help(pair.landmark != nil ? "竖线是新音落键，底线是右踏板。"+pair.guidance:
+                pair.contour.isEmpty ? "横条越长，按键越久。横条越高，触键越重。下方细线表示右踏板。":"只看旋律。圆点越高，触键越重。")
     }
     private func drawContour(_ context:inout GraphicsContext,size:CGSize,model:Bool,time:Double?,tint:Color) {
         let marks=pair.contour

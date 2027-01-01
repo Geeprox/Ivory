@@ -154,6 +154,7 @@ struct Review {
     }
     var points=[Point]()
     var expressionTip:String?
+    var pedalCorrection:Expression?
     var maxSync:Int?
     var maxGap:Int?
     var longestTransfer=0

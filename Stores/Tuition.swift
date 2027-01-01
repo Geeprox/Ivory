@@ -162,7 +162,8 @@ extension Lesson {
               study != .harmonize || (bassStudy?.study == study && hasTwoHands),
               mode != .show,!loop,part == .both,results.wrong==0,results.missed==0,
               results.hits==song.notes.count else {return false}
-        return !study.usesPedal || (pedalMode == .manual && pedalMisses==0 && pedalHits==pedalPlan.events.count)
+        return !study.usesPedal || (pedalMode == .manual && pedalMisses==0 &&
+            pedalHits==pedalPlan.events.count && review.pedalCorrection==nil)
     }
     func finishStudy() {
         guard testItem==nil else {return}

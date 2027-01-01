@@ -82,6 +82,12 @@ extension Lesson {
 
     // Resolve this once at the end of the take. Never rebuild a performance
     // or look through the entire song during a SwiftUI progress update.
+    var expressionReader:ExpressionReader {
+        ExpressionReader(take:results,pedal:pedalMode == .off ? PedalPlan():pedalPlan,rate:rate,study:song.study,
+            melody:song.melodyTrack,single:part != .both || !hasTwoHands,
+            manual:directPedal,example:voiced)
+    }
+
     func prepareComparison(_ retry:ExpressionRetry?=nil) {
         comparison=nil
         guard review.finished,!review.missingBalance,!results.interrupted,!results.acoustic,!original,
@@ -94,13 +100,12 @@ extension Lesson {
         var finding:Expression?
         if mode != .wait,testItem==nil,accompaniment==nil,
            coaching==nil || coaching?.skill == .pedal {
-            let reader=ExpressionReader(take:results,pedal:damper,rate:rate,study:song.study,
-                melody:song.melodyTrack,single:part != .both || !hasTwoHands,
-                manual:pedalMode == .manual,example:voiced)
             if let retry {
-                finding=reader.read(review,retry:retry.finding)
+                finding=expressionReader.read(review,retry:retry.finding)
                 finding?.returned=retry.returning
-            } else {finding=reader.read(review)}
+            } else if directPedal,let correction=review.pedalCorrection {
+                finding=correction
+            } else {finding=expressionReader.read(review)}
         }
         // In a broad pedal lesson the generic plan may have selected a
         // different reset. Don't highlight a note outside the excerpt.
@@ -154,7 +159,7 @@ extension Lesson {
                               fewerHints:context.section.fewerHints)
             begin(drill,mode:context.mode,rate:rate)
         }
-        if playing,(!next.returning || (next.finding.kind == .line && next.comparable)) {
+        if playing,!next.returning || next.comparable {
             pendingExpression=next
         }
     }

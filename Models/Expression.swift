@@ -1,6 +1,7 @@
 import Foundation
 
-/// A suggestion for a second interpretation, independent of lesson grades.
+/// A suggestion for a second interpretation. Only a missed change
+/// in a timed pedal exercise also affects completion of that lesson.
 /// Keep only a single comparison and the landmarks needed to test it again.
 struct Expression {
     enum Kind {case line,link,breath,pedal}
@@ -14,7 +15,7 @@ struct Expression {
         var label:String {
             switch self {
             case .early(let ms):return "提前 \(ms) ms"
-            case .late(let ms),.clean(let ms):return "落键后 \(ms) ms"
+            case .late(let ms),.clean(let ms):return ms<0 ? "提前 \(-ms) ms":"落键后 \(ms) ms"
             case .caught(let ms):return "只松了 \(ms) ms"
             case .held:return "未抬起"
             case .missed:return "未接住新音"
@@ -80,7 +81,7 @@ struct Expression {
         return cue
     }
     var change:String? {
-        guard let previous else {return nil}
+        guard let previous else {return exchange?.label}
         let name:String
         switch kind {
         case .line:return nil
@@ -210,13 +211,13 @@ struct ExpressionReader {
     private func catches(_ interval:Double)->Bool {
         (interval*44100).rounded()<Double(IvoryRecatchFrames)
     }
-    private func damp(_ release:Double,_ plan:PedalPlan)->Double {
+    private func damp(_ release:Double,_ plan:PedalPlan,speed:Double=1)->Double {
         var i=plan.nextIndex(release)
         var closing=release
         var down=i>0 && plan.events[i-1].down
         while i<plan.events.count {
             let e=plan.events[i]
-            if !down && !catches(e.time-closing) {break}
+            if !down && !catches((e.time-closing)/speed) {break}
             down=e.down
             if !down {closing=e.time}
             i+=1
@@ -254,7 +255,7 @@ struct ExpressionReader {
             cue=change
         } else if catches(down-lift) {
             state = .caught(Int(((down-lift)*1000).rounded()))
-            title="踏板踩回得太快，旧音又响了"
+            title="踏板踩回得太快，旧音还没收住"
             cue="按住 "+note.label+"，让右脚多松一瞬，听到旧音收住再踩下。"
         } else if offset<min(0,Int(lag*1000)) {
             if retry==nil && offset >= -70 {return nil}
@@ -336,7 +337,7 @@ struct ExpressionReader {
             }
             if let old=line.last {
                 let interval=(n.start-old.n.start)/rate
-                let space=(n.start-damp(old.n.end,pedal))/rate
+                let space=(n.start-damp(old.n.end,pedal,speed:rate))/rate
                 if let release=old.t.release,interval>0.15,interval<=3.5,
                    old.n.left==n.left,row.id-old.id<=4,old.n.pitch<90 {
                     let distance=t.onset-damp(release,foot)
@@ -350,7 +351,8 @@ struct ExpressionReader {
                         let action=manual && foot.down(release) ? "松开 "+old.n.label+" 时一起抬踏板":"提早松开 "+old.n.label
                         consider(.breath,row.id,span,names+" 之间的休止被填满了",
                                  "听示范里那一小段安静。"+action+"，心里继续数拍，准时落下 "+n.label+"。",
-                                 max(0,gap),goal,gap<goal/2 ? 3:0)
+                                 max(0,gap),goal,gap<goal/2 ? 3:0,
+                                 adjustment:.init(old:old.n.id,next:n.id,move:.release(at:t.onset-space)))
                     } else if study != .staccato,n.pitch != old.n.pitch,connected>=0.88,space >= -0.08,space<=0.11,
                               old.n.earlyLift<0.045,abs(n.pitch-old.n.pitch)<=7,
                               old.n.finger==0 || n.finger != old.n.finger {

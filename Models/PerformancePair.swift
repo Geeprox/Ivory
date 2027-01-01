@@ -30,6 +30,7 @@ struct PerformancePair {
     let span:Range<Int>
     let finding:Expression?
     private(set) var adjustment:Expression.Adjustment?
+    private(set) var landmark:Double?
     var next:ExpressionRetry?
     let target:Int
     let speed:Double
@@ -297,6 +298,7 @@ struct PerformancePair {
            let clip=Self.adjusted(change,player:player,take:take,cues:cues[span],window:window) {
             model=clip
             adjustment=change
+            landmark=take.touches[change.next].map{$0.onset-window.lowerBound}
             contour=[]
         } else if let finding,finding.kind == .line {
             var steps=player.steps,accents=[Accent]()
