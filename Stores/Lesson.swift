@@ -43,7 +43,7 @@ struct RecentScore:Codable,Identifiable,Equatable {
     var song=Score.demo
     var focus=Set<Int>()
     var muted=Set<Int>()
-    @ObservationIgnored let microphone=AcousticInput()
+    @ObservationIgnored let microphone:any ListeningInput
     var desk=false
     var findingScore=false
     var scoreQuery=""
@@ -221,8 +221,10 @@ struct RecentScore:Codable,Identifiable,Equatable {
     @ObservationIgnored var replayCursor=0
     @ObservationIgnored var countTarget=0.0
     @ObservationIgnored let store:UserDefaults?
-    init(store:UserDefaults?=ProcessInfo.processInfo.arguments.contains("--no-save") ? nil:.standard) {
+    init(store:UserDefaults?=ProcessInfo.processInfo.arguments.contains("--no-save") ? nil:.standard,
+         microphone:any ListeningInput=AcousticInput()) {
         self.store=store
+        self.microphone=microphone
         let files=store?.stringArray(forKey:"songs") ?? []
         recent=files
         opened=store?.data(forKey:RecentScore.key).flatMap{try? JSONDecoder().decode([RecentScore].self,from:$0)}

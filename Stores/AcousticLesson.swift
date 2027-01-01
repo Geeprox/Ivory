@@ -1,6 +1,13 @@
 import AVFoundation
 import QuartzCore
 
+protocol ListeningInput:AnyObject {
+    func start(polyphonic:Bool,key:@escaping (PitchFollower.Event)->Void,failure:@escaping (String)->Void)throws
+    func stop()
+}
+
+extension AcousticInput:ListeningInput {}
+
 extension Lesson {
     func useMicrophone(_ value:Bool) {
         micRequest+=1

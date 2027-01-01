@@ -328,6 +328,73 @@ import CoreMIDI
         }
         print("PASS legacy touch removed, reach and beginner preference survive relaunch")
     }
+    final class ListeningFixture:ListeningInput {
+        var unavailable=false
+        var send:((PitchFollower.Event)->Void)?
+        var fail:((String)->Void)?
+        func start(polyphonic:Bool,key:@escaping (PitchFollower.Event)->Void,failure:@escaping (String)->Void)throws {
+            if unavailable {throw ImportError.bad("输入设备不可用")}
+            send=key;fail=failure
+        }
+        func stop() {send=nil;fail=nil}
+    }
+    @MainActor static func checkInputBoundaries() throws {
+        let suite="Ivory.input."+UUID().uuidString
+        let store=UserDefaults(suiteName:suite)!
+        defer {store.removePersistentDomain(forName:suite)}
+        func exercise(_ study:Study,_ mode:Mode,unavailable:Bool=false)->(Lesson,ListeningFixture) {
+            let source=ListeningFixture()
+            source.unavailable=unavailable
+            let app=Lesson(store:store,microphone:source)
+            app.song=study.score;app.focus=[0];app.ready=true;app.micEnabled=true
+            app.studyRun(mode)
+            return (app,source)
+        }
+        var failures=[String]()
+        func check(_ ok:Bool,_ reason:String) {
+            if !ok {failures.append(reason);print("FAIL input",reason)}
+        }
+        let (failed,_)=exercise(.middle,.tempo,unavailable:true)
+        failed.tick(now:failed.beatClock+20)
+        print("Unavailable input",failed.message ?? "", "report",failed.report,"history",failed.sessions.map(\.score))
+        check(!failed.playing && failed.message != nil && !failed.report && failed.results.total==0 &&
+              failed.sessions.isEmpty && store.data(forKey:"history")==nil,"Startup failure became a graded take")
+        let (silent,listener)=exercise(.middle,.wait)
+        silent.tick(now:silent.beatClock+0.7)
+        silent.tick(now:silent.beatClock+2)
+        check(silent.hasPracticeRecord,"First silent cue has no review action")
+        silent.openReport()
+        check(listener.send==nil && silent.review.focus?.heard==[] && silent.review.focus?.keysToCheck==[60] &&
+              silent.results.total==0,"Silent wait lost its group or generated a miss")
+        let (both,mic)=exercise(.together,.wait)
+        let t=both.beatClock+0.65
+        both.tick(now:t+0.01)
+        mic.send?(.init(key:48,velocity:72,stamp:t))
+        deliver([(t+0.01,[0x90,48,72]),(t+0.02,[0x90,60,85]),(t+0.03,[0xb0,64,127])],to:both.midi)
+        both.midi.disconnect()
+        both.key(60,85,stamp:t+0.04)
+        both.pedalInput(shift:true,stamp:t+0.05)
+        print("Listening and MIDI",both.results.hits,"hits",both.results.wrong,"extras",both.pressed.sorted(),"down")
+        check(both.playing && both.waiting?.pitches==[60] && both.pressed==[48] && both.results.total==1 &&
+              both.results.take.compactMap(\.pitch)==[48] && both.midiPedal==0 && !both.shiftPedal,
+              "Direct keys, reset or pedal entered a listening take")
+        mic.send?(.init(key:60,velocity:73,stamp:t+0.12))
+        both.openReport()
+        check(both.review.focus?.heard==[48,60] && both.review.focus?.needsCheck==false,
+              "A single chord was counted twice")
+        let direct=Lesson(store:nil)
+        direct.song=Study.together.score;direct.focus=[0];direct.ready=true;direct.studyRun(.wait)
+        let first=direct.beatClock+0.65
+        deliver([(first,[0x90,48,76]),(first+0.1,[0x80,48,0])],to:direct.midi)
+        direct.pause();direct.play()
+        print("Resumed MIDI targets",direct.waiting?.pitches.sorted() ?? [])
+        check(direct.waiting?.pitches==[60],"Resume asked for an answered MIDI key")
+        direct.midi.receive([0x90,60,80],stamp:direct.beatClock+0.1)
+        check(direct.results.hits==2 && direct.results.wrong==0 && direct.waiting==nil,
+              "Resumed chord did not accept its remaining key")
+        if !failures.isEmpty {throw ImportError.bad(failures.joined(separator:", "))}
+        print("PASS input isolation, missing microphone, silent wait and MIDI overlap")
+    }
     @MainActor static func checkListeningReview(_ root:URL) throws {
         let suite="Ivory.listening."+UUID().uuidString
         let store=UserDefaults(suiteName:suite)!
@@ -3655,7 +3722,7 @@ import CoreMIDI
     @MainActor static func main() throws {
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
-        do {try checkMIDIPractice();try checkListeningReview(root)}
+        do {try checkMIDIPractice();try checkInputBoundaries();try checkListeningReview(root)}
         catch {print("FAIL:",error);exit(1)}
         if CommandLine.arguments.dropFirst(2).first=="--phrasing" {
             do {try checkRecital(root);try checkProgression(root);try checkCoach(root,phrasingOnly:true)}
