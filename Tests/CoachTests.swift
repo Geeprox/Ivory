@@ -1285,7 +1285,8 @@ import CoreMIDI
     @MainActor static func checkExpression(_ root:URL,_ student:(Study,Mode)->Lesson) throws {
         func play(_ app:Lesson,midi:Bool=true,shaped:Bool=false,short:Int?=nil,late:Int?=nil,
                   hold:Int?=nil,pedal:Bool=false,extra:Bool=false,fixed:Bool=false,
-                  melody:[Int]?=nil,sway:Bool=false,manual:Bool=false,bass:Int=50) {
+                  melody:[Int]?=nil,sway:Bool=false,manual:Bool=false,bass:Int=50,
+                  change:(lift:Double,press:Double)?=nil) {
             var events=[PerformanceEvent]()
             func stamp(_ t:Double)->Double {app.beatClock+(t-app.mark)/app.rate}
             for i in app.segment?.span ?? app.cues.indices {
@@ -1308,8 +1309,10 @@ import CoreMIDI
                 events.append(PerformanceEvent(time:stamp(app.cues[2].time+0.03),pitch:nil,value:0))
             }
             if manual {
-                for e in app.pedalPlan.events.dropFirst(app.pedalCursor) where e.time<app.upper {
-                    events.append(PerformanceEvent(time:stamp(e.time),pitch:nil,value:e.down ? 127:0))
+                for (i,e) in app.pedalPlan.events.enumerated() where i>=app.pedalCursor && e.time<app.upper {
+                    var at=stamp(e.time)
+                    if let change,i==1 || i==2 {at=stamp(app.cues[1].time)+(i==1 ? change.lift:change.press)}
+                    events.append(PerformanceEvent(time:at,pitch:nil,value:e.down ? 127:0))
                 }
             }
             for e in events.sorted(by:{$0.time<$1.time}) {
@@ -1576,10 +1579,28 @@ import CoreMIDI
         let breath=student(.rest,.tempo)
         play(breath,hold:1)
         guard breath.comparison?.finding?.kind == .breath else {throw ImportError.bad("Lost the written rest")}
+        func keys(_ clip:PerformancePair.Clip)->[[Int32]] {
+            clip.steps.filter{$0.id>=0}.map{[$0.frame,$0.pitch,$0.velocity]}
+        }
         let change=student(.change,.tempo)
-        change.pedalHits=change.pedalPlan.events.count
-        play(change,pedal:true)
-        guard change.comparison?.finding?.kind == .pedal else {throw ImportError.bad("Old pedal went through a harmony change")}
+        play(change,manual:true,change:(0.21,0.31))
+        guard let late=change.comparison,let detected=late.finding,detected.kind == .pedal,detected.target==1,
+              !detected.reached,late.next != nil else {throw ImportError.bad("Old pedal went through a harmony change")}
+        change.polishPhrase()
+        play(change,manual:true,change:(0.045,0.065))
+        let tooFast=change.comparison?.finding
+        print("Pedal lesson, key stream unchanged",keys(late.player)==keys(late.model),
+              "20 ms caught old note, accepted",tooFast?.reached as Any)
+        guard tooFast?.kind == .pedal,tooFast?.reached==false,
+              change.comparison?.next?.returning==false else {throw ImportError.bad("Cleared old harmony after only 20 ms")}
+        guard keys(late.player)==keys(late.model) else {throw ImportError.bad("Pedal example changed the player's notes")}
+        change.polishPhrase()
+        play(change,manual:true)
+        guard change.comparison?.finding?.reached==true else {throw ImportError.bad("Clean pedal change rejected")}
+        let early=student(.change,.tempo)
+        play(early,manual:true,change:(-0.26,0.23))
+        guard let lifted=early.comparison,lifted.finding?.kind == .pedal,lifted.finding?.reached==false,
+              keys(lifted.player)==keys(lifted.model) else {throw ImportError.bad("Gap before the new key lost")}
         change.pedalMode = .auto;change.prepareComparison()
         guard change.comparison?.finding==nil else {throw ImportError.bad("Blamed player for automatic pedal")}
         let offset=student(.steps,.tempo)
