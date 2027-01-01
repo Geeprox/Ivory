@@ -153,7 +153,7 @@ extension Lesson {
                 canPulse:skill == .timing && clicks && activeBank != .system && song.study?.usesPedal != true)
             let radius=skill == .balance ? (trial.method == .focus ? 3:4):repeatIssue ? 1:trial.method == .focus ? 2:4
             let span=(point.id-radius..<point.id+radius+1).clamped(to:bounds).clamped(to:context.section.span)
-            let diagnosis=skill == .balance ? review.balanceSummary(in:span):finding.observation
+            let diagnosis=skill == .balance ? review.balanceSummary(in:span,target:point):finding.observation
             let timed=trial.method == .connect ? 0.85:trial.method == .pulse ? 0.65:0.75
             let slow=repeatIssue ? max(0.25,min(0.5,rate*0.8)):skill.retryMode == .tempo ? timed:0.5
             var tip=finding.cue ?? skill.prompt(ms,change:song.study == .change,opening:point.id==span.lowerBound)

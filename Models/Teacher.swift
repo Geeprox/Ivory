@@ -13,10 +13,7 @@ extension Review {
         return balanceWindow(at:i) != nil
     }
 
-    /// One comparison per clean, paired attack. Skip ambiguous textures,
-    /// computer keys, fixed velocity and one-off bass accents. A general
-    /// piece needs stronger evidence than a lesson explicitly on voicing.
-    mutating func compareVoices(_ take:Practice,melody:Int?,replacing:[Int:Int]=[:]) {
+    mutating func compareVoices(_ take:Practice,melody:Int?,retry:Int?=nil,replacing:[Int:Int]=[:]) {
         guard steady,!take.acoustic,!take.interrupted,!take.inputLost,finished else {return}
         for i in points.indices {
             points[i].dynamics=Balance(points[i].cue,take:take,melody:melody,replacing:replacing)
@@ -26,7 +23,9 @@ extension Review {
         for i in points.indices {
             guard let level=points[i].dynamics,let local=balanceWindow(at:i) else {continue}
             comparedDynamics=true
-            guard level.difference>=limit,local.filter({$0.difference>=limit}).count*3>=local.count*2 else {continue}
+            // A single accent is only a problem when retesting that exact chord.
+            guard level.difference>=limit,
+                  points[i].id==retry || local.filter({$0.difference>=limit}).count*3>=local.count*2 else {continue}
             let reason=level.difference>=8 ? "左手更重，试着让伴奏轻一点":"两手力度接近，旋律还不够突出"
             points[i].flag(.balance,reason,200+level.difference)
             steady=false
@@ -34,6 +33,7 @@ extension Review {
         if !comparedDynamics {
             for i in points.indices {points[i].dynamics=nil}
         }
+        if let retry {missingBalance = !hasBalanceEvidence(at:retry)}
     }
     // The first and last few attacks have different neighbours in a short
     // drill. A suggested contour must work both alone and in the original.
@@ -50,10 +50,11 @@ extension Review {
         }
         return balanced(section) && (section==points.indices || balanced(points.indices))
     }
-    func balanceSummary(in span:Range<Int>)->String? {
+    func balanceSummary(in span:Range<Int>,target:Point)->String? {
         let pairs=points.filter{span.contains($0.id)}.compactMap(\.dynamics)
         guard pairs.count>=3 else {return nil}
         let count=pairs.filter{$0.difference>=8}.count
+        if count==1,let value=target.dynamics,value.difference>=8 {return "这一组的左手仍比旋律重"}
         guard count*3>=pairs.count*2 else {return "两手力度接近，旋律还不够突出"}
         if pairs.contains(where:{$0.leftLevels.count>1}) {
             return count==pairs.count ? "左手和弦比旋律重":"有 \(count) 处左手比旋律重"

@@ -42,10 +42,13 @@ extension Lesson {
                     if results.touches.values.allSatisfy({$0.release != nil}) {record(.touch,review.expressionTip==nil)}
                 }
             }
-            if review.comparedDynamics {record(.balance,review.steady && review.expressionTip==nil)}
+            if review.comparedDynamics && !review.missingBalance {
+                record(.balance,review.steady && review.expressionTip==nil)
+            }
             if (accompaniment != nil || song.study?.teachesBass==true) && part != .right &&
                 review.points.contains(where:{$0.cue.notes.contains(where:\.left)}) {
-                record(.harmony,review.steady)
+                // Voice comparison only runs after the notes and timing have passed.
+                record(.harmony,review.steady || review.comparedDynamics)
             }
         }
         if pedalMode == .manual && pedalMisses+pedalHits>0 {record(.pedal,pedalMisses==0)}
@@ -98,8 +101,17 @@ extension Lesson {
         }
         selectStudy(task.study)
         let target:Mode
-        if let review=nextReview(for:task.study),review.passed != nil {
+        let review=nextReview(for:task.study)
+        let blockReview=task.study == .bassPattern && review?.skill == .balance
+        if let review,review.passed != nil || blockReview {
             rate=review.speed
+            if blockReview {
+                var bass=BassStudy(task.study)
+                bass.pattern = .block
+                bassStudy=bass
+                song=bass.score
+                if !ready {rebuild()}
+            }
             target = .tempo
         } else if task.study.isCheckpoint && (steady[String(task.study.id)] ?? 0)>=1 &&
                     !independentStudies.contains(task.study.id) {

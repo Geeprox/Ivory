@@ -66,6 +66,14 @@ extension Lesson {
         default:return false
         }
     }
+    private func balanceTarget(at date:Date)->Int? {
+        if let plan=exercise ?? transferAttempt {return plan.skill == .balance ? plan.target:nil}
+        if let study=song.study,segment==nil,!loop,
+           let item=nextReview(at:date,for:study),item.skill == .balance,rate>=item.speed {
+            return item.group-1
+        }
+        return phraseBalanceTarget
+    }
     func assess(finished:Bool,at date:Date=Date()) {
         guard !review.finished else {return}
         let compare=checksVoiceBalance
@@ -76,7 +84,8 @@ extension Lesson {
         }
         if finished {
             if compare {
-                review.compareVoices(results,melody:song.melodyTrack)
+                let target=balanceTarget(at:date)
+                review.compareVoices(results,melody:song.melodyTrack,retry:target)
             }
             recordEvidence(at:date)
             recordBacking(at:date)

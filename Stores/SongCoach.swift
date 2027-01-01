@@ -105,6 +105,13 @@ extension Lesson {
               !segment.span.isEmpty,!original,mode != .show,(0.25...1.5).contains(rate) else {return nil}
         return SongProgress.Position(phrase:id,hand:part,rate:rate)
     }
+    var phraseBalanceTarget:Int? {
+        guard let key=practiceKey,let position=currentPosition,let segment,
+              let entry=book.songs.first(where:{$0.key==key}),
+              let goal=entry.goals.first(where:{$0.position.matches(position)}),
+              goal.issue == .balance,let group=goal.group,(0..<segment.span.count).contains(group) else {return nil}
+        return segment.span.lowerBound+group
+    }
     func rememberPosition() {
         if let kind=segment?.recital,canRecite,mode == .memory,let key=practiceKey,(0.25...1.5).contains(rate) {
             var entry=book.songs.first{$0.key==key} ?? SongProgress(key:key,last:.init(phrase:0,hand:.both,rate:rate))
@@ -283,10 +290,7 @@ extension Lesson {
             return
         }
         guard clean,coaching==nil else {return}
-        if previous?.issue == .balance {
-            let target=previous?.group.flatMap{review.points.indices.contains($0) ? review.points[$0].id:nil}
-            guard checkBalance(at:target) else {return}
-        }
+        if previous?.issue == .balance && !checkBalance(at:phraseBalanceTarget) {return}
         if let previous,rate+0.0001<previous.position.rate {
             reviewNote=String(format:"这次慢练已稳，复测目标仍为 %g×。",previous.position.rate)
             return

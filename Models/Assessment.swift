@@ -50,6 +50,7 @@ struct Review {
         }
     }
     var comparedDynamics=false
+    var missingBalance=false
     struct Point:Identifiable {
         let id:Int, number:Int, cue:Cue
         var signed=[Int:Int]()

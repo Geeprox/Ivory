@@ -84,7 +84,7 @@ extension Lesson {
     // or look through the entire song during a SwiftUI progress update.
     func prepareComparison(_ retry:ExpressionRetry?=nil) {
         comparison=nil
-        guard review.finished,!results.interrupted,!results.acoustic,!original,
+        guard review.finished,!review.missingBalance,!results.interrupted,!results.acoustic,!original,
               route==nil,mode != .show,rate>0,!results.take.isEmpty,
               let first=review.points.first,let last=review.points.last,
               last.id<cues.count,
