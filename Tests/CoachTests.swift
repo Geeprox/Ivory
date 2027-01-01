@@ -567,6 +567,62 @@ import CoreMIDI
         guard app.listening==nil else {throw ImportError.bad("Check replay did not finish")}
         print("PASS acoustic Model B to chord review and split-then-together reference")
     }
+    @MainActor static func checkChordBalance(_ root:URL,_ student:(Study,Mode)->Lesson) throws {
+        enum Playing {case heavy,light,fixed,oneAccent,oneFinger}
+        func play(_ app:Lesson,_ style:Playing) {
+            var packets=[(Double,[UInt8])]()
+            for i in app.segment?.span ?? app.cues.indices {
+                let cue=app.cues[i]
+                let bass=cue.notes.filter(\.left).map(\.pitch).sorted()
+                for note in cue.notes {
+                    let k=bass.firstIndex(of:note.pitch) ?? 0
+                    let shift=Double((i%3)-1)*0.013+Double(k)*0.004
+                    let start=app.beatClock+(note.start-app.mark)/app.rate+shift
+                    let end=app.beatClock+(note.end-app.mark)/app.rate+shift-0.041
+                    let heavy=style == .heavy || (style == .oneAccent && i==2) || (style == .oneFinger && k==0)
+                    let left=(heavy ? 88:39)+k*2
+                    let v=style == .fixed ? 80:(note.left ? left:61)+i%4
+                    packets.append((start,[0x90,UInt8(note.pitch),UInt8(v)]))
+                    packets.append((end,[0x80,UInt8(note.pitch),0]))
+                }
+            }
+            deliver(packets.sorted{$0.0<$1.0},to:app.midi)
+            app.pause(finishing:true);app.assess(finished:true);app.report=true
+        }
+        var errors=[String]()
+        func check(_ ok:Bool,_ message:String) {
+            if !ok {errors.append(message);print("FAIL voicing",message)}
+        }
+        for study in [Study.chordColor,.waltz,.voicing] {
+            let app=student(study,.tempo)
+            play(app,.heavy)
+            let groups=app.review.points.compactMap(\.dynamics)
+            let attacks=app.cues.filter{$0.notes.contains(where:\.left) && $0.notes.contains(where:{!$0.left})}
+            print("Voicing",study.title,"pairs",groups.count,"of",attacks.count,"plan",app.coaching?.skill.rawValue ?? "none")
+            check(groups.count==attacks.count && app.coaching?.skill == .balance,"Missed a repeated heavy accompaniment in "+study.title)
+            if let pair=app.comparison {
+                let a=pair.player.steps,b=pair.model.steps
+                let left=Set(app.targets.filter(\.left).map(\.pitch))
+                let preserved=a.count==b.count && zip(a,b).allSatisfy{x,y in
+                    x.frame==y.frame && x.pitch==y.pitch && x.id==y.id &&
+                    (x.id>=0 && x.velocity>0 && left.contains(Int(x.pitch)) ?
+                        y.velocity>0 && y.velocity<x.velocity:x.velocity==y.velocity)
+                }
+                print("Voicing same right hand and timing",preserved,"events",a.count,b.count)
+                check(preserved,"Comparison changed my performance beyond the left-hand velocity in "+study.title)
+            } else {check(false,"Missing comparison in "+study.title)}
+            if study == .chordColor {try reportImage(app,root,"chord-balance")}
+        }
+        for style in [Playing.light,.fixed,.oneAccent,.oneFinger] {
+            let app=student(.chordColor,.tempo)
+            play(app,style)
+            check(app.review.steady && app.coaching==nil && app.review.expressionTip==nil &&
+                  app.review.comparedDynamics==(style != .fixed),"False or absent balance evidence for \(style)")
+        }
+        guard errors.isEmpty else {throw ImportError.bad("Voicing failed \(errors.count) checks")}
+        print("PASS voicing: chord evidence and an unchanged melody, timing and release")
+    }
+
     @MainActor static func checkCoach(_ root:URL,phrasingOnly:Bool=false) throws {
         func student(_ study:Study,_ mode:Mode = .tempo)->Lesson {
             let app=Lesson(store:nil)
@@ -580,6 +636,7 @@ import CoreMIDI
             app.studyRun(mode)
             return app
         }
+        try checkChordBalance(root,student)
         if phrasingOnly {
             try checkExpression(root,student)
             for path in CommandLine.arguments.dropFirst(3) {
