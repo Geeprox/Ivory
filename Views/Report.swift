@@ -421,6 +421,7 @@ private extension PerformancePair {
     }
     var modelTitle:String {
         if focusPedal {return "换踏示范"}
+        if case .releaseBeforeLift=adjustment?.move {return "松键示范"}
         if adjustment != nil {return finding?.kind == .breath ? "留出休止":"连奏示范"}
         if !lighterLeft.isEmpty {return "左手收轻"}
         return contour.isEmpty ? "示范":"力度示范"
@@ -455,7 +456,7 @@ private struct ListeningStrip:View {
                 HStack(spacing:6) {
                     Image(systemName:active ? "stop.fill":"play.fill").font(.system(size:9))
                     Text(label).font(.callout.weight(.medium))
-                }.frame(width:label.count>3 || pair.modelTitle.count>3 ? 76:62,alignment:.leading).foregroundStyle(tint)
+                }.frame(width:pair.modelTitle.count>3 ? 76:62,alignment:.leading).foregroundStyle(tint)
                 Canvas {context,size in
                     if !pair.contour.isEmpty {
                         drawContour(&context,size:size,model:model,time:time,tint:tint)

@@ -117,16 +117,28 @@ struct PerformancePair {
                   !source.contains(where:{$0.id<0 && $0.velocity>0 && $0.frame>=first && $0.frame<last+settle})
             else {return nil}
             steps[old.off].frame=moved
+        case .releaseBeforeLift(let at,let lift,let press):
+            guard window.contains(at),window.contains(lift),window.contains(press) else {return nil}
+            let moved=sample(at),up=sample(lift),catchFrame=sample(press)
+            guard moved==next.on,old.on<moved,moved<=up,up<key.frame,
+                  up+settle<=catchFrame,catchFrame<end,
+                  let prior=source.last(where:{$0.id<0 && $0.frame<moved}),prior.velocity>=64,
+                  !take.take.contains(where:{$0.pitch==nil && $0.source != .player && $0.time<=press}) else {return nil}
+            let changes=source.filter{$0.id<0 && (moved...catchFrame).contains($0.frame)}
+            guard changes.count==2,changes[0].frame==up,changes[0].velocity==0,
+                  changes[1].frame==catchFrame,changes[1].velocity>=64 else {return nil}
+            steps[old.off].frame=moved
         case .pedal(let lift,let press):
+            let start=min(next.on,key.frame)
             guard window.contains(lift),key.frame<end,key.id != source[next.off].id,
-                  let down=source.last(where:{$0.id<0 && $0.frame<key.frame}),down.velocity>=64,
+                  let down=source.last(where:{$0.id<0 && $0.frame<start}),down.velocity>=64,
                   !source.contains(where:{$0.id==key.id && $0.velocity>0 && $0.frame>=key.frame && $0.frame<end}),
                   !take.take.contains(where:{$0.pitch==nil && $0.source != .player && $0.time<window.upperBound &&
                       ($0.time<window.lowerBound || sample($0.time)<end)}) else {return nil}
             let up=sample(lift)
             guard up>=next.on,up>=key.frame,up<end else {return nil}
             let changes=source.indices.filter {
-                source[$0].id<0 && (key.frame..<end).contains(source[$0].frame)
+                source[$0].id<0 && (start..<end).contains(source[$0].frame)
             }
             if let i=changes.first {
                 // Preserve depth and an already clean catch. Extra controller

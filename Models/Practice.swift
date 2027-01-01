@@ -53,7 +53,7 @@ struct Practice {
         return Int((offsets.reduce(0){$0+abs($1)}/Double(offsets.count)*1000).rounded())
     }
     mutating func record(_ pitch:Int?,_ value:Int,at stamp:Double,source:PerformanceEvent.Source = .player) {
-        if pitch==nil && take.last?.pitch==nil && take.last?.value==value {return}
+        if pitch==nil && take.last?.pitch==nil && take.last?.value==value && take.last?.source==source {return}
         take.append(PerformanceEvent(time:stamp,pitch:pitch,value:value,source:source))
     }
     mutating func hit(_ n:Note,at t:Double,stamp:Double,rate:Double,free:Bool,velocity:Int?=nil) {

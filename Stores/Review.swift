@@ -85,7 +85,7 @@ extension Lesson {
             // edges can still leave the damper open across the new attack.
             if finished,directPedal,mode == .tempo || mode == .memory,
                song.study == .change || song.study == .recital,
-               let finding=expressionReader.read(review),finding.kind == .pedal {
+               let finding=expressionReader.pedalFinding(review) {
                 review.pedalCorrection=finding
                 review.steady=false
             }

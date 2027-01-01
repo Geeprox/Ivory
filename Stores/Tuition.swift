@@ -131,10 +131,12 @@ extension Lesson {
         if let midi {midiPedal=midi}
         if let shift {shiftPedal=shift}
         if let mouse {mousePedal=mouse}
-        let old = !firstPress && pedalLevel>=64
+        let oldLevel=pedalLevel
+        let old = !firstPress && oldLevel>=64
         updateDamper(t,stamp:stamp)
         let down=pedalLevel>=64
         guard playing,directPedal,old != down,mode != .show else {return}
+        if firstPress,oldLevel==pedalLevel {results.record(nil,pedalLevel,at:stamp)}
         if let due=matchPedal(down,at:t,tolerance:tolerance,packet:packet) {
             let teaching=song.study?.usesPedal==true || route?.current == .pedal
             if teaching,let note=targets.last(where:{$0.start<=due.time}),

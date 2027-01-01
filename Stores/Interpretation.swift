@@ -12,7 +12,7 @@ extension Lesson {
         pendingExpression=nil
         guard let first=review.points.first,let last=review.points.last else {comparison=nil;return}
         let bounds=first.id..<(last.id+1)
-        let attempt=pending.flatMap {retry -> ExpressionRetry? in
+        var attempt=pending.flatMap {retry -> ExpressionRetry? in
             let expected=retry.returning ? retry.context.section.span:retry.span
             guard retry.comparable,expected==bounds,review.points.count==bounds.count,
                   retry.conditions==playingConditions,retry.context.rate==rate,retry.context.mode==mode,
@@ -21,6 +21,11 @@ extension Lesson {
             return retry
         }
         prepareComparison(attempt)
+        // If the original change is clean but a different one failed,
+        // the next exercise needs its own target and excerpt.
+        if let finding=comparison?.finding,let retry=attempt,finding.span != retry.finding.span {
+            attempt=nil
+        }
         // Keep the original passage when the player changes speed or assistance.
         if let old=pending,!old.returning,attempt==nil,coaching==nil,
            old.span==bounds,segment?.drill==true,old.conditions.score==editKey,old.conditions.part==part {
@@ -102,9 +107,7 @@ extension Lesson {
            coaching==nil || coaching?.skill == .pedal {
             if let retry {
                 finding=expressionReader.read(review,retry:retry.finding)
-                finding?.returned=retry.returning
-            } else if directPedal,let correction=review.pedalCorrection {
-                finding=correction
+                if finding?.span==retry.finding.span {finding?.returned=retry.returning}
             } else {finding=expressionReader.read(review)}
         }
         // In a broad pedal lesson the generic plan may have selected a
@@ -114,6 +117,16 @@ extension Lesson {
         let room=(coaching?.span ?? bounds).clamped(to:bounds)
         guard room.contains(center) else {return}
         var span=finding?.span ?? center..<(center+1)
+        if finding?.kind == .pedal {
+            // A manual retry must begin under the previous note's pedal.
+            // Without its downstroke the cursor skips the very lift we teach.
+            let start=cues[span.lowerBound].time
+            if let down=damper.events.last(where:{$0.down && $0.time<=start}),
+               damper.down(start),let lead=room.last(where:{cues[$0].time<=down.time}),
+               cues[center].time-cues[lead].time<13.4*rate {
+                span=lead..<span.upperBound
+            }
+        }
         if finding?.kind != .line {
             // Give each comparison a small lead-in and a resolution. A
             // diagnosis can require more context than a single note.

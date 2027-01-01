@@ -211,13 +211,18 @@ import CoreMIDI
                   app.results.pedalErrors.allSatisfy{$0.detail.contains("按住")},"A delayed retake lost its timing or key hold")
         }
         // A quick re-press can hit every CC64 target and still catch the old string.
-        for (controller,press) in [(UInt8(64),230),(64,65),(64,105),(123,230),(120,230)] {
+        let exams:[(UInt8,Int,Int?,Bool)]=[
+            (64,230,nil,true),(64,65,nil,false),(64,105,nil,true),(123,230,nil,false),(120,230,nil,false),
+            (64,65,55,false),(64,230,200,false),(64,230,240,false),(64,230,55,true),(64,65,45,false)
+        ]
+        for (controller,press,oldRelease,clean) in exams {
             let app=lesson(.change,.memory)
             let start=app.beatClock-app.mark
             var input=[(Double,[UInt8])]()
             for n in app.targets {
                 input.append((n.start,[0x90,UInt8(n.pitch),76]))
-                input.append((n.end,[0x80,UInt8(n.pitch),0]))
+                let release=n.id==0 ? oldRelease.map{app.cues[1].time+Double($0)/1000}:nil
+                input.append((release ?? n.end,[0x80,UInt8(n.pitch),0]))
             }
             for (i,event) in app.pedalPlan.events.enumerated() {
                 let time=i==2 ? app.cues[1].time+Double(press)/1000:event.time
@@ -230,11 +235,18 @@ import CoreMIDI
                   "Native MIDI packet conversion lost notes, timestamps or velocity")
             app.tick(now:start+app.upper+0.01)
             let passed=app.independentStudies.contains(Study.change.id)
-            let clean=controller==64 && press != 65
-            print("MIDI final lift CC",controller,"release ms",press-45,"pedal hits",app.pedalHits,"independent",passed)
+            print("MIDI final lift CC",controller,"release ms",press-45,"old key",oldRelease as Any,
+                  "pedal hits",app.pedalHits,"independent",passed)
+            let recorded=app.profile.history.first(where:{$0.skill == .pedal})?.passed
             check(app.pedalHits==(controller==64 ? 10:9) && passed==clean &&
+                  (controller==64 ? recorded==clean:recorded != true) &&
                   app.completed.contains(Study.change.id)==clean && app.review.steady==clean,
                   "Pedal exam credited a recatch or a reset, or missed a clean lift")
+            if oldRelease==200 || oldRelease==240 {
+                let pair=app.comparison
+                check(pair?.finding?.exchange == .oldKey,"Held finger blamed on pedal")
+                if case .releaseBeforeLift=pair?.adjustment?.move {} else {check(false,"Lost isolated key correction")}
+            }
         }
         guard failures.isEmpty else {throw ImportError.bad("MIDI practice failed \(failures.count) checks")}
         print("PASS MIDI practice follows the packet clock, extra notes, pedal takeover and the independent exam")
@@ -1291,7 +1303,7 @@ import CoreMIDI
         func play(_ app:Lesson,midi:Bool=true,shaped:Bool=false,short:Int?=nil,late:Int?=nil,
                   hold:Int?=nil,pedal:Bool=false,extra:Bool=false,fixed:Bool=false,
                   melody:[Int]?=nil,sway:Bool=false,manual:Bool=false,bass:Int=50,
-                  change:(lift:Double,press:Double)?=nil) {
+                  change:(lift:Double,press:Double)?=nil,changeNumber:Int=1,holdLast:Bool=false) {
             var events=[PerformanceEvent]()
             func stamp(_ t:Double)->Double {app.beatClock+(t-app.mark)/app.rate}
             for i in app.segment?.span ?? app.cues.indices {
@@ -1301,7 +1313,9 @@ import CoreMIDI
                     let shift=sway ? Double((i%5)-2)*0.008:0
                     let end=hold==i ? app.cues[i+1].time-0.01:key.end-(i==short ? 0.29:0)
                     events.append(PerformanceEvent(time:stamp(key.start)+shift+(i==late ? 0.125:0),pitch:key.pitch,value:v))
-                    events.append(PerformanceEvent(time:stamp(end)+shift,pitch:key.pitch,value:0))
+                    if !holdLast || i != app.cues.count-1 {
+                        events.append(PerformanceEvent(time:stamp(end)+shift,pitch:key.pitch,value:0))
+                    }
                 }
             }
             if extra {
@@ -1316,7 +1330,11 @@ import CoreMIDI
             if manual {
                 for (i,e) in app.pedalPlan.events.enumerated() where i>=app.pedalCursor && e.time<app.upper {
                     var at=stamp(e.time)
-                    if let change,i==1 || i==2 {at=stamp(app.cues[1].time)+(i==1 ? change.lift:change.press)}
+                    let down=changeNumber*2
+                    if let change,i==down-1 || i==down {
+                        let cue=changeNumber*(app.song.study == .recital ? 4:1)
+                        at=stamp(app.cues[cue].time)+(i==down-1 ? change.lift:change.press)
+                    }
                     events.append(PerformanceEvent(time:at,pitch:nil,value:e.down ? 127:0))
                 }
             }
@@ -1646,6 +1664,50 @@ import CoreMIDI
               keys(lifted.player)==keys(lifted.model) else {throw ImportError.bad("Gap before the new key lost")}
         change.pedalMode = .auto;change.prepareComparison()
         guard change.comparison?.finding==nil else {throw ImportError.bad("Blamed player for automatic pedal")}
+        let distract=student(.change,.tempo)
+        play(distract,late:4,manual:true,change:(0.045,0.065))
+        guard distract.review.pedalCorrection?.exchange == .caught(20),!distract.studied,
+              distract.profile.history.first(where:{$0.skill == .pedal})?.passed==false else {
+            throw ImportError.bad("A late note elsewhere hid a failed pedal change")
+        }
+        let last=student(.change,.memory)
+        play(last,manual:true,change:(0.045,0.065),changeNumber:4,holdLast:true)
+        guard last.review.pedalCorrection?.exchange == .caught(20),!last.studied else {
+            throw ImportError.bad("Holding the last key hid a pedal catch")
+        }
+        let moved=student(.change,.memory)
+        play(moved,manual:true,change:(0.045,0.065))
+        moved.polishPhrase()
+        play(moved,manual:true)
+        moved.polishPhrase()
+        play(moved,manual:true,change:(0.15,0.23))
+        guard !moved.studied,moved.comparison?.finding?.exchange == .late(150) else {
+            throw ImportError.bad("Return to the lesson disagreed with completion")
+        }
+        moved.polishPhrase()
+        play(moved,manual:true)
+        moved.polishPhrase()
+        play(moved,manual:true,change:(0.045,0.065),changeNumber:2)
+        guard !moved.studied,moved.comparison?.finding?.target==2,moved.comparison?.next?.finding.target==2,
+              moved.comparison?.next?.returning==false else {throw ImportError.bad("Clean lift hid a new catch")}
+        for bar in [1,5] {
+            let exchange=student(.recital,.tempo)
+            play(exchange,shaped:true,manual:true,change:(0.046,0.066),changeNumber:bar)
+            guard exchange.comparison?.finding?.target==bar*4 else {throw ImportError.bad("Lost the bass change")}
+            exchange.polishPhrase()
+            guard let drill=exchange.segment,drill.span.contains((bar-1)*4),
+                  exchange.pedalCursor<=2*(bar-1) else {throw ImportError.bad("Retry lost the preceding pedal")}
+            play(exchange,shaped:true,manual:true)
+            guard exchange.pedalMisses==0,exchange.comparison?.finding?.reached==true,
+                  exchange.comparison?.next?.returning==true else {throw ImportError.bad("Cannot finish the bass change retry")}
+            exchange.polishPhrase()
+            play(exchange,shaped:true,manual:true)
+            guard exchange.segment==nil,exchange.comparison?.finding?.returned==true,
+                  exchange.comparison?.finding?.reached==true,exchange.comparison?.next==nil else {
+                throw ImportError.bad("Lost the same pedal change in the whole piece")
+            }
+        }
+        print("PASS pedal overlap, late key elsewhere, held ending, new target and full recital returns")
         let offset=student(.steps,.tempo)
         offset.begin(Segment(span:1..<6,phrase:nil),mode:.tempo,rate:0.5)
         play(offset,late:3,extra:true)
