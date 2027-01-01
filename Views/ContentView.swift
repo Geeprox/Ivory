@@ -187,8 +187,8 @@ struct ContentView:View {
                 Tool("music.note.list","读谱","查看当前乐句的五线谱、手位与听辨",lit:lesson.route != nil){lesson.openDesk()}.disabled(lesson.cues.isEmpty)
                 if lesson.hasPracticeRecord {Tool("chart.bar.xaxis","练习记录  ⌘R"){lesson.openReport()}}
                 divider
-                panelTool(.keyboard,lesson.micEnabled ? "mic.fill":"pianokeys",
-                          lesson.micLive ? lesson.heardNotes:lesson.devices.isEmpty ? "":"MIDI",
+                panelTool(.keyboard,lesson.micLive ? "mic.fill":lesson.micEnabled ? "mic":"pianokeys",
+                          lesson.micLive ? lesson.heardNotes:lesson.micEnabled || lesson.devices.isEmpty ? "":"MIDI",
                           "琴键与输入",lit:lesson.micEnabled || !lesson.devices.isEmpty)
                 if lesson.accompaniment==nil && lesson.song.study==nil && (!lesson.song.isPianoLine || lesson.song.tracks.count>1 || lesson.song.isNight) {
                     panelTool(.tracks,"slider.horizontal.3","","音轨与编排")

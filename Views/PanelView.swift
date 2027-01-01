@@ -1,7 +1,47 @@
 import SwiftUI
 
+struct MIDICheck:View {
+    let monitor:MIDIInput.Monitor
+    private var pedal:String {
+        guard let value=monitor.pedal?.value else {return "试踩踏板"}
+        return value==0 ? "已抬起":value<64 ? "浅踩":"已踩下"
+    }
+    var body:some View {
+        HStack(spacing:12) {
+            if let hit=monitor.strike {
+                Text(Keys.name(hit.pitch)).font(.system(size:18,weight:.semibold,design:.rounded))
+                    .foregroundStyle(Color.champagne).frame(minWidth:38,alignment:.leading)
+                Text("力度 \(hit.velocity)").monospacedDigit().fixedSize()
+                GeometryReader {area in
+                    Capsule().fill(.white.opacity(0.12))
+                        .overlay(alignment:.leading) {
+                            Capsule().fill(Color.champagne).frame(width:area.size.width*CGFloat(hit.velocity)/127)
+                        }
+                }.frame(height:4).accessibilityHidden(true)
+            } else {
+                Text("弹一个音试试").foregroundStyle(.secondary)
+                Spacer()
+            }
+            Divider().frame(height:15)
+            Label {
+                Text(pedal)
+            } icon: {
+                let depth=Double(monitor.pedal?.value ?? 0)/127
+                VStack(spacing:2) {
+                    Capsule().frame(width:19,height:5)
+                        .rotationEffect(.degrees(-22*(1-depth)),anchor:.leading)
+                    Capsule().frame(width:21,height:1.5).opacity(0.6)
+                }.offset(y:3)
+            }.foregroundStyle((monitor.pedal?.value ?? 0)>0 ? Color.champagne:Color.secondary)
+            .frame(width:85,alignment:.leading)
+            .accessibilityLabel(monitor.pedal==nil ? pedal:"延音踏板"+pedal)
+        }.frame(height:24).accessibilityElement(children:.combine)
+    }
+}
+
 struct PanelView:View {
     @Bindable var lesson:Lesson
+    @State var monitor=MIDIInput.Monitor()
     var panel:Panel
     var close:()->Void
     var body:some View {
@@ -289,28 +329,48 @@ struct PanelView:View {
     var keyboard:some View {
         Group {
             heading("连接与试弹")
+            if lesson.devices.isEmpty {
+                note("接上支持 MIDI 的电钢琴后，Ivory 会自动连接。").onAppear{lesson.midi.refresh()}
+            } else {
+                ForEach(Array(lesson.devices.enumerated()),id:\.offset) {_,name in
+                    Label(name,systemImage:"pianokeys")
+                        .lineLimit(1).truncationMode(.middle).foregroundStyle(Color.champagne)
+                }
+                if !lesson.micEnabled && !lesson.playing && !lesson.original {
+                    MIDICheck(monitor:monitor)
+                        .onAppear {lesson.midi.monitor=monitor}
+                        .onDisappear {
+                            if lesson.midi.monitor===monitor {lesson.midi.monitor=nil}
+                            monitor.clear()
+                        }
+                }
+            }
+            Divider()
             Toggle("麦克风听琴",isOn:Binding(get:{lesson.micEnabled},set:lesson.useMicrophone))
                 .toggleStyle(.switch)
-            note(lesson.micEnabled ? "听琴时伴奏与节拍器静音。和弦识别仅供参考。":"练习时在本机识别单音和和弦，不保存录音。")
-            Divider()
-            if lesson.devices.isEmpty {
-                note("接上 MIDI 键盘后自动连接。").onAppear{lesson.midi.refresh()}
+            if lesson.micEnabled {
+                note("练习时只听琴声，伴奏和节拍器静音。关闭听琴后可用 MIDI 或电脑键盘。")
+            } else {
+                Divider()
+                computerKeys
             }
-            ForEach(lesson.devices,id:\.self){name in Label(name,systemImage:"checkmark.circle.fill")}
-            Divider()
+        }
+    }
+    private var computerKeys:some View {
+        Group {
             if lesson.song.study == .together {
                 Text("双手同向 · 两排白键")
                 Text("右手  Q  W  E  R  T  Y  U  I").foregroundStyle(Color.champagne)
                 Text("左手  A  S  D  F  G  H  J  K").foregroundStyle(Color.frost)
                 note("从 C3 和 C4 开始。等我弹时也可以分别按下两个音。")
             } else {
-            Text("也可以点击琴键，或使用电脑键盘")
-            VStack(spacing:5) {
-                Text("W   E       T   Y   U       O   P  ").foregroundStyle(Color.frost)
-                Text("A   S   D   F   G   H   J   K   L   ;   '")
-            }.font(.system(size:12,weight:.medium,design:.monospaced))
-            Stepper("A 键对应 C\(lesson.oct)",value:$lesson.oct,in:(lesson.song.isPianoLine ? 0:1)...7)
-            note("Z / X 降低或升高一个八度。空格播放与暂停，左右方向键逐音查看。电脑按键的力度固定。")
+                Text("电脑键盘")
+                VStack(spacing:5) {
+                    Text("W   E       T   Y   U       O   P  ").foregroundStyle(Color.frost)
+                    Text("A   S   D   F   G   H   J   K   L   ;   '")
+                }.font(.system(size:12,weight:.medium,design:.monospaced))
+                Stepper("A 键对应 C\(lesson.oct)",value:$lesson.oct,in:(lesson.song.isPianoLine ? 0:1)...7)
+                note("Z / X 切换八度。电脑按键的力度固定。")
             }
         }
     }

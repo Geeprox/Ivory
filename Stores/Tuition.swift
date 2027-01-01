@@ -82,7 +82,7 @@ extension Lesson {
     func updateDamper(_ t:Double,stamp:Double=CACurrentMediaTime()) {
         let level:Int
         if original || pedalMode == .off {level=0}
-        else if pedalMode == .auto {level=playing ? pedalPlan.level(t):0}
+        else if pedalMode == .auto {level=playing ? pedalPlan.level(t):midiPedal}
         else {level=shiftPedal || mousePedal ? 127:midiPedal}
         if level != pedalLevel {
             pedalLevel=level
@@ -121,7 +121,7 @@ extension Lesson {
             else if waiting != nil || pedalTarget != nil {t=min(time,t)}
         }
         let tolerance=(mode == .wait ? 0.09:0.18)*rate
-        let firstPress=pedalMode == .auto && ((midi ?? 0)>0 || shift==true || mouse==true)
+        let firstPress=pedalMode == .auto && ((playing && (midi ?? 0)>0) || shift==true || mouse==true)
         if firstPress {
             if playing && mode != .show {
                 pedalMode = .manual

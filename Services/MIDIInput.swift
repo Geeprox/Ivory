@@ -1,8 +1,18 @@
 import Foundation
 import CoreMIDI
 import AVFoundation
+import Observation
 
 final class MIDIInput {
+    @Observable final class Monitor {
+        var strike:(pitch:Int,velocity:Int,source:UInt32)?
+        var pedal:(value:Int,source:UInt32)?
+        func clear(source:UInt32?=nil) {
+            if source==nil || strike?.source==source {strike=nil}
+            if source==nil || pedal?.source==source {pedal=nil}
+        }
+    }
+    weak var monitor:Monitor?
     private(set) var timestamp:Double?
     var onChange:([String])->Void = {_ in}
     var onKey:(Int,Int)->Void = {_,_ in}
@@ -84,6 +94,7 @@ final class MIDIInput {
     }
     func clear(at stamp:Double) {
         since=stamp
+        monitor?.clear()
         keys.removeAll()
         pedalSource=nil
     }
@@ -93,6 +104,7 @@ final class MIDIInput {
         return released
     }
     private func reset(_ source:UInt32) {
+        monitor?.clear(source:source)
         let released=releaseKeys(source)
         let pedal=pedalSource==source
         if pedal {pedalSource=nil}
@@ -115,6 +127,7 @@ final class MIDIInput {
                 switch key {
                 case 64 where pedalSource==nil || pedalSource==source:
                     pedalSource=vel==0 ? nil:source
+                    monitor?.pedal=(vel,source)
                     onPedal(vel)
                 case 120:reset(source)
                 case 123:for pitch in releaseKeys(source) {onKey(pitch,0)}
@@ -122,6 +135,7 @@ final class MIDIInput {
                 }
             } else if status==9 && vel>0 {
                 keys[source,default:[]].insert(key)
+                monitor?.strike=(key,vel,source)
                 onKey(key,vel)
             } else if keys[source]?.remove(key) != nil,!keys.values.contains(where:{$0.contains(key)}) {
                 onKey(key,0)

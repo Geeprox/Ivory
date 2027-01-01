@@ -328,6 +328,51 @@ import CoreMIDI
         }
         print("PASS legacy touch removed, reach and beginner preference survive relaunch")
     }
+    @MainActor static func checkMIDITrial(_ root:URL) throws {
+        let app=Lesson(store:nil)
+        app.song=Study.middle.score;app.ready=true;app.focus=[0];app.rebuild()
+        app.midi.onChange(["Digital Piano"])
+        let probe=MIDIInput.Monitor()
+        app.midi.monitor=probe
+        let t=CACurrentMediaTime()
+        deliver([(t,[0x90,60,84]),(t+0.01,[0xb0,64,42]),(t+0.1,[0x90,60,0])],to:app.midi)
+        guard probe.strike?.pitch==60,probe.strike?.velocity==84,probe.pedal?.value==42,
+              app.pressed.isEmpty,app.pedalMode == .auto,app.pedalLevel==42 else {
+            throw ImportError.bad("A note release erased trial velocity or a trial changed the pedal mode")
+        }
+        app.midi.receive([0xb0,64,127],stamp:t+0.2)
+        app.midi.disconnect(7)
+        guard probe.strike?.pitch==60,probe.pedal?.value==127,app.pedalLevel==127 else {
+            throw ImportError.bad("A second keyboard erased another piano's held pedal")
+        }
+        let panel=PanelView(lesson:app,monitor:probe,panel:.keyboard,close:{})
+        let view=NSHostingView(rootView:panel.background(Color(white:0.10))
+            .environment(\.colorScheme,.dark).environment(\.displayScale,2))
+        view.setFrameSize(view.fittingSize)
+        view.layoutSubtreeIfNeeded()
+        guard view.bounds.width==365,let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) else {
+            throw ImportError.bad("MIDI connection panel preview")
+        }
+        view.cacheDisplay(in:view.bounds,to:bitmap)
+        guard let data=bitmap.representation(using:.png,properties:[:]) else {throw ImportError.bad("MIDI preview PNG")}
+        try data.write(to:root.appendingPathComponent("midi-trial.png"))
+        app.midi.receive([0xb0,64,0],stamp:t+0.3)
+        guard probe.pedal?.value==0,app.pedalLevel==0,app.results.total==0,app.results.take.isEmpty else {
+            throw ImportError.bad("A paused pedal reached the lesson")
+        }
+        app.midi.receive([0x90,62,64],stamp:t+0.31,source:7)
+        app.midi.receive([0xb0,120,0],stamp:t+0.33,source:7)
+        guard probe.strike==nil,probe.pedal?.value==0 else {throw ImportError.bad("Invalid reset across MIDI devices")}
+        app.midi.disconnect()
+        guard probe.strike==nil,probe.pedal==nil else {throw ImportError.bad("Disconnected piano left trial data")}
+        app.midi.receive([0x90,48,45],stamp:t+0.4)
+        app.studyRun(.wait)
+        guard probe.strike==nil,app.stage.pressed.isEmpty,app.results.total==0 else {
+            throw ImportError.bad("Trial notes leaked into the next practice")
+        }
+        app.pause()
+        print("PASS MIDI trial velocity, half pedal, release, disconnect and practice reset")
+    }
     final class ListeningFixture:ListeningInput {
         var unavailable=false
         var send:((PitchFollower.Event)->Void)?
@@ -354,6 +399,15 @@ import CoreMIDI
         func check(_ ok:Bool,_ reason:String) {
             if !ok {failures.append(reason);print("FAIL input",reason)}
         }
+        let (cold,coldSource)=exercise(.together,.wait,unavailable:true)
+        cold.ready=false
+        cold.begin(Segment(span:0..<2,phrase:nil),mode:.wait,rate:1)
+        check(cold.visualPractice && !cold.playing && !cold.hasPracticeRecord,"Missing input started a silent graded wait")
+        coldSource.unavailable=false
+        cold.play()
+        check(cold.micLive && cold.playing && cold.results.acoustic,"Waiting for output bypassed microphone isolation")
+        cold.toggle()
+        check(!cold.playing && coldSource.send==nil,"Visual practice could not stop a listener")
         let (failed,device)=exercise(.middle,.tempo,unavailable:true)
         failed.tick(now:failed.beatClock+20)
         print("Unavailable input",failed.message ?? "", "report",failed.report,"history",failed.sessions.map(\.score))
@@ -446,7 +500,7 @@ import CoreMIDI
         check(partial.listeningHelp != nil && source.send != nil && partial.stage.targets==[60] &&
               partial.listening==nil,"Model B partial chord skipped, played itself or lost the right hand")
         partial.hearWaitingGroup()
-        check(detected.contains(48) && !detected.contains(60) && partial.review.focus?.heard==detected &&
+        check((detected==[48] || detected==[48,67]) && partial.review.focus?.heard==detected &&
               partial.review.focus?.keysToCheck==[60] && partial.review.focus?.issue==nil &&
               partial.listening == .check && source.send==nil &&
               partial.playbackTrack.events.filter{$0.value>0}.compactMap(\.pitch)==[48,60,48,60],
@@ -3804,7 +3858,7 @@ import CoreMIDI
     @MainActor static func main() throws {
         setbuf(stdout,nil)
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
-        do {try checkMIDIPractice();try checkInputBoundaries(root);try checkListeningReview(root)}
+        do {try checkMIDIPractice();try checkMIDITrial(root);try checkInputBoundaries(root);try checkListeningReview(root)}
         catch {print("FAIL:",error);exit(1)}
         if CommandLine.arguments.dropFirst(2).first=="--phrasing" {
             do {try checkRecital(root);try checkProgression(root);try checkCoach(root,phrasingOnly:true)}
