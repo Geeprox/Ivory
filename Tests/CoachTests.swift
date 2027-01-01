@@ -569,8 +569,9 @@ import CoreMIDI
     }
     @MainActor static func checkChordBalance(_ root:URL,_ student:(Study,Mode)->Lesson) throws {
         enum Playing {case heavy,light,fixed,oneAccent,oneFinger}
-        func play(_ app:Lesson,_ style:Playing) {
+        func play(_ app:Lesson,_ style:Playing,withoutVelocity target:Int?=nil) {
             var packets=[(Double,[UInt8])]()
+            var computer=Set<Double>()
             for i in app.segment?.span ?? app.cues.indices {
                 let cue=app.cues[i]
                 let bass=cue.notes.filter(\.left).map(\.pitch).sorted()
@@ -582,11 +583,24 @@ import CoreMIDI
                     let heavy=style == .heavy || (style == .oneAccent && i==2) || (style == .oneFinger && k==0)
                     let left=(heavy ? 88:39)+k*2
                     let v=style == .fixed ? 80:(note.left ? left:61)+i%4
+                    if i==target,note.left,k==0 {computer.insert(start);computer.insert(end)}
                     packets.append((start,[0x90,UInt8(note.pitch),UInt8(v)]))
                     packets.append((end,[0x80,UInt8(note.pitch),0]))
                 }
             }
-            deliver(packets.sorted{$0.0<$1.0},to:app.midi)
+            if app.song.study == .chordColor,let start=packets.map(\.0).min() {
+                app.results.record(nil,103,at:start+0.09)
+                app.results.record(nil,32,at:start+0.45)
+                app.results.record(nil,0,at:start+0.62)
+            }
+            let ordered=packets.sorted{$0.0<$1.0}
+            if computer.isEmpty {deliver(ordered,to:app.midi)}
+            else {
+                for (stamp,bytes) in ordered {
+                    if computer.contains(stamp) {app.key(Int(bytes[1]),Int(bytes[2]),stamp:stamp)}
+                    else {app.midi.receive(bytes,stamp:stamp)}
+                }
+            }
             app.pause(finishing:true);app.assess(finished:true);app.report=true
         }
         var errors=[String]()
@@ -611,13 +625,33 @@ import CoreMIDI
                 print("Voicing same right hand and timing",preserved,"events",a.count,b.count)
                 check(preserved,"Comparison changed my performance beyond the left-hand velocity in "+study.title)
             } else {check(false,"Missing comparison in "+study.title)}
-            if study == .chordColor {try reportImage(app,root,"chord-balance")}
+            if study == .chordColor {
+                check(app.comparison?.model.steps.filter{$0.id<0}.map(\.velocity)==[103,32,0],"Changed the recorded pedal")
+                try reportImage(app,root,"chord-balance")
+            }
         }
         for style in [Playing.light,.fixed,.oneAccent,.oneFinger] {
             let app=student(.chordColor,.tempo)
             play(app,style)
             check(app.review.steady && app.coaching==nil && app.review.expressionTip==nil &&
                   app.review.comparedDynamics==(style != .fixed),"False or absent balance evidence for \(style)")
+        }
+        for omit in [false,true] {
+            let app=student(.waltz,.tempo)
+            play(app,.heavy)
+            guard let drill=app.coaching else {throw ImportError.bad("No chord drill")}
+            app.followCoach();play(app,.light)
+            check(app.coaching?.step == .confirm && app.teacher.history.isEmpty,"First try promoted a chord drill")
+            app.followCoach();play(app,.light)
+            check(app.coaching?.step == .restore && app.teacher.history.isEmpty,"Did not restore the chord lesson")
+            app.followCoach()
+            check(app.rate==1 && app.segment==nil && app.playing,"Lost the original tempo or passage")
+            play(app,.light,withoutVelocity:omit ? drill.target:nil)
+            let promoted=app.revisits.first?.passed != nil
+            print("Voicing return missing target",omit,"policy count",app.teacher.history.count,"promoted",promoted)
+            check(app.review.comparedDynamics && promoted == !omit &&
+                  (omit ? app.teacher.history.isEmpty:app.teacher.history.first?.passed==true),
+                  "Transfer ignored the target chord's own evidence")
         }
         guard errors.isEmpty else {throw ImportError.bad("Voicing failed \(errors.count) checks")}
         print("PASS voicing: chord evidence and an unchanged melody, timing and release")
