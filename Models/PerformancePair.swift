@@ -39,6 +39,7 @@ struct PerformancePair {
         let focus:Bool
     }
     let contour:[Accent]
+    let lighterLeft:[Int:Int]
 
     private static func frame(_ time:Double,from start:Double)->Int32 {
         Int32(max(0,((time-start)*44100).rounded()))
@@ -137,7 +138,7 @@ struct PerformancePair {
 
     init?(take:Practice,review:Review,cues:[Cue],range:Range<Double>,rate:Double,
           target:Int,span:Range<Int>,free:Bool,reference:[Note],pedal:PedalPlan,
-          timing:PhraseClock,finding:Expression?) {
+          timing:PhraseClock,finding:Expression?,balanceLimit:Int?=nil) {
         guard span.contains(target),span.lowerBound>=0,span.upperBound<=cues.count,
               rate>0,let first=review.points.first,let last=review.points.last,
               let onset=take.take.lazy.filter({$0.pitch != nil && $0.value>0}).map(\.time).min(),
@@ -166,7 +167,8 @@ struct PerformancePair {
             var pad:Double
             if span.lowerBound==first.id {pad=max(0.08,zero-onset+0.02)}
             else {pad=min(0.18,(start-cues[span.lowerBound-1].time)/(2*rate))}
-            if finding?.kind == .line,let attack=cues[span.lowerBound].notes.compactMap({take.touches[$0.id]?.onset}).min() {
+            if finding?.kind == .line || balanceLimit != nil,
+               let attack=cues[span.lowerBound].notes.compactMap({take.touches[$0.id]?.onset}).min() {
                 pad=max(pad,zero-attack+0.02)
             }
             lead=pad
@@ -182,6 +184,37 @@ struct PerformancePair {
         guard let player=Self.performance(take,window:window) else {return nil}
         self.player=player;self.span=span;self.target=target
         self.finding=finding;self.speed=rate;self.lead=lead
+        if let limit=balanceLimit {
+            let attacks=cues[span].flatMap(\.notes).compactMap{take.touches[$0.id]?.onset}
+            guard attacks.allSatisfy(window.contains),
+                  review.points.first(where:{$0.id==target})?.issue == .balance else {return nil}
+            var steps=player.steps,levels=[Int:Int](),used=Set<Int>()
+            for point in review.points where span.contains(point.id) {
+                guard let level=point.dynamics,level.difference>=limit else {continue}
+                let softer=level.softer,left=level.softerLeft
+                guard left<level.left else {continue}
+                // MIDI order within a chord is arbitrary. Verify both hands
+                // against the unedited take before changing any bass attacks.
+                for n in point.cue.notes {
+                    let velocity=level.leftLevels[n.id] ?? level.right
+                    guard let touch=take.touches[n.id],touch.velocity==velocity else {return nil}
+                    let frame=Self.frame(touch.onset,from:window.lowerBound)
+                    let matches=player.steps.indices.filter {j in
+                        let s=player.steps[j]
+                        return s.frame==frame && s.id>=0 && s.pitch==n.pitch && s.velocity==velocity
+                    }
+                    guard matches.count==1,let j=matches.first,used.insert(j).inserted else {return nil}
+                    if let value=softer[n.id] {steps[j].velocity=Int32(value)}
+                }
+                levels[point.id]=left
+            }
+            guard levels[target] != nil else {return nil}
+            model=Clip(steps)
+            lighterLeft=levels
+            contour=[]
+            return
+        }
+        lighterLeft=[:]
         if let finding,finding.kind == .line {
             var steps=player.steps,accents=[Accent]()
             let ids=Set(cues[target].notes.map(\.id))

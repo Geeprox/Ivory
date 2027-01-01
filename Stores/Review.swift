@@ -53,17 +53,29 @@ extension Lesson {
     }
 
     var checksVoiceBalance:Bool {
-        route==nil && part == .both && !original && (song.study == .voicing || song.melodyTrack != nil)
+        guard route==nil,part == .both,!original else {return false}
+        if song.melodyTrack != nil {return true}
+        if let accompaniment {
+            return !accompaniment.melody.isEmpty && Cue.group(accompaniment.melody).allSatisfy {
+                $0.notes.count==1 && $0.notes[0].reading?.check != true
+            }
+        }
+        switch song.study {
+        case .voicing,.waltz,.chordColor,.passingTone:return true
+        case .bassPattern:return bassStudy?.pattern == .block
+        default:return false
+        }
     }
     func assess(finished:Bool,at date:Date=Date()) {
         guard !review.finished else {return}
-        review=Review(results,cues:cues,section:lower..<upper,study:song.study,finished:finished)
+        let compare=checksVoiceBalance
+        review=Review(results,cues:cues,section:lower..<upper,study:song.study,finished:finished,balanceTip:!compare)
         if song.study?.usesPedal == true && route==nil {
             let expected=max(0,pedalPlan.nextIndex(upper.nextDown)-firstPedalAction(lower))
             if pedalMode != .manual || pedalMisses>0 || pedalHits != expected {review.steady=false}
         }
         if finished {
-            if checksVoiceBalance {
+            if compare {
                 review.compareVoices(results,melody:song.melodyTrack)
             }
             recordEvidence(at:date)

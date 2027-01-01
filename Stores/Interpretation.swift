@@ -123,15 +123,21 @@ extension Lesson {
                 else {break}
             }
         }
+        func pair(_ notes:[Note],_ advice:Expression?,balanceLimit:Int?=nil)->PerformancePair? {
+            PerformancePair(take:results,review:review,cues:cues,range:lower..<upper,
+                rate:rate,target:center,span:span,free:mode == .wait,reference:notes,
+                pedal:damper,timing:advice?.kind == .line || balanceLimit != nil ? PhraseClock():demonstrationClock,
+                finding:advice,balanceLimit:balanceLimit)
+        }
+        if (coaching ?? exercise)?.skill == .balance {
+            guard coaching?.step == .drill else {return}
+            comparison=pair([],nil,balanceLimit:song.melodyTrack==nil ? -6:8)
+            return
+        }
         let keys=cues[span].flatMap(\.notes).map{voiced[$0.id] ?? $0}
         let model=PerformancePair.example(keys,target:cues[center],finding:finding,plan:coaching,
                                            rate:rate,take:results) {levels in
             !checksVoiceBalance || review.keepsBalance(results,melody:song.melodyTrack,span:span,levels:levels)
-        }
-        func pair(_ notes:[Note],_ advice:Expression?)->PerformancePair? {
-            PerformancePair(take:results,review:review,cues:cues,range:lower..<upper,
-                rate:rate,target:center,span:span,free:mode == .wait,reference:notes,
-                pedal:damper,timing:advice?.kind == .line ? PhraseClock():demonstrationClock,finding:advice)
         }
         comparison=pair(model,finding)
         if comparison==nil,finding?.kind == .line {comparison=pair(keys,nil)}

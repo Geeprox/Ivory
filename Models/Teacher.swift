@@ -1,32 +1,38 @@
 import Foundation
 
 extension Review {
+    private func balanceWindow(at i:Int)->[Balance]? {
+        guard let target=points[i].dynamics else {return nil}
+        let range=(i-3..<i+4).clamped(to:points.indices)
+        let local=points[range].compactMap(\.dynamics)
+        guard local.count>=3,local.contains(where:{$0.left != target.left || $0.right != target.right}) else {return nil}
+        return local
+    }
+    func hasBalanceEvidence(at id:Int)->Bool {
+        guard comparedDynamics,let i=points.firstIndex(where:{$0.id==id}) else {return false}
+        return balanceWindow(at:i) != nil
+    }
+
     /// One comparison per clean, paired attack. Skip ambiguous textures,
     /// computer keys, fixed velocity and one-off bass accents. A general
     /// piece needs stronger evidence than a lesson explicitly on voicing.
     mutating func compareVoices(_ take:Practice,melody:Int?,replacing:[Int:Int]=[:]) {
-        guard steady,!take.acoustic,!take.interrupted,finished else {return}
-        var pairs=[Int:Balance]()
-        for (i,p) in points.enumerated() {
-            let notes=p.cue.notes
-            guard notes.count==2,let l=notes.first(where:\.left),let r=notes.first(where:{!$0.left}),
-                  l.pitch<r.pitch,melody==nil || (r.track==melody && l.track != melody),
-                  let a=replacing[l.id] ?? take.touches[l.id]?.velocity,
-                  let b=replacing[r.id] ?? take.touches[r.id]?.velocity,
-                  (1...127).contains(a),(1...127).contains(b) else {continue}
-            pairs[i]=Balance(left:a,right:b)
+        guard steady,!take.acoustic,!take.interrupted,!take.inputLost,finished else {return}
+        for i in points.indices {
+            points[i].dynamics=Balance(points[i].cue,take:take,melody:melody,replacing:replacing)
         }
-        guard pairs.count>=3,Set(pairs.values.map(\.left)).count>1 || Set(pairs.values.map(\.right)).count>1 else {return}
-        comparedDynamics=true
-        for (i,level) in pairs {points[i].dynamics=level}
+        comparedDynamics=false
         let limit=melody==nil ? -6:8
-        for (i,level) in pairs where level.difference>=limit {
-            let local=(i-3...i+3).compactMap{pairs[$0]}
-            let weak=local.filter{$0.difference>=limit}
-            guard local.count>=3,weak.count*3>=local.count*2 else {continue}
+        for i in points.indices {
+            guard let level=points[i].dynamics,let local=balanceWindow(at:i) else {continue}
+            comparedDynamics=true
+            guard level.difference>=limit,local.filter({$0.difference>=limit}).count*3>=local.count*2 else {continue}
             let reason=level.difference>=8 ? "左手更重，试着让伴奏轻一点":"两手力度接近，旋律还不够突出"
             points[i].flag(.balance,reason,200+level.difference)
             steady=false
+        }
+        if !comparedDynamics {
+            for i in points.indices {points[i].dynamics=nil}
         }
     }
     // The first and last few attacks have different neighbours in a short

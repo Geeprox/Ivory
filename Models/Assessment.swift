@@ -12,7 +12,41 @@ struct Review {
     // a strike, never relative to the level of the output device.
     struct Balance {
         let left:Int,right:Int
+        let leftLevels:[Int:Int]
         var difference:Int {left-right}
+        var softer:[Int:Int] {
+            let scale=min(0.85,Double(max(1,right-12))/Double(left))
+            return leftLevels.mapValues{max(1,Int((Double($0)*scale).rounded()))}
+        }
+        var softerLeft:Int {Self.median(softer)}
+
+        private static func median(_ levels:[Int:Int])->Int {
+            let sorted=levels.values.sorted()
+            return (sorted[(sorted.count-1)/2]+sorted[sorted.count/2]+1)/2
+        }
+
+        init?(_ cue:Cue,take:Practice,melody:Int?=nil,replacing:[Int:Int]=[:]) {
+            let notes=cue.notes
+            guard (2...5).contains(notes.count),cue.pitches.count==notes.count,
+                  let lead=notes.first(where:{!$0.left}),melody==nil || lead.track==melody else {return nil}
+            var levels=[Int:Int]()
+            var first=Double.infinity,last = -Double.infinity
+            for n in notes {
+                guard n.id==lead.id || (n.left && n.pitch<lead.pitch && n.track != melody),
+                      n.reading?.check != true,levels[n.id]==nil,
+                      let touch=take.touches[n.id],touch.onset.isFinite,
+                      let played=touch.velocity,(1...127).contains(played) else {return nil}
+                let level=replacing[n.id] ?? played
+                guard (1...127).contains(level) else {return nil}
+                levels[n.id]=level
+                first=min(first,touch.onset)
+                last=max(last,touch.onset)
+            }
+            guard last<=first+Double(Review.syncGoal)/1000,let top=levels.removeValue(forKey:lead.id) else {return nil}
+            leftLevels=levels
+            left=Self.median(levels)
+            right=top
+        }
     }
     var comparedDynamics=false
     struct Point:Identifiable {
@@ -123,7 +157,7 @@ struct Review {
     var lastTime:Double {points.last?.cue.notes.map(\.end).max() ?? 0}
 
     init() {}
-    init(_ take:Practice,cues:[Cue],section:Range<Double>,study:Study?,finished:Bool) {
+    init(_ take:Practice,cues:[Cue],section:Range<Double>,study:Study?,finished:Bool,balanceTip:Bool=true) {
         self.finished=finished
         let ids=cues.indices.filter{section.contains(cues[$0].time)}
         guard !ids.isEmpty else {return}
@@ -253,14 +287,8 @@ struct Review {
         } else if study == .bassMap {
             let bass=cues.flatMap(\.notes).filter(\.left).compactMap(held)
             if bass.contains(where:{$0<0.74}) {expressionTip="把低音留到第四拍，再松手换下一个根音"}
-        } else if study == .voicing || study == .recital || study.teachesBass {
-            // A fixed-velocity computer keyboard gives no evidence of
-            // balance. Compare only simultaneous attacks on dynamic inputs.
-            let pairs=cues.compactMap{cue -> Int? in
-                guard let low=cue.notes.first(where:{$0.left}),let high=cue.notes.first(where:{!$0.left}),
-                      let l=take.touches[low.id]?.velocity,let h=take.touches[high.id]?.velocity else {return nil}
-                return h-l
-            }
+        } else if balanceTip && (study == .voicing || study == .recital || study.teachesBass) {
+            let pairs=cues.compactMap{Balance($0,take:take)}.map{$0.right-$0.left}
             if pairs.count>=4,Set(pairs).count>1,pairs.sorted()[pairs.count/2]<7 {
                 expressionTip="先把左手弹轻，让右手的旋律唱出来"
             }
