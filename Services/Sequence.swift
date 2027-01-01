@@ -35,10 +35,10 @@ extension Grand {
         if end.isFinite && plan.level(end.nextDown)>0 {step(end,-1,0,0)}
         // Predict a change of bass under one continuous pedal. Use the full
         // interval, even when seeking into the tail of the previous chord.
-        var overlaps=[Int:Int32]()
+        var overlaps=[Int:Int32](),neighbours=[Int:Int32]()
         if !plan.events.isEmpty,notes.contains(where:\.singing) {
             let bass=notes.filter{$0.left && !$0.singing && $0.pitch<=65 && interval.contains($0.start)}
-            var next=0
+            var next=0,window=0
             for n in bass where n.pitch<56 {
                 while next<bass.count,bass[next].start<=n.start+0.045 {next+=1}
                 guard next<bass.count else {break}
@@ -47,6 +47,23 @@ extension Grand {
                 guard lift>0,plan.events[lift-1].down,change<end,
                       lift==plan.events.count || plan.events[lift].time>change else {continue}
                 overlaps[n.id]=Int32(clamping:Int(sample(change)-sample(n.start)))
+                // A refresh clears old strings. It must not also drop
+                // the density protection of the newly released bass.
+                // Match the producer's three-second preview horizon.
+                while window<plan.refreshed.count && plan.refreshed[window].upperBound<=n.start {window+=1}
+                guard window<plan.refreshed.count,plan.refreshed[window].contains(n.start) else {continue}
+                let down=plan.refreshed[window].lowerBound,earliest=sample(change)-3*44100*rate
+                var recent=Set<Int>(),j=next
+                while j<bass.count && bass[j].start<=change {j+=1}
+                while j>0 {
+                    j-=1
+                    let b=bass[j]
+                    if sample(b.start)<earliest {break}
+                    if b.pitch<60 && b.pitch != n.pitch && b.velocity>=12 && b.end>down {
+                        recent.insert(b.pitch)
+                    }
+                }
+                neighbours[n.id]=Int32(recent.count)
             }
         }
         let pedalDownFrame=plan.down(start) ? sample(plan.events[plan.nextIndex(start)-1].time):nil
@@ -68,6 +85,7 @@ extension Grand {
             if lift>start && frame(lift)>frame(n.start) {
                 step(n.start,n.id,n.pitch,n.velocity,n.connection)
                 events[events.count-1].bassOverlapFrame=overlaps[n.id] ?? 0
+                events[events.count-1].bassNeighbours=neighbours[n.id] ?? 0
                 if n.singing {
                     // Hand travel can shorten contact without shortening the
                     // intended line. The separate release still uses n.end.
@@ -83,7 +101,7 @@ extension Grand {
                                     elapsed:Int32(elapsed),keyReleased:n.end<=start ? 1:0,
                                     attackPedal:plan.down(n.start) ? 1:0,connection:n.connection,returnFrames:0,
                                     singingFrames:n.singing ? Int32(clamping:Int(sample(min(n.end+n.earlyLift,end))-sample(n.start))):0,
-                                    bassOverlapFrame:overlaps[n.id] ?? 0,
+                                    bassOverlapFrame:overlaps[n.id] ?? 0,bassNeighbours:neighbours[n.id] ?? 0,
                                     attackTrim:0,partialPole:0,bassDepth:0,release:IvoryRelease()))
             if replayDepths,n.end<=start {
                 let i=events.count-1,from=sample(n.end)

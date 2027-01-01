@@ -200,6 +200,7 @@ struct PedalPlan {
     private(set) var depths=[PedalEvent]()
     var playback:[PedalEvent] {depths.isEmpty ? events:depths}
     private(set) var gestures=[PedalEvent]()
+    private(set) var refreshed=[Range<Double>]()
     var cues:[PedalEvent] {gestures.isEmpty ? events:gestures}
 
     private mutating func setDepths(_ points:[PedalEvent]) {
@@ -318,7 +319,75 @@ struct PedalPlan {
             }
             result.setDepths(points)
         }
+        if result.depths.isEmpty {
+            result.refreshBass(groups,beat:60/max(45,min(180,score.tempos[0].bpm)),written:original,
+                               capacity:16384-2*keys.count-2)
+        }
         return result
+    }
+
+    // A binary pedal copied from the backing track can span several
+    // harmonies in the reduction. A new bass is a candidate, not a grid:
+    // count only released strings and replace (don't add) restruck keys.
+    private mutating func refreshBass(_ groups:[Cue],beat:Double,written:[Int:Double],capacity:Int) {
+        var changes=[PedalEvent](),cursor=0
+        for i in stride(from:1,to:events.count,by:2) {
+            let start=events[i-1].time,stop=events[i].time
+            guard stop-start>4.5*beat else {continue}
+            while cursor<groups.count && groups[cursor].time<start-0.15 {cursor+=1}
+            var strings=[Int:Note](),base:Int?,since=start,strokes=0
+            var protectedUntil=start,lastMelody = -Double.infinity
+            let initialCount=changes.count
+            while cursor<groups.count && groups[cursor].time<stop {
+                let g=groups[cursor],t=g.time
+                cursor+=1
+                let low=g.notes.filter{$0.left && $0.pitch<=55 && $0.end>start}
+                if let root=low.min(by:{$0.pitch<$1.pitch}),root.pitch<=48 {
+                    let bass=root.pitch
+                    let interval=abs(bass-(base ?? bass))%12
+                    let up=t+0.012,down=t+0.116
+                    if interval != 0,interval != 7,interval != 5,
+                       t-since>1.65*beat,stop-t>0.72*beat,strokes>=3,
+                       up>=protectedUntil,root.end>t+0.26*beat,
+                       (t-lastMelody>beat || g.notes.contains(where:{!$0.left})),
+                       g.notes.allSatisfy({$0.end>down+0.006}),
+                       !groups[cursor...].prefix(while:{$0.time<t+0.6*beat && $0.time<stop})
+                         .contains(where:{$0.notes.contains(where:{$0.left && $0.pitch<bass})}) {
+                        let current=g.pitches
+                        var residue=0.0,count=0
+                        for pitch in strings.keys.sorted() where !current.contains(pitch) {
+                            guard let n=strings[pitch],n.end<=up else {continue}
+                            let force=Double(n.velocity)/48
+                            residue+=force*force*exp(-(t-n.start)/2.4)
+                            count+=1
+                        }
+                        // A partial change lets a lighter tail decay through
+                        // the change. Only the heaviest accumulation clears
+                        // fully. The incoming harmony is still held at catch.
+                        if count>=2 && residue>0.42 && events.count+changes.count+2<=capacity {
+                            let depth=Int(max(0,52-11*residue).rounded())
+                            changes.append(PedalEvent(time:up,level:depth))
+                            changes.append(PedalEvent(time:down,down:true))
+                            since=down
+                            strings.removeAll(keepingCapacity:true)
+                            strokes=0
+                            base=bass
+                        }
+                    }
+                    if base==nil {base=bass}
+                }
+                for n in low {strings[n.pitch]=n;strokes+=1}
+                for n in g.notes where !n.left {
+                    lastMelody=max(lastMelody,n.end)
+                    if let end=written[n.id],end>n.end {protectedUntil=max(protectedUntil,end)}
+                }
+            }
+            if changes.count>initialCount {refreshed.append(start..<stop)}
+        }
+        guard !changes.isEmpty else {return}
+        coordinated=true
+        events=(events+changes).sorted{$0.time<$1.time}
+        if changes.contains(where:{$0.level>0 && !$0.down}) {setDepths(events)}
     }
 
     // Catch only a connected, unaccompanied sweep of one major/minor

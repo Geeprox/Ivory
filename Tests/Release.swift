@@ -657,6 +657,99 @@ import AVFoundation
         print("Connected attack dB",body,edge,"unchanged tail")
         precondition(abs(body)<0.1 && (-4 ... -1).contains(edge))
     }
+    static func checkPedalRefresh() {
+        let track=Track(id:0,name:"Hands",instrument:.piano,count:10,sourceName:"Ivory Score Harmony RH")
+        var score=Score(title:"Change",tracks:[track],notes:[],tempos:[Tempo(beat:0,time:0,bpm:90)],
+                        duration:6,meter:"4/4",isNight:false,initialTracks:[0],coverMIDI:Data())
+        let held=[PedalEvent(time:0,down:true),PedalEvent(time:5,down:false)]
+        score.pedalEvents=held
+        for (i,p) in [40,47,52,47,52,47,42,49,54,49].enumerated() {
+            let t=Double(i)/3
+            score.notes.append(Note(id:i,track:0,pitch:p,velocity:48,start:t,end:t+0.25,release:t+0.25,left:true))
+        }
+        func play(_ song:Score,_ natural:Bool=true)->PedalPlan {
+            PedalPlan.performance(song.notes,score:song,focus:[0],natural:natural)
+        }
+        var unchanged=score
+        unchanged.notes[6].pitch=40
+        precondition(play(unchanged).events.count==2 && play(score,false).events.count==2)
+        var recorded=score
+        recorded.pedalEvents.insert(PedalEvent(time:1,level:96),at:1)
+        precondition(play(recorded).playback.map(\.level)==[127,96,0])
+        var sparse=score
+        sparse.notes.removeAll{$0.start>0 && $0.start<2}
+        precondition(play(sparse).events.count==2)
+        var short=score
+        short.notes[6].end=2.14
+        precondition(play(short).events.count==2)
+        var exposed=score
+        exposed.notes.append(Note(id:10,track:0,pitch:72,velocity:64,start:1.5,end:1.9,release:1.9))
+        exposed.notes.sort{$0.start<$1.start}
+        precondition(play(exposed).events.count==2,"Don't clear an exposed melodic ending")
+        let plan=play(score)
+        precondition(plan.coordinated && plan.events.count==4,"Stale bass carried across new harmony")
+        let up=plan.events[1],catchTime=plan.events[2].time
+        precondition(up.level>0 && up.time>=2 && catchTime-up.time>0.065 && catchTime<2.24)
+        precondition(!plan.down(up.time) && plan.down(catchTime) && plan.cues.map(\.time)==plan.events.map(\.time))
+        let steps=Grand.sequence(score.notes,plan:plan,from:0)
+        precondition(steps.filter{$0.id<0}.map{Int($0.velocity)}==plan.events.map(\.level))
+        // The same bass entering after the partial change needs the same
+        // density protection on playback and when seeking into the chord.
+        var chord=score.notes
+        chord.append(Note(id:10,track:0,pitch:72,velocity:64,start:2,end:3,release:3,singing:true))
+        for p in 44...46 {
+            chord.append(Note(id:p,track:0,pitch:p,velocity:38,start:1,end:1.3,release:1.3,left:true))
+        }
+        chord.sort{$0.start<$1.start}
+        for t in [0,2.18] {
+            let queue=Grand.sequence(chord,plan:plan,from:t)
+            let root=queue.first{$0.id==6 && $0.velocity>0}
+            precondition((root?.bassNeighbours ?? 0)>=6)
+        }
+        print("Damper refresh on changed bass, sparse and recorded controls passed")
+    }
+    static func checkFeltContact() {
+        func contact(_ pitch:Int32,_ depth:Int32,_ legato:Float)->IvoryRelease {
+            var s=IvoryStep(frame:0,id:0,pitch:pitch,velocity:54)
+            s.connection=legato
+            ivoryAdvanceRelease(&s,depth,1323)
+            return s.release
+        }
+        let low=contact(40,0,0),slow=contact(40,0,1),upper=contact(76,0,0)
+        precondition(low.filter<upper.filter && low.gain>upper.gain)
+        precondition(slow.filter>low.filter && slow.gain>low.gain)
+        precondition(contact(40,32,0).filter>low.filter)
+        precondition(contact(90,0,0).filter==1 && contact(40,127,0).gain==1)
+    }
+    static func checkStringBody() {
+        // The same falling treble layer should retain its own decay. No
+        // reinforcement of the hammer, a steady recording or a dry tap.
+        func take(_ automatic:Int32,_ ratio:Double,_ connection:Float)->[Float] {
+            let p=ivoryCreate()!
+            defer {ivoryDestroy(p)}
+            ivoryAcoustics(p,0)
+            var pcm=[Int16]()
+            for i in 0..<44100 {
+                let v=Int16((i<8000 ? 1:ratio)*7200*sin(2*Double.pi*1046*Double(i)/44100))
+                pcm.append(v);pcm.append(v)
+            }
+            for layer:Int32 in 0..<4 {precondition(ivorySample(p,84,layer,0,pcm,44100)==1)}
+            var key=IvoryStep(frame:0,id:1,pitch:84,velocity:54)
+            key.connection=connection
+            key.singingFrames=22050
+            precondition(ivorySchedule(p,[key],1,1,automatic)==1)
+            var l=[Float](repeating:0,count:39690),r=l
+            ivoryRender(p,&l,&r,39690)
+            return l
+        }
+        precondition(take(0,1,1)==take(1,1,1) && take(0,0.14,0)==take(1,0.14,0))
+        let raw=take(0,0.14,1),supported=take(1,0.14,1)
+        precondition(raw.prefix(4410)==supported.prefix(4410) && raw.suffix(2205)==supported.suffix(2205))
+        func body(_ d:[Float])->Double {d[11025..<17640].reduce(0){$0+Double($1*$1)}}
+        let gain=10*log10(body(supported)/body(raw))
+        print("Fast-fading GP2 fixture body dB",gain)
+        guard (0.45...1.4).contains(gain) else {print("Insufficient or excessive treble support");exit(1)}
+    }
     static func main() throws {
         setbuf(stdout,nil)
         #if CORE_TEST
@@ -670,6 +763,9 @@ import AVFoundation
         checkSeekPhase()
         checkSharedPartial()
         checkHammerColour()
+        checkFeltContact()
+        checkStringBody()
+        checkPedalRefresh()
         let c5=ProcessInfo.processInfo.environment["IVORY_C5"]=="1"
         let modelB=ProcessInfo.processInfo.environment["IVORY_MODEL_B"]=="1"
         let loadStart=ProcessInfo.processInfo.systemUptime

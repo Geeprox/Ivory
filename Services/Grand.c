@@ -15,7 +15,7 @@ typedef struct {
     float first,second;
     double position,step;
     float gain, damping, cutoff, filter, lpL,lpR;
-    float hammer, bloom, connection, carry, late, power, transfer, attackTrim;
+    float hammer, bloom, connection, carry, late, power, transfer, attackTrim, shoulder;
     float bassOverlap, bassDepth, partialPole, partial[4], felt;
     int id, pitch, lifted, age, stopped, releaseAgeFrames, returnFrames, restruck, resumed;
     int previewStep;
@@ -333,7 +333,12 @@ void ivoryReset(IvoryPiano *p) {post(p,(Event){4,0,0,0});}
 void ivoryAcoustics(IvoryPiano *p,int enabled){post(p,(Event){6,0,0,enabled});}
 static void damping(Voice *v,int pedal) {
     float open=(float)pedal/64;
-    float cutoff=0.38f+open*0.60f;
+    // A closing damper takes the bright partials first. More felt area
+    // contacts a wound string. Ease the spectral loss on a slow return
+    // and at partial pedal depth, without changing the fundamental T60.
+    float bass=fminf(1,fmaxf(0,(76-v->pitch)/36.f));
+    float contact=(.042f+.069f*bass)*(1-.6f*v->connection);
+    float cutoff=.38f+open*.60f-contact*(1-open)*(1-open);
     if(!v->stopped && !v->restruck && v->releaseAgeFrames>=IvoryRecatchFrames &&
        (pedal>=64 || (pedal>0 && cutoff>v->cutoff)))return;
     v->returnFrames=0;
@@ -359,6 +364,10 @@ static void damping(Voice *v,int pedal) {
     seconds*=1+0.29f*v->connection;
     v->damping=expf(-6.907755f/(44100*seconds));
     v->cutoff=cutoff;
+}
+static inline float feltRate(const Voice *v){
+    if(v->stopped || v->restruck || v->damping>=1)return .005f;
+    return .0022f-.00115f*v->connection;
 }
 static float touchConnection(int velocity,float connection){
     float gentle=fminf(1,fmaxf(0,(116-velocity)/56.f));
@@ -521,9 +530,16 @@ static void dispatch(IvoryPiano *p,Event e) {
         slot->gain*=1-.18f*treble*projection;
         // Projected legato on the four-layer bank can select a much
         // brighter hammer sample. Ease that transient only. Keep player
-        // strikes, written accents and the recorded decay unchanged.
-        if(p->automatic && p->dryLayers==4 && e.connection>0)
+        // strikes and written accents unchanged.
+        if(p->automatic && p->dryLayers==4 && e.connection>0){
             slot->felt=.54f*fminf(1,fmaxf(0,(e.velocity-56)/24.f));
+            // Fill only the gap between the hammer and the existing late
+            // compensation. Use the recorded fall of both selected layers.
+            float loss=best[0]->fall*(1-mix)+best[1]->fall*mix;
+            float high=fminf(1,fmaxf(0,(e.pitch-71)/10.f));
+            slot->shoulder=.15f*connected*high*gentle*fmaxf(0,(loss-.42f)/.58f)*(1-hold);
+            slot->late+=.12f*hold*high*loss;
+        }
     }
     if(e.bassOverlapFrame>0 && p->automatic){
         slot->bassOverlap=e.bassOverlapFrame/p->speed;
@@ -587,6 +603,10 @@ static inline float envelope(const Voice *v,float samples){
     float a=fminf(1,samples*(1.f/17640.f)*(1+0.34f*v->connection));
     float body=a*a*(3-2*a);
     float gain=v->gain*((1-v->hammer)+(v->hammer+v->bloom)*body);
+    if(v->shoulder>0 && samples>4410 && samples<35280){
+        float t=fminf(1,fminf((samples-4410)/8820.f,(35280-samples)/17640.f));
+        gain*=1+v->shoulder*t*t*(3-2*t);
+    }
     if(v->carry>0 && samples<72765.f){
         float ramp=fminf(1,(72765.f-samples)/41013.f);
         gain*=1+0.67f*v->carry*body*ramp*ramp*(3-2*ramp);
@@ -644,7 +664,7 @@ void ivoryAdvanceRelease(IvoryStep *s,int level,int frames){
     damping(&v,level);
     r.gain*=previewLoss(&v,frames);
     r.frames=v.releaseAgeFrames+(v.damping<1 ? frames:0);
-    r.filter=v.cutoff+(r.filter-v.cutoff)*powf(.995f,frames);
+    r.filter=v.cutoff+(r.filter-v.cutoff)*powf(1-feltRate(&v),frames);
     r.cutoff=v.cutoff;
     r.damping=v.damping;
     s->release=r;
@@ -764,23 +784,35 @@ static void sharedPartial(const IvoryPiano *p,const Voice *a,const Voice *b,Ivor
         }
     }
     float k=ab/aa;
+    // The four-layer bank can leave a projecting bass overtone beneath
+    // the next key. Allow extra headroom only for a strong, positively
+    // correlated partial, never on the new attack or the old fundamental.
+    // Four 128-point stereo projections. A quiet old string (-39 dBFS
+    // or less) can still provide important support under a held melody.
+    float power=aa/(4.f*128*128);
+    float focus=p->dryLayers==4 ? fminf(1,ab/(.12f*64*total))*
+        fminf(1,fmaxf(0,(power-.000126f)/.000125f)):0;
+    float limit=.55f+.24f*focus;
     // An octave doubles a fundamental. Other coincidences between
     // upper partials are less exposed and need a firmer threshold.
-    float threshold=b->pitch-a->pitch==12 ? 0:.095f;
-    float weight=fminf(1,fmaxf(0,(ab/(aa+bb)-threshold)/(.195f-threshold)));
+    float threshold=b->pitch-a->pitch==12 ? 0:.095f*(1-focus);
+    float weight=fminf(1,fmaxf(0,(ab/(aa+bb)-threshold)/(.195f-.075f*focus-threshold)));
     // A repeat already damped the earlier take of the same key. Discount
     // the inherited power (1 + transfer)^2 - 1 before treating another tail.
     weight*=1-b->transfer*(2+b->transfer);
-    float depth=weight*fminf(.55f,1+k-sqrtf(1+k*k));
+    // A strong second strike can mask the same overtone in the tail.
+    // Share its energy budget in proportion to the coherent component.
+    float shared=focus*fminf(1,ab/sqrtf(aa*bb)*2);
+    float depth=weight*fminf(limit,1+k-sqrtf(1+k*k-.65f*shared));
     if(earlier>0){
         // For a third pressure C, solve |gA+B+C|² = |A|²+|B|²+|C|².
         // Cap B·C by A·C so the old key cannot absorb an unrelated
         // pair's excess. Fade toward this estimate for a quiet tail.
         float collision=fminf(earlier,fmaxf(0,otherCoupling));
         float pressure=(ab+earlier)/aa;
-        float goal=1+pressure-sqrtf(fmaxf(0,1+pressure*pressure-2*collision/aa));
+        float goal=1+pressure-sqrtf(fmaxf(0,1+pressure*pressure-2*collision/aa-.65f*shared));
         float confidence=fminf(1,earlier/(.04f*(aa+bb)));
-        depth+=confidence*fmaxf(0,fminf(.55f,goal)-depth);
+        depth+=confidence*fmaxf(0,fminf(limit,goal)-depth);
     }
     if(depth>s->bassDepth){
         s->bassDepth=depth;
@@ -808,7 +840,7 @@ static void checkBass(IvoryPiano *p,IvoryStep *steps){
                 fabs(v->position/v->step-v->bassOverlap-b->position/b->step)<=1))continue;
             sharedPartial(p,v,b,s);
         }
-        if(count>=6){
+        if(count>=6 || s->bassNeighbours>=6){
             s->partialPole=0;
             s->bassDepth=.50f*fminf(1,fmaxf(0,(56-v->pitch)/8.f));
         }
@@ -894,6 +926,9 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         if(x.connection<=.35f || !connectedPair(x,y,a,b))continue;
         float loud=projectedTouch((x.velocity+y.velocity)/2);
         float margin=.78f-.06f*loud+.034f*abs(y.velocity-x.velocity);
+        // Smooth connected notes at similar touch on the four-layer
+        // keyboard. Leave a velocity accent its full margin.
+        if(p->dryLayers==4)margin-=.19f*fmaxf(0,1-abs(y.velocity-x.velocity)/8.f);
         float jump=b->level-a->level;
         float excess=fmaxf(0,fabsf(jump)-margin);
         float correction=(.44f+.05f*loud)*excess+(.15f+.02f*loud)*fmaxf(0,excess-1);
@@ -920,6 +955,7 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         float limit=fabsf(d);
         if(y.pitch==x.pitch && (connected || a->heldByPedal)){
             float weight=.53f+.06f*projectedTouch(x.velocity);
+            if(p->dryLayers==4)weight+=.14f;
             if(a->ringingBass || b->ringingBass)weight+=.03f;
             limit-=weight*fmaxf(0,limit-.55f);
         }
@@ -957,12 +993,13 @@ static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
         Voice *v=p->active+i;
         const Sample *s=v->sample;
         if(!s)continue;
+        float rate=feltRate(v);
         for(int f=0;f<frames;f++) {
             float x,y;
             if(!signalAt(v,v->position,v->phase,&x,&y)){v->sample=NULL;break;}
             v->phase+=v->increment;
             int contact=v->releaseAgeFrames-v->returnFrames;
-            if(contact>=0) v->filter+=0.005f*(v->cutoff-v->filter);
+            if(contact>=0) v->filter+=rate*(v->cutoff-v->filter);
             // Absolute string time keeps a resumed key past its hammer attack.
             float samples=(float)(v->position/v->step);
             float touch=v->filter;

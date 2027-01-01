@@ -30,6 +30,8 @@ typedef struct {
     int32_t returnFrames;
     int32_t singingFrames;
     int32_t bassOverlapFrame;
+    // Distinct recent bass strings in the unbroken source pedal.
+    int32_t bassNeighbours;
     float attackTrim;
     // Private scheduling outputs, initialized from the recorded voices.
     float partialPole,bassDepth;
