@@ -31,7 +31,7 @@ struct Report:View {
         if take.acoustic {return "听琴回顾"}
         if !review.finished {return "这次练习"}
         if let plan=lesson.coaching {return plan.heading}
-        if review.missingBalance {return "再听一次左右手的力度"}
+        if review.missingBalance {return "这一组的力度信息不足"}
         if lesson.testResult==true {return (lesson.testItem?.kind == .read ? "视奏":"听后模仿")+"通过"}
         if take.hits+take.wrong==0 {return "还没收到按键"}
         if !take.mistimed.isEmpty {return "跟着拍子再弹一遍"}

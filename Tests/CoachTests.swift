@@ -568,7 +568,7 @@ import CoreMIDI
         print("PASS acoustic Model B to chord review and split-then-together reference")
     }
     @MainActor static func checkChordBalance(_ root:URL,_ student:(Study,Mode)->Lesson) throws {
-        enum Playing {case heavy,light,fixed,oneAccent,oneFinger}
+        enum Playing {case heavy,light,fixed,oneAccent,oneFinger,mixed}
         func play(_ app:Lesson,_ style:Playing,withoutVelocity target:Int?=nil,keepingHeavy:Int?=nil) {
             var packets=[(Double,[UInt8])]()
             var computer:(pitch:UInt8,start:Double,end:Double)?
@@ -580,7 +580,8 @@ import CoreMIDI
                     let shift=Double((i%3)-1)*0.013+Double(k)*0.004
                     let start=app.beatClock+(note.start-app.mark)/app.rate+shift
                     let end=app.beatClock+(note.end-app.mark)/app.rate+shift-0.041
-                    let heavy=i==keepingHeavy || style == .heavy || (style == .oneAccent && i==2) || (style == .oneFinger && k==0)
+                    let heavy=i==keepingHeavy || style == .heavy || (style == .mixed && i != 2) ||
+                        (style == .oneAccent && i==2) || (style == .oneFinger && k==0)
                     let left=(heavy ? 88:39)+k*2
                     let v=style == .fixed ? 80:(note.left ? left:61)+i%4
                     if i==target,note.left,k==0 {computer=(UInt8(note.pitch),start,end)}
@@ -644,6 +645,25 @@ import CoreMIDI
             check(app.review.steady && app.coaching==nil && app.review.expressionTip==nil &&
                   app.review.comparedDynamics==(style != .fixed),"False or absent balance evidence for \(style)")
         }
+        let mixed=student(.waltz,.tempo)
+        play(mixed,.mixed)
+        guard let pair=mixed.comparison,pair.span.contains(2),!pair.lighterLeft.isEmpty,
+              let bass=mixed.cues[pair.target].notes.first(where:\.left),
+              let stamp=mixed.results.touches[bass.id]?.onset,
+              let j=mixed.results.take.firstIndex(where:{$0.time==stamp && $0.pitch==bass.pitch && $0.value>0}) else {
+            throw ImportError.bad("Missing mixed-dynamics chord preview")
+        }
+        let quiet=pair.player.steps.indices.filter {
+            let step=pair.player.steps[$0]
+            return step.id>=0 && step.velocity>0 && step.velocity<50
+        }
+        check(quiet.count==mixed.cues[2].notes.filter(\.left).count && !quiet.isEmpty &&
+              quiet.allSatisfy{pair.player.steps[$0].velocity==pair.model.steps[$0].velocity},
+              "The demonstration softened an already quiet chord")
+        let event=mixed.results.take[j]
+        mixed.results.take[j]=PerformanceEvent(time:event.time,pitch:event.pitch,value:event.value-1)
+        mixed.prepareComparison()
+        check(mixed.comparison==nil,"A mismatched recording fell back to a different performance")
         for omit in [false,true] {
             let app=student(.waltz,.tempo)
             play(app,.heavy)
