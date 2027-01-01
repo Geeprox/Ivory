@@ -3,6 +3,9 @@
 #include <notify.h>
 static inline void ivoryPostReady(const char *channel) { notify_post(channel); }
 typedef struct IvoryPiano IvoryPiano;
+// At 44.1 kHz, a damper must close for this long before a new pedal
+// press can no longer catch the released string.
+enum { IvoryRecatchFrames = 2205 };
 IvoryPiano *ivoryCreate(void);
 int ivoryBuildStrings(IvoryPiano *);
 void ivoryPrepare(IvoryPiano *,double sourceA4);

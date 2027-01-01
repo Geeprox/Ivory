@@ -15,7 +15,9 @@ struct Touch {
 /// Playback uses elapsed time for the learner and score time for the example.
 /// A nil pitch carries a damper change. These events stay in memory.
 struct PerformanceEvent {
+    enum Source {case player,automatic,cleanup}
     let time:Double,pitch:Int?,value:Int
+    var source:Source = .player
 }
 
 struct Practice {
@@ -50,9 +52,9 @@ struct Practice {
         guard !offsets.isEmpty else {return nil}
         return Int((offsets.reduce(0){$0+abs($1)}/Double(offsets.count)*1000).rounded())
     }
-    mutating func record(_ pitch:Int?,_ value:Int,at stamp:Double) {
+    mutating func record(_ pitch:Int?,_ value:Int,at stamp:Double,source:PerformanceEvent.Source = .player) {
         if pitch==nil && take.last?.pitch==nil && take.last?.value==value {return}
-        take.append(PerformanceEvent(time:stamp,pitch:pitch,value:value))
+        take.append(PerformanceEvent(time:stamp,pitch:pitch,value:value,source:source))
     }
     mutating func hit(_ n:Note,at t:Double,stamp:Double,rate:Double,free:Bool,velocity:Int?=nil) {
         if omissions.remove(n.id) != nil {missed-=1}
@@ -99,8 +101,8 @@ struct Practice {
     mutating func stop(at stamp:Double,keys:Set<Int>,finished:Bool) {
         if !take.isEmpty {
             let end=max(stamp,take.last!.time)
-            for p in keys {record(p,0,at:end)}
-            if (take.last{$0.pitch==nil}?.value ?? 0)>0 {record(nil,0,at:end)}
+            for p in keys {record(p,0,at:end,source:.cleanup)}
+            if (take.last{$0.pitch==nil}?.value ?? 0)>0 {record(nil,0,at:end,source:.cleanup)}
         }
         down.removeAll()
         if !finished && total>0 {interrupted=true}

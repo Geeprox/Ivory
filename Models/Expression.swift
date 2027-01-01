@@ -4,6 +4,23 @@ import Foundation
 /// Keep only a single comparison and the landmarks needed to test it again.
 struct Expression {
     enum Kind {case line,link,breath,pedal}
+    struct Adjustment {
+        enum Move {case release(at:Double),pedal(lift:Double,press:Double?)}
+        let old:Int,next:Int
+        let move:Move
+    }
+    enum Exchange:Equatable {
+        case early(Int),late(Int),caught(Int),held,missed,clean(Int)
+        var label:String {
+            switch self {
+            case .early(let ms):return "提前 \(ms) ms"
+            case .late(let ms),.clean(let ms):return "落键后 \(ms) ms"
+            case .caught(let ms):return "只松了 \(ms) ms"
+            case .held:return "未抬起"
+            case .missed:return "未接住新音"
+            }
+        }
+    }
     let kind:Kind
     let target:Int
     let span:Range<Int>
@@ -15,17 +32,22 @@ struct Expression {
     var melodyIDs=[Int]()
     var shape:Swell.Shape?
     var returned=false
+    var adjustment:Adjustment?
+    var exchange:Exchange?
+    var previousExchange:Exchange?
 
     var reached:Bool {
         switch kind {
         case .line:return shape == .shaped
         case .link:return measured<=aim && measured >= -100
         case .breath:return measured>=aim
-        case .pedal:return measured<=aim
+        case .pedal:
+            if case .clean=exchange {return true}
+            return false
         }
     }
     var feedback:String {
-        if returned && reached {return "回到原句，也弹出了起伏"}
+        if returned && reached {return kind == .line ? "回到原句，也弹出了起伏":"回到原句，"+result}
         if returned && shape == .flat {return "连起来弹时，强弱又接近了"}
         if reached {return result}
         if previous != nil {
@@ -44,7 +66,7 @@ struct Expression {
         return title
     }
     func action(returnToPassage:Bool)->String {
-        if returned && reached {return "听听这次的高点和收尾，记住手上的轻重。"}
+        if returned && reached && kind == .line {return "听听这次的高点和收尾，记住手上的轻重。"}
         if reached && !returnToPassage {return "再听一遍，记住刚才是怎么弹的。"}
         if reached {return "回到原来的乐句，试着再弹出这处变化。"}
         switch shape {
@@ -66,7 +88,9 @@ struct Expression {
             func length(_ value:Int)->String {value<0 ? "重叠 \(abs(value)) ms":"间隔 \(value) ms"}
             return length(previous)+"  →  "+length(measured)
         case .breath:name="句间留白"
-        case .pedal:name="旧音延续"
+        case .pedal:
+            guard let previousExchange,let exchange else {return nil}
+            return previousExchange.label+"  →  "+exchange.label
         }
         return "\(name)  \(previous) → \(measured) ms"
     }
@@ -167,22 +191,100 @@ struct ExpressionReader {
     let manual:Bool
     let example:[Int:Note]
     private let foot:PedalPlan
+    private let automaticEdges:Set<Int>
 
     init(take:Practice,pedal:PedalPlan,rate:Double,study:Study?,melody:Int?,single:Bool,
          manual:Bool,example:[Int:Note]) {
         self.take=take;self.pedal=pedal;self.rate=rate;self.study=study
         self.melody=melody;self.single=single;self.manual=manual;self.example=example
-        let changes=take.take.filter{$0.pitch==nil}.sorted{$0.time<$1.time}
+        let changes=take.take.filter{$0.pitch==nil && $0.source != .cleanup}.sorted{$0.time<$1.time}
         var events=[PedalEvent]()
+        var automatic=Set<Int>()
         for e in changes where (e.value>=64) != (events.last?.down ?? false) {
-            events.append(PedalEvent(time:e.time,down:e.value>=64))
+            if e.source == .automatic {automatic.insert(events.count)}
+            events.append(PedalEvent(time:e.time,level:e.value))
         }
         foot=PedalPlan(events:events)
+        automaticEdges=automatic
+    }
+    private func catches(_ interval:Double)->Bool {
+        (interval*44100).rounded()<Double(IvoryRecatchFrames)
     }
     private func damp(_ release:Double,_ plan:PedalPlan)->Double {
-        guard plan.down(release) else {return release}
-        let i=plan.nextIndex(release)
-        return i<plan.events.count ? plan.events[i].time:.infinity
+        var i=plan.nextIndex(release)
+        var closing=release
+        var down=i>0 && plan.events[i-1].down
+        while i<plan.events.count {
+            let e=plan.events[i]
+            if !down && !catches(e.time-closing) {break}
+            down=e.down
+            if !down {closing=e.time}
+            i+=1
+        }
+        return down ? .infinity:closing
+    }
+
+    // Score times decide where a change belongs. The recorded key edges
+    // and pedal motion decide what actually happened at that change.
+    private func exchange(from old:Note,to note:Note,span:Range<Int>,retry:Expression?)->Expression? {
+        guard old.pitch<90,old.pitch%12 != note.pitch%12,
+              (note.start-old.start)/rate<5,pedal.down(old.end),
+              let released=take.touches[old.id]?.release,
+              let key=take.touches[note.id],let end=key.release,released<=key.onset+0.09 else {return nil}
+        let reset=pedal.nextIndex(old.end)
+        guard reset<pedal.events.count else {return nil}
+        let scheduled=pedal.events[reset].time
+        let lag=(scheduled-note.start)/rate
+        guard abs(lag)<=0.16 else {return nil}
+        let next=reset+1
+        let press=next<pedal.events.count && pedal.events[next].time<note.end ?
+            key.onset+(pedal.events[next].time-note.start)/rate:nil
+        let up=foot.nextIndex(released)
+        guard up>0,foot.events[up-1].down,!automaticEdges.contains(up-1) else {return nil}
+        let lift=up<foot.events.count ? foot.events[up].time:Double.infinity
+        let down=up+1<foot.events.count ? foot.events[up+1].time:Double.infinity
+        guard !automaticEdges.contains(up),!automaticEdges.contains(up+1) else {return nil}
+        let offset=Int((max(-5,min(5,lift-key.onset))*1000).rounded())
+        let goal=max(120,Int(lag*1000)+75)
+        let state:Expression.Exchange,title:String,cue:String
+        let change="弹下 "+note.label+"，手指先别松，抬起右踏板再踩下。"
+        if lift>=end {
+            state = .held
+            title=old.label+" 的余音带进了 "+note.label
+            cue=change
+        } else if catches(down-lift) {
+            state = .caught(Int(((down-lift)*1000).rounded()))
+            title="踏板踩回得太快，旧音又响了"
+            cue="按住 "+note.label+"，让右脚多松一瞬，听到旧音收住再踩下。"
+        } else if offset<min(0,Int(lag*1000)) {
+            if retry==nil && offset >= -70 {return nil}
+            state = .early(-offset)
+            title=old.label+" 到 "+note.label+" 之间抬踏早了"
+            cue="让踏板托住 "+old.label+"，听到 "+note.label+" 再抬脚。"
+        } else if offset>goal {
+            if retry==nil && offset<=goal+70 {return nil}
+            state = .late(offset)
+            title=old.label+" 的余音带进了 "+note.label
+            cue=change
+        } else if press != nil && down>=end {
+            state = .missed
+            title="踏板没接住 "+note.label
+            cue="抬脚后按住 "+note.label+"，等踏板重新踩下再松手。"
+        } else {
+            guard retry != nil else {return nil}
+            state = .clean(offset)
+            title="这次换踏更干净了"
+            cue=change
+        }
+        var f=Expression(kind:.pedal,target:span.upperBound-1,span:span,title:title,cue:cue,
+                         measured:offset,aim:goal,previous:retry?.measured)
+        f.exchange=state
+        f.previousExchange=retry?.exchange
+        if !f.reached {
+            let corrected=max(key.onset+max(0.025,lag),released+0.01)
+            f.adjustment = .init(old:old.id,next:note.id,move:.pedal(lift:corrected,press:press))
+        }
+        return f
     }
     private func voice(_ row:Review.Point)->Note? {
         let keys=row.cue.notes
@@ -201,32 +303,26 @@ struct ExpressionReader {
         guard let first=rows.first,let last=rows.last,rows.count==last.id-first.id+1 else {return nil}
         var best:Expression?,weight=0.0
         func consider(_ kind:Expression.Kind,_ target:Int,_ span:Range<Int>,_ title:String,_ cue:String,
-                      _ measured:Int,_ aim:Int,_ score:Double) {
+                      _ measured:Int,_ aim:Int,_ score:Double,adjustment:Expression.Adjustment?=nil) {
             if let retry {
                 guard retry.kind==kind,retry.target==target,retry.span==span else {return}
             } else if score<=weight {return}
             best=Expression(kind:kind,target:target,span:span,title:title,cue:cue,
                             measured:measured,aim:aim,previous:retry?.measured)
+            if best?.reached==false {best?.adjustment=adjustment}
             weight=score
         }
         // Only a planned pedal reset at an actual change of bass (or the
         // explicit pedal lesson) can trigger a warning about old harmony.
-        if manual,!foot.events.isEmpty {
+        if manual,!foot.events.isEmpty,retry==nil || retry?.kind == .pedal {
             var previous:(Review.Point,Note)?
             for row in rows {
                 guard let n=row.cue.notes.filter({$0.left || study == .change}).min(by:{$0.pitch<$1.pitch}) else {continue}
                 defer {previous=(row,n)}
-                guard let (old,key)=previous,n.pitch%12 != key.pitch%12,
-                      row.id-old.id<=5,(n.start-key.start)/rate<5,
-                      let off=take.touches[key.id]?.release,let next=take.touches[n.id],off<=next.onset+0.09,
-                      pedal.down(key.end) else {continue}
-                let scheduled=damp(key.end,pedal)
-                guard abs(scheduled-n.start)<=0.16*rate else {continue}
-                let bleed=Int((max(0,min(2,damp(off,foot)-next.onset))*1000).rounded())
-                let goal=max(120,Int((scheduled-n.start)*1000/rate)+75)
-                consider(.pedal,row.id,old.id..<(row.id+1),key.label+" 的余音带进了 "+n.label,
-                         "听换音后旧音消失的时刻。弹下 "+n.label+"，手指先别松，抬起右踏板再踩下。",
-                         bleed,goal,bleed>goal+70 ? 5:0)
+                guard let (old,key)=previous,row.id-old.id<=5 else {continue}
+                let span=old.id..<(row.id+1)
+                if let retry,retry.span != span {continue}
+                if let result=exchange(from:key,to:n,span:span,retry:retry) {return result}
             }
         }
         guard review.steady,review.expressionTip==nil,
@@ -259,9 +355,16 @@ struct ExpressionReader {
                               old.n.earlyLift<0.045,abs(n.pitch-old.n.pitch)<=7,
                               old.n.finger==0 || n.finger != old.n.finger {
                         let goal=max(85,Int(space*1000)+45)
-                        consider(.link,row.id,span,names+" 之间提前松手了",
-                                 "听两音之间有没有断开。让 "+old.n.label+" 多留一会儿，弹下 "+n.label+" 时再松开。",
-                                 gap,goal,gap>goal+70 ? 2+min(0.8,Double(gap)/1000):0)
+                        let physical=Int(((t.onset-release)*1000).rounded())
+                        let covered=physical>goal && gap<=goal
+                        let title=covered ? "踏板接住了声音，手指还可以多留一会儿":names+" 之间提前松手了"
+                        let prompt=covered ? "先不踩踏板，按住 "+old.n.label+" 弹下 "+n.label+" 再松开。":
+                            "听两音之间有没有断开。让 "+old.n.label+" 多留一会儿，弹下 "+n.label+" 时再松开。"
+                        let overlap=PianistProfile.shared?.overlap(interval) ?? 0.024
+                        let until=t.onset+min(overlap,max(0,(t.release ?? t.onset)-t.onset)/3)
+                        consider(.link,row.id,span,title,prompt,physical,goal,
+                                 gap>goal+70 ? 2+min(0.8,Double(gap)/1000):0,
+                                 adjustment:.init(old:old.n.id,next:n.id,move:.release(at:until)))
                     }
                 }
                 if interval>2.2 || n.start-old.n.end>0.24 || n.left != old.n.left ||

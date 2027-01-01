@@ -93,7 +93,7 @@ extension Grand {
                     ivoryAdvanceRelease(&events[i],Int32(level),age-prior)
                     prior=age
                     let state=events[i].release
-                    return state.gain>0.00001 && !(level==0 && (state.frames>=2205 || age>=2205 && n.pitch>=90))
+                    return state.gain>0.00001 && !(level==0 && (state.frames>=IvoryRecatchFrames || age>=IvoryRecatchFrames && n.pitch>=90))
                 }
                 var alive=true
                 for point in plan.depths[plan.playbackIndex(n.end)..<plan.playbackIndex(start)] {

@@ -29,6 +29,7 @@ struct PerformancePair {
     let player:Clip,model:Clip
     let span:Range<Int>
     let finding:Expression?
+    private(set) var adjustment:Expression.Adjustment?
     var next:ExpressionRetry?
     let target:Int
     let speed:Double
@@ -74,6 +75,83 @@ struct PerformancePair {
         for key in held.sorted() {add(window.upperBound,key,0)}
         if level>0 {add(window.upperBound,nil,0)}
         return Clip(steps)
+    }
+
+    private static func adjusted(_ edit:Expression.Adjustment,player:Clip,take:Practice,
+                                 cues:ArraySlice<Cue>,window:Range<Double>)->Clip? {
+        let notes=cues.flatMap(\.notes),source=player.steps
+        func sample(_ time:Double)->Int32 {frame(time,from:window.lowerBound)}
+        // The clip may have closed a key at a reattack or a cut. Require
+        // both physical events and exactly one matching stroke in the clip.
+        func stroke(_ id:Int)->(on:Int32,off:Int)? {
+            let keys=notes.filter{$0.id==id}
+            guard keys.count==1,let key=keys.first,let touch=take.touches[id],
+                  let release=touch.release,window.contains(touch.onset),window.contains(release) else {return nil}
+            let on=sample(touch.onset),off=sample(release)
+            guard on<off else {return nil}
+            let raw=take.take.filter {
+                $0.pitch==key.pitch && window.contains($0.time) && (on...off).contains(sample($0.time))
+            }
+            guard raw.count==2,raw.allSatisfy({$0.source == .player}),
+                  let hit=raw.first(where:{$0.value>0}),sample(hit.time)==on,
+                  touch.velocity==nil || touch.velocity==hit.value,
+                  raw.contains(where:{$0.value==0 && sample($0.time)==off}) else {return nil}
+            let pair=source.indices.filter {i in
+                source[i].id==key.pitch && (on...off).contains(source[i].frame)
+            }
+            guard pair.count==2,let last=pair.last,source[last].frame==off,source[last].velocity==0 else {return nil}
+            return (on,last)
+        }
+        guard let old=stroke(edit.old),let next=stroke(edit.next),old.on<next.on else {return nil}
+        let key=source[old.off],end=source[next.off].frame,settle=Int32(IvoryRecatchFrames)
+        guard key.pitch<90 else {return nil}
+        var steps=source
+        switch edit.move {
+        case .release(let at):
+            guard window.contains(at) else {return nil}
+            let moved=sample(at),first=min(moved,key.frame),last=max(moved,key.frame)
+            guard old.on<moved,moved<end,moved != key.frame,
+                  !source.contains(where:{$0.id==key.id && $0.velocity>0 && (first...last).contains($0.frame)}),
+                  (source.last(where:{$0.id<0 && $0.frame<first})?.velocity ?? 0)==0,
+                  !source.contains(where:{$0.id<0 && $0.velocity>0 && $0.frame>=first && $0.frame<last+settle})
+            else {return nil}
+            steps[old.off].frame=moved
+        case .pedal(let lift,let press):
+            guard window.contains(lift),key.frame<end,key.id != source[next.off].id,
+                  let down=source.last(where:{$0.id<0 && $0.frame<key.frame}),down.velocity>=64,
+                  !source.contains(where:{$0.id==key.id && $0.velocity>0 && $0.frame>=key.frame && $0.frame<end}),
+                  !take.take.contains(where:{$0.pitch==nil && $0.source != .player && $0.time<window.upperBound &&
+                      ($0.time<window.lowerBound || sample($0.time)<end)}) else {return nil}
+            let up=sample(lift)
+            guard up>=next.on,up>=key.frame,up<end else {return nil}
+            let changes=source.indices.filter {
+                source[$0].id<0 && (key.frame..<end).contains(source[$0].frame)
+            }
+            if let i=changes.first {
+                // Preserve depth and an already clean catch. Extra controller
+                // samples could belong to a continuous half-pedal gesture.
+                guard source[i].velocity<64,changes.count<=2 else {return nil}
+                steps[i].frame=up
+                if changes.count==2 {
+                    let j=changes[1]
+                    guard source[j].velocity>=64,source[i].frame<source[j].frame else {return nil}
+                    if source[j].frame<up+settle {
+                        guard let press,window.contains(press),sample(press)>=up+settle,sample(press)<end else {return nil}
+                        steps[j].frame=sample(press)
+                    }
+                    guard source[i].frame != up || steps[j].frame != source[j].frame else {return nil}
+                } else {
+                    guard press==nil,source[i].frame != up,
+                          !source.contains(where:{$0.id<0 && $0.velocity>=64 && $0.frame>=end && $0.frame<up+settle})
+                    else {return nil}
+                }
+            } else {
+                guard let press,window.contains(press),sample(press)>=up+settle,sample(press)<end else {return nil}
+                steps.append(IvoryStep(frame:up,id:-1,pitch:0,velocity:0))
+                steps.append(IvoryStep(frame:sample(press),id:-1,pitch:0,velocity:down.velocity))
+            }
+        }
+        return Clip(steps.sorted{$0.frame<$1.frame})
     }
 
     static func example(_ source:[Note],target:Cue,finding:Expression?,plan:Coaching?,
@@ -215,7 +293,12 @@ struct PerformancePair {
             return
         }
         lighterLeft=[:]
-        if let finding,finding.kind == .line {
+        if let change=finding?.adjustment,
+           let clip=Self.adjusted(change,player:player,take:take,cues:cues[span],window:window) {
+            model=clip
+            adjustment=change
+            contour=[]
+        } else if let finding,finding.kind == .line {
             var steps=player.steps,accents=[Accent]()
             let ids=Set(cues[target].notes.map(\.id))
             var prior = -1

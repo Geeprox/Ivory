@@ -330,7 +330,7 @@ void ivoryAcoustics(IvoryPiano *p,int enabled){post(p,(Event){6,0,0,enabled});}
 static void damping(Voice *v,int pedal) {
     float open=(float)pedal/64;
     float cutoff=0.38f+open*0.60f;
-    if(!v->stopped && !v->restruck && v->releaseAgeFrames>=2205 &&
+    if(!v->stopped && !v->restruck && v->releaseAgeFrames>=IvoryRecatchFrames &&
        (pedal>=64 || (pedal>0 && cutoff>v->cutoff)))return;
     v->returnFrames=0;
     // Dampers touch the strings after key release. Partial travel shortens

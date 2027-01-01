@@ -87,7 +87,7 @@ extension Lesson {
         if level != pedalLevel {
             pedalLevel=level
             if ready && !micLive && (!sequenced || pedalMode != .auto) {audio.pedal(level)}
-            if playing && mode != .show {results.record(nil,level,at:stamp)}
+            if playing && mode != .show {results.record(nil,level,at:stamp,source:directPedal ? .player:.automatic)}
         }
     }
     func missPedal(_ event:PedalEvent) {
