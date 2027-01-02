@@ -2058,6 +2058,7 @@ import CoreMIDI
               let pcm=buffer.floatChannelData else {throw ImportError.bad("Missing room output")}
         let lead=Int(IvoryComparisonLead)
         var first=[Float](),power=0.0,error=0.0,quiet=0.0
+        var queued=[Float](repeating:0,count:2*256)
         for (pass,clip) in [pair.player,pair.model].enumerated() {
             guard PianoAudio.beginComparison(clip.steps,on:grand,room:room) else {throw ImportError.bad("Room replay schedule")}
             let frames=Int((clip.length+0.78)*44100)+lead
@@ -2065,6 +2066,13 @@ import CoreMIDI
                 let size=min(frames-at,256)
                 guard try engine.renderOffline(AVAudioFrameCount(size),to:buffer) == .success,
                       buffer.frameLength==size else {throw ImportError.bad("Incomplete room replay")}
+                PianoAudio.interleave(pcm[0],pcm[1],into:&queued,frames:size)
+                for i in 0..<size {
+                    guard queued[2*i].bitPattern==pcm[0][i].bitPattern,
+                          queued[2*i+1].bitPattern==pcm[1][i].bitPattern else {
+                        throw ImportError.bad("Playback altered the post-reverb stereo samples")
+                    }
+                }
                 try file.write(from:buffer)
                 for i in 0..<size where (lead..<(lead+firstEdit)).contains(at+i) {
                     for channel in 0..<2 {
@@ -2081,7 +2089,7 @@ import CoreMIDI
         }
         let residual=10*log10(max(1e-18,error)/power)
         let carry=10*log10(max(1e-18,quiet)/4410)
-        print("Room A/B",output.lastPathComponent,"prefix residual dB",residual,"mix",room.wetDryMix,"opening rms dBFS",carry)
+        print("Room A/B",output.lastPathComponent,"bit-exact stereo output, prefix residual dB",residual,"mix",room.wetDryMix,"opening rms dBFS",carry)
         guard first.count==firstEdit*2,power>1,room.wetDryMix==Room.night.mix,residual < -70,carry < -85 else {
             throw ImportError.bad("Reverberation carried into the next example")
         }

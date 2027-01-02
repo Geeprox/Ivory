@@ -35,30 +35,19 @@ final class PlaybackRoute {
         return AudioObjectGetPropertyData(id,&a,0,nil,&n,&v)==noErr && n==4 ? v:0
     }
     static var current:AudioObjectID {value(system,kAudioHardwarePropertyDefaultOutputDevice)}
-    static var display:AudioObjectID {value(system,kAudioHardwarePropertyDefaultSystemOutputDevice)}
-    static var displayAddress:AudioObjectPropertyAddress {address(kAudioHardwarePropertyDefaultSystemOutputDevice)}
     static func streams(_ id:AudioObjectID,_ scope:AudioObjectPropertyScope)->Int {
         var a=address(kAudioDevicePropertyStreams,scope),n:UInt32=0
         return AudioObjectGetPropertyDataSize(id,&a,0,nil,&n)==noErr ? Int(n)/4 : -1
     }
     let target:AudioObjectID
-    private let systemOutput:AudioObjectID
-    private(set) var correction:DisplayResponse?
-    var displayChanged:Bool {
-        systemOutput != Self.display && (correction != nil || FileManager.default.fileExists(atPath:DisplayResponse.url.path))
-    }
     private(set) var aggregate=AudioObjectID(0)
     private var verificationDisplay:CFString?
     private let uid=UUID().uuidString
     enum Failure:Error {case unavailable}
     init() throws {
         target=Self.current
-        systemOutput=Self.display
         guard target != 0 else {throw Failure.unavailable}
         let type=Self.value(target,kAudioDevicePropertyTransportType)
-        // Match both ends of a measured relay. A TV connected to the Mac
-        // is not evidence that the current output goes through that TV.
-        correction=Self.response(target,type,systemOutput)
         // A system-wide recording can contain both a virtual output and
         // its delayed HDMI relay. A verification launch can address the
         // same display once. Never edit a HAL default or persist its ID.
@@ -67,7 +56,7 @@ final class PlaybackRoute {
         if let option=arguments.first(where:{$0.hasPrefix(prefix)}),LaunchCheck.nonce != nil {
             guard let display=AudioObjectID(option.dropFirst(prefix.count)),display != 0,
                   type==kAudioDeviceTransportTypeVirtual,
-                  display==systemOutput,
+                  display==Self.value(Self.system,kAudioHardwarePropertyDefaultSystemOutputDevice),
                   [kAudioDeviceTransportTypeHDMI,kAudioDeviceTransportTypeDisplayPort].contains(Self.value(display,kAudioDevicePropertyTransportType)),
                   Self.streams(display,kAudioObjectPropertyScopeInput)==0,
                   Self.streams(display,kAudioObjectPropertyScopeOutput)>0 else {throw Failure.unavailable}
@@ -97,18 +86,6 @@ final class PlaybackRoute {
         }
         AudioHardwareDestroyAggregateDevice(id)
         throw Failure.unavailable
-    }
-    private static func response(_ output:AudioObjectID,_ transport:UInt32,_ screen:AudioObjectID)->DisplayResponse? {
-        let url=DisplayResponse.url
-        guard screen != 0,output==screen || transport==kAudioDeviceTransportTypeVirtual,
-              let file=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
-              file.isRegularFile==true,file.isSymbolicLink==false,(file.fileSize ?? Int.max)<=4096,
-              [kAudioDeviceTransportTypeHDMI,kAudioDeviceTransportTypeDisplayPort].contains(value(screen,kAudioDevicePropertyTransportType)),
-              streams(screen,kAudioDevicePropertyScopeInput)==0,streams(screen,kAudioDevicePropertyScopeOutput)>0,
-              let port=try? deviceUID(output),let panel=try? deviceUID(screen),
-              let data=try? Data(contentsOf:url) else {return nil}
-        let key=DisplayResponse.identity(output:port as String,display:panel as String)
-        return DisplayResponse.decode(data,for:key)
     }
     private static func deviceUID(_ id:AudioObjectID)throws->CFString {
         var a=address(kAudioDevicePropertyDeviceUID),n=UInt32(MemoryLayout<CFString>.size)

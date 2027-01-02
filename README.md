@@ -159,15 +159,9 @@ IVORY_COACH_DEBUG=1 ./script/build_and_run.sh --coach
 
 `--same-take` 和 `--paired` 同时检查余音。对每个持续的频谱峰，扣除起始 350 毫秒已有的电平差。在随后的 650 毫秒内，若持续损失超过 1.5 dB，或 200 Hz 以下持续增加超过 1.5 dB，报告时间与频率。检测会避开同一频率附近的新触键及其泛音，继续检查其他声部。多个声部共享泛音时仍需听辨。
 
+所有输出设备使用同一份钢琴混音。播放队列只交错排列左右声道，切换设备不会改变音色或共鸣参数。`--verify` 会逐样本核对混响后的双声道信号和送入队列的音频数据。
+
 若默认虚拟设备向显示器原样转发声音，系统回录可能同时收到转发前后两路。先确认系统提示音输出正是同一台显示器、音量由显示器控制且未静音。可用 `IVORY_VERIFY_DISPLAY=当前显示器的数字设备ID ./script/build_and_run.sh --reopen` 让这次验证的播放队列直连该设备。只接受没有输入通道的 HDMI 或 DisplayPort 显示器。验证完再执行不带该变量的 `--reopen` 恢复普通播放。此选项不会改变系统默认设备或音量。
-
-#### 外放校正
-
-默认直通。仅在本机实测确认外放有稳定的峰值时使用。先在相同位置测两次扫频，核对背景噪声，再将两段不同的实机演奏与同步拾音对齐。用同一个中频参照比较各频带的相对变化。单支麦克风的结果包含麦克风本身、扬声器及房间的影响，不应把测得的曲线直接反向套到所有设备。
-
-可选的本机文件 `~/Library/Application Support/Ivory/DisplayResponse.json` 使用版本 1。字段 `version` 为整数，`route` 是默认输出 UID、一个零字节、系统提示音显示器 UID 依次拼接的 UTF-8 字节的 SHA-256 小写十六进制摘要。`bands` 含一至两项，每项含 `hz`（180–440）、`q`（8–18）和正衰减量 `cutDB`（至多 3.25）。频率比至少 1.14，总衰减参数至多 5.5 dB。校正仅作用于匹配的显示器或其虚拟转发路径，在混响之后进入播放队列。换输出、缺文件或校验失败时直通。移走该文件并重启即可撤销。更换音箱、移动位置或调整电视音效后应重新核验。应用不会为此自动打开麦克风。
-
-构建前的 `Tests/OutputCalibrationTests.swift` 检查设备匹配、边界、声道隔离、分块一致性和频响。另用 `python3 -IB Tests/CompareDisplay.py 原始.wav 校正.wav` 检查同一乐句或全曲的混响后输出，两份文件需为对齐的 44.1 kHz Float32 立体声。全段下降超过 0.38 dB，或 25–180、550–1800、1800–8000 Hz 任一频带下降超过 0.10 dB 时需要复查。该检查不能用于含有背景声或不同录音增益的麦克风录音。
 
 改动演奏引擎后，使用同一组本地 MIDI 验证整曲。分别指定不同的 `IVORY_TASK`，运行 `./script/build_and_run.sh --piano-render e057893 modelB --paired` 和 `./script/build_and_run.sh --piano-render live modelB --paired`，在末尾附加相同的文件路径。用带 NumPy 和 SciPy 的 Python 执行 `python3 -IB Tests/ComparePhrasing.py --paired 旧任务目录/work 新任务目录/work`，一次比较双手和独立右手。要求音符、力度、时序与踏板完全一致，并检查局部跳变、长音衰减和长乐句强弱。踏板修复等改变输入的实验应另做对照。用 `IVORY_TIMED=1 ./script/build_and_run.sh --motion --strict` 加相同的路径检查逐帧动作。
 
