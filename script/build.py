@@ -220,7 +220,7 @@ def inputs():
     h=hashlib.sha256()
     files=[Path("script")/s for s in ("build.py","Icon.swift","PersonalScores.py")]
     files.extend(Path("Tests")/s for s in ("Release.swift","Movement.swift","PracticeFiles.swift","CoachTests.swift","BeatDynamics.py","BeatDynamics.csv",
-                                         "ComparePhrasing.py","TestPhrasingGate.py","Pitch.swift","Polyphony.swift","OnsetExamples.swift","TrainAttacks.py"))
+                                         "ComparePhrasing.py","ComparePedal.py","TestPhrasingGate.py","Pitch.swift","Polyphony.swift","OnsetExamples.swift","TrainAttacks.py"))
     for folder in ("App","Services","Stage","Stores","Views","Models","Resources"):
         for f in Path(folder).rglob("*"):
             if f.name.startswith(".") or f.name=="Hand.glb":continue
@@ -333,7 +333,8 @@ def render(compiler):
     if len(sys.argv)<5 or (len(sys.argv)==5 and sys.argv[4] in ("--unshaped","--right-hand","--paired","--piano-track")):
         sys.exit("Usage: --piano-render REVISION BANK ([--unshaped | --right-hand | --paired] MIDI... | --piano-track LOCAL_ID... | --decay)")
     tag=sys.argv[2]
-    revisions={"921f1de":"921f1de9d7bf273fcda6862e2503c34624617a51",
+    revisions={"8704b8d":"8704b8daa88b2186b3fac4db3fffb8e15cd5be08",
+               "921f1de":"921f1de9d7bf273fcda6862e2503c34624617a51",
                "4545bd8":"4545bd849ca4bb8463564423d67184d60f8e7bb6",
                "e057893":"e057893cf4a8893c9d651f735932e877427feff4",
                "3fd5f53":"3fd5f538ba1301d4240a118e91302344f0175abd",
@@ -354,7 +355,7 @@ def render(compiler):
            "Models/Score.swift","Models/Studies.swift","Models/Fingering.swift","Models/Technique.swift",
            "Models/Pedal.swift","Stage/Performance.swift","Stage/HandRig.swift","Stage/Motion.swift","Stage/Tendon.swift"]
     if tag!="77fa9b6":names.append("Services/GarageProject.swift")
-    contextual=("921f1de","4545bd8","e057893","3fd5f53","c66d9eb","ed3088a","8cd9d51")
+    contextual=("8704b8d","921f1de","4545bd8","e057893","3fd5f53","c66d9eb","ed3088a","8cd9d51")
     if tag=="live" or tag in contextual:names.append("Models/PopTouch.swift")
     obj=work/"Grand.o"
     flags=["-DLEGACY"] if tag=="77fa9b6" else []
@@ -366,7 +367,7 @@ def render(compiler):
         probe.parent.mkdir(exist_ok=True)
         (probe.parent/"PopTouch.json").write_bytes(subprocess.check_output(
             ["git","show",revisions[tag]+":Resources/PopTouch.json"]))
-        if tag in ("921f1de","4545bd8","e057893","3fd5f53","c66d9eb"):
+        if tag in ("8704b8d","921f1de","4545bd8","e057893","3fd5f53","c66d9eb"):
             (probe.parent/"BeatDynamics.json").write_bytes(subprocess.check_output(
                 ["git","show",revisions[tag]+":Resources/BeatDynamics.json"]))
         flags=["-DPOP_V1" if tag=="8cd9d51" else "-DPOP_CURRENT"]

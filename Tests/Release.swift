@@ -782,6 +782,77 @@ import AVFoundation
         }
         print("Damper refresh on changed bass, sparse and recorded controls passed")
     }
+    static func checkPedalLanding() {
+        let track=Track(id:0,name:"Hands",instrument:.piano,count:6,sourceName:"Ivory Score Harmony RH")
+        var song=Score(title:"Landing",tracks:[track],notes:[],tempos:[Tempo(beat:0,time:0,bpm:90)],
+                       duration:4,meter:"4/4",isNight:false,initialTracks:[0],coverMIDI:Data())
+        song.pedalEvents=[PedalEvent(time:0,down:true),PedalEvent(time:2.6,down:false)]
+        for (i,pitch) in [36,43,48,52,64,67].enumerated() {
+            let t=[0.02,0.34,0.68,1.32,1.34,1.34][i]
+            song.notes.append(Note(id:i,track:0,pitch:pitch,velocity:54,start:t,end:t+0.23,
+                                   release:t+0.23,left:i<4))
+        }
+        func play(_ s:Score)->PedalPlan {
+            PedalPlan.performance(s.notes,score:s,focus:s.initialTracks)
+        }
+        let plan=play(song)
+        let actions=plan.cues
+        precondition(plan.events.count==2 && actions.count==4 && plan.playback.count==6)
+        precondition(actions[1].time>1.34 && actions[2].time<1.55 && actions[2].down)
+        let inside=actions[1].time+0.04
+        precondition((1..<64).contains(plan.level(inside)) && !plan.down(inside))
+        let after=Grand.sequence(song.notes,plan:plan,from:actions[2].time+0.01)
+        let old=after.first{$0.id==0}!
+        precondition(old.keyReleased==1 && old.release.damping==1 && old.release.gain<1)
+        var fast=song
+        fast.tempos=[Tempo(beat:0,time:0,bpm:135)]
+        let quicker=play(fast).cues
+        precondition(quicker.count==4 && quicker[2].time<actions[2].time)
+        var native=song
+        native.pedalEvents.insert(PedalEvent(time:0.9,level:98),at:1)
+        precondition(play(native).playback.map(\.level)==[127,98,0])
+        var sparse=song
+        sparse.notes.removeSubrange(1...2)
+        var short=song
+        short.notes[4].end=1.39
+        var repeated=song
+        for i in 0...2 {repeated.notes[i].pitch=36}
+        var dry=song
+        dry.pedalEvents[1]=PedalEvent(time:1.2,down:false)
+        var interrupted=song
+        interrupted.notes[2].end=1.39
+        var passing=song
+        passing.notes.removeLast()
+        for s in [sparse,short,repeated,dry,interrupted,passing] {
+            precondition(play(s).playback.count==2,"Unsafe half-pedal landing")
+        }
+        print("Dense pedal, held landing, switch exercise, automatic depth and seek passed")
+    }
+
+    static func checkPedalBrush() {
+        // A shallow brush can leave a vibrating string for the return of
+        // the foot. The return must neither restore its old gain nor catch
+        // a string that was already stopped by an earlier, deeper lift.
+        func contact(_ levels:[(Int32,Int32)],pitch:Int32=43)->IvoryRelease {
+            var step=IvoryStep(frame:0,id:1,pitch:pitch,velocity:62)
+            for (level,frames) in levels {ivoryAdvanceRelease(&step,level,frames)}
+            return step.release
+        }
+        let partial=contact([(52,3969)])
+        let caught=contact([(52,3969),(127,11025)])
+        let stopped=contact([(0,3969),(127,11025)])
+        precondition(caught.damping==1 && caught.gain==partial.gain && caught.gain<0.98,
+                     "Light contact must leave a quieter tail at re-pedal")
+        precondition(stopped.damping<1 && stopped.gain<caught.gain*0.35)
+        let inner=contact([(52,3969)],pitch:52)
+        let treble=contact([(52,3969)],pitch:72)
+        precondition(partial.gain<inner.gain && inner.gain<treble.gain && treble.gain==1)
+        precondition(contact([(32,3969)],pitch:72).gain<0.9)
+        precondition(contact([(0,2646),(56,1323),(127,2205)]).damping<1)
+        precondition(contact([(52,2205),(46,2205),(37,2205),(127,2205)]).damping<1,
+                     "Changing CC64 depth must not reset the contact history")
+        print("Half-pedal catch, accumulated contact and seated damper passed")
+    }
     // Same stereo take, same pedal and release. Only the recorded pedal
     // flag changes. A mixer EQ or shortening the sample would fail here.
     static func checkPedalResonance() {
@@ -906,6 +977,8 @@ import AVFoundation
         checkPedalResonance()
         checkStringBody()
         checkPedalRefresh()
+        checkPedalBrush()
+        checkPedalLanding()
         let c5=ProcessInfo.processInfo.environment["IVORY_C5"]=="1"
         let modelB=ProcessInfo.processInfo.environment["IVORY_MODEL_B"]=="1"
         let loadStart=ProcessInfo.processInfo.systemUptime
@@ -1080,6 +1153,27 @@ import AVFoundation
             return render(duration)
         }
         let lead=Note(id:1,track:0,pitch:60,velocity:73,start:0.1,end:0.79,release:1)
+        // Replay the same physical sample through a short brush, both
+        // from the attack and from inside the pedal's return stroke.
+        do {
+            let gesture=[127,60,54,60,127]
+            func tail(_ pitch:Int,_ levels:[Int],held:Bool=false,from:Double=0)->[Float] {
+                let key=Note(id:1,track:0,pitch:pitch,velocity:73,start:0.1,end:held ? 0.86:0.2,release:1)
+                let points=zip([0.0,0.32,0.34,0.39,0.41],levels).map{PedalEvent(time:$0,level:$1)}
+                let foot=PedalPlan.make([key],events:points,focus:[0],duration:1,bpm:80)
+                let line=Grand.sequence([key],plan:foot,from:from)
+                return Array(renderQueue(line,1,0.8-from).suffix(8820))
+            }
+            let bass=tail(43,gesture),full=tail(43,[127]),stopped=tail(43,[127,0,0,0,127])
+            precondition(rms(stopped)<rms(bass) && rms(bass)<0.98*rms(full))
+            precondition(tail(43,gesture,held:true)==tail(43,[127],held:true))
+            precondition(tail(72,gesture)==tail(72,[127]))
+            for time in [0.36,0.48] {
+                let error=rms(zip(bass,tail(43,gesture,from:time)).map(-))/max(1e-8,rms(bass))
+                precondition(error<0.01,"Pedal catch differs after seek")
+            }
+            print("Shallow return, sustained treble, held bass and partial seek passed")
+        }
         do {
             var key=lead
             key.end=0.22

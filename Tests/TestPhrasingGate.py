@@ -8,10 +8,39 @@ from unittest.mock import patch
 
 import numpy as np
 
-from ComparePhrasing import compare, regressions, ringing, tonal_change
+from ComparePhrasing import check_brushes, compare, regressions, ringing, tonal_change
 
 
 class PhrasingGate(unittest.TestCase):
+    def test_pedal_trial_preserves_every_controller_and_key_edge(self):
+        before=[[0,127],[44100,0]]
+        keys=np.zeros((3,12))
+        keys[:,[5,7]]=[.2,.5]
+        keys[0,3]=1
+        def insert(t):
+            return [before[0],[round(44100*t),58],[round(44100*(t+.02)),48],
+                    [round(44100*(t+.065)),58],[round(44100*(t+.085)),127],before[1]]
+        good=insert(.22)
+        self.assertEqual(check_brushes(before,good,keys),[(9702,44100)])
+        self.assertEqual(check_brushes(before,good,keys[1:],solo=True),[(9702,44100)])
+        with self.assertRaises(ValueError):
+            check_brushes(before,good,keys[1:])
+        for bad in (insert(.18),insert(.46),good[:-1],good[1:],good[:-1]+[[44200,0]],
+                    good[:2]+[[11111,10]]+good[3:],good[:3]+[good[2]]+good[3:],
+                    good[:-1]+insert(.24)[1:],
+                    [good[0],[9702,0],*good[2:]],good[:3]+[good[-1]]):
+            with self.assertRaises(ValueError):
+                check_brushes(before,bad,keys)
+
+    def test_pedal_trial_checks_the_entire_remaining_bass(self):
+        from ComparePhrasing import brush_growth
+        t=np.arange(4*44100)/44100
+        a=np.repeat((.06*np.sin(2*np.pi*110*t))[:,None],2,axis=1)
+        b=a.copy()
+        b[t>2]*=1.5
+        self.assertGreater(brush_growth([(11025,132300)],a,b)[0],1.5)
+        self.assertEqual(brush_growth([(11025,44100)],a,b),[0,0])
+
     def test_sustained_note_across_analysis_blocks(self):
         pcm=np.random.default_rng(57).normal(scale=.035,size=(145*4410,2)).astype("f")
         baseline=ringing(pcm)

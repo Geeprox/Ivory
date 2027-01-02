@@ -38,14 +38,16 @@ struct PedalCue {
     }
     var travel:CGFloat {
         if let manual {return CGFloat(manual)/127}
-        if !plan.depths.isEmpty {return CGFloat(plan.level(time))/127}
-        if reduced {return active ? 1:0}
-        let i=index
+        if reduced || (!plan.depths.isEmpty && !plan.brushed) {return CGFloat(plan.level(time))/127}
+        // Keep the ordinary foot animation between fractional returns.
+        // Finish each step before the next one, even at practice speed.
+        let points=plan.playback,i=plan.playbackIndex(time)
         guard i>0 else {return 0}
-        let e=plan.events[i-1]
-        let dt=min(1,max(0,(time-e.time)/(0.053*rate)))
+        let e=points[i-1],from=i>1 ? points[i-2].level:0
+        let gap=i<points.count ? points[i].time-e.time:Double.infinity
+        let dt=min(1,max(0,(time-e.time)/max(0.001,min(0.053*rate,gap))))
         let s=dt*dt*(3-2*dt)
-        return CGFloat(e.down ? s:1-s)
+        return CGFloat(Double(from)+s*Double(e.level-from))/127
     }
     func draw(_ c:CGContext,width w:CGFloat) {
         c.saveGState()

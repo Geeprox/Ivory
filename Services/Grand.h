@@ -3,9 +3,9 @@
 #include <notify.h>
 static inline void ivoryPostReady(const char *channel) { notify_post(channel); }
 typedef struct IvoryPiano IvoryPiano;
-// At 44.1 kHz, a damper must close for this long before a new pedal
-// press can no longer catch the released string.
-enum { IvoryRecatchFrames = 2205 };
+// Full contact at 44.1 kHz. Accumulate partial contact in 1/32-frame
+// units, separately from elapsed time on the felt/brightness envelopes.
+enum { IvoryRecatchFrames = 2205, IvorySeated = 32*IvoryRecatchFrames };
 // Only between listening examples, before frame zero of each clip.
 enum { IvoryComparisonLead = 1323 };
 IvoryPiano *ivoryCreate(void);
@@ -22,6 +22,7 @@ void ivoryReset(IvoryPiano *);
 typedef struct {
     int32_t frames;
     float gain,damping,cutoff,filter;
+    int32_t contact;
 } IvoryRelease;
 // Additional loss in one partial, sampled at 240 ms intervals after
 // an octave overlap. Only the producer examines the recorded layers.

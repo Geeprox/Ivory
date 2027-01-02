@@ -7,6 +7,7 @@
 // One producer (PianoAudio's serial queue) and one consumer (the Core Audio
 // render thread). The render path never allocates, takes locks or calls Swift.
 enum { voices=96, bankSize=480, capacity=4096, board=5, modes=board+88,
+       feltEdge=44, lightTouch=52,
        bassKeys=60-21, quantum=256, maxSteps=16384, actionSeed=281511 };
 typedef struct {float c,s,x,y,pan,loss;} Resonance;
 // Only the unison response to a bass key's own pedal recording is
@@ -22,7 +23,7 @@ typedef struct {
     float hammer, bloom, connection, carry, late, power, transfer, attackTrim, shoulder;
     float bassOverlap, bassDepth, partialPole, partial[4], felt;
     int id, pitch, lifted, age, stopped, releaseAgeFrames, returnFrames, restruck, resumed;
-    int previewStep;
+    int previewStep, contact, pressure;
     IvoryDecay decay;
 } Voice;
 typedef struct {
@@ -100,7 +101,10 @@ static void resonate(IvoryPiano *p,float *l,float *r,int frames,float *const *we
     // never feed back into the board, the sampled voice or a neighbour.
     float input[quantum];
     for(int i=0;i<frames;i++)input[i]=(l[i]+r[i])*0.5f;
-    float travel=fminf(1,p->damper/64.f);
+    // A shallow lift can graze large excursions before it reaches the
+    // much smaller sympathetic motion. Keep the board path independent.
+    float travel=p->damper<=feltEdge ? p->damper/64.f:
+        fminf(1,(feltEdge+(64.f-feltEdge)*(p->damper-feltEdge)/(lightTouch-feltEdge))/64.f);
     for(int j=0;j<modes;j++){
         int index=j-board,key=21+index;
         float raised=(key>=90 || open[key])?1:travel*travel;
@@ -363,7 +367,29 @@ void ivoryDamper(IvoryPiano *p,int v) {post(p,(Event){3,0,0,v});}
 void ivoryClick(IvoryPiano *p,int accent) {post(p,(Event){5,0,0,accent});}
 void ivoryReset(IvoryPiano *p) {post(p,(Event){4,0,0,0});}
 void ivoryAcoustics(IvoryPiano *p,int enabled){post(p,(Event){6,0,0,enabled});}
+// Model a finite clearance between felt and string. At the top of a
+// fractional release, longer strings can still touch the felt while the
+// treble is free. These are virtual travel units, not a hardware CC curve.
+static inline int stringTravel(int pedal,int pitch) {
+    if(pedal<=feltEdge || pedal>=64 || pitch<=45)return pedal;
+    int clearance=pitch>=57 ? lightTouch:64-(pitch-45);
+    if(pedal>=clearance)return 64;
+    return feltEdge+(pedal-feltEdge)*(64-feltEdge)/(clearance-feltEdge);
+}
+static inline int feltPressure(int pedal) {
+    return pedal>=64 ? 0:pedal<=32 ? 32:64-pedal;
+}
+static inline void advanceContact(Voice *v,int frames) {
+    if(v->damping>=1 || frames<=0)return;
+    v->releaseAgeFrames+=frames;
+    if(v->contact<IvorySeated && v->pressure>0){
+        int remaining=IvorySeated-v->contact;
+        int advance=frames>IvorySeated ? IvorySeated:frames*v->pressure;
+        v->contact+=advance>remaining ? remaining:advance;
+    }
+}
 static void damping(Voice *v,int pedal) {
+    pedal=stringTravel(pedal,v->pitch);
     float open=(float)pedal/64;
     // A closing damper takes the bright partials first. More felt area
     // contacts a wound string. Ease the spectral loss on a slow return
@@ -371,7 +397,7 @@ static void damping(Voice *v,int pedal) {
     float bass=fminf(1,fmaxf(0,(76-v->pitch)/36.f));
     float contact=(.042f+.069f*bass)*(1-.6f*v->connection);
     float cutoff=.38f+open*.60f-contact*(1-open)*(1-open);
-    if(!v->stopped && !v->restruck && v->releaseAgeFrames>=IvoryRecatchFrames &&
+    if(!v->stopped && !v->restruck && v->contact>=IvorySeated &&
        (pedal>=64 || (pedal>0 && cutoff>v->cutoff)))return;
     v->returnFrames=0;
     // Dampers touch the strings after key release. Partial travel shortens
@@ -387,9 +413,12 @@ static void damping(Voice *v,int pedal) {
     if(pedal>=64) {
         // A quick catch can still sustain a ringing note. Once the damper
         // has seated, the next pedal must not reopen every previous tail.
-        v->damping=1;v->cutoff=1;v->releaseAgeFrames=0;
+        v->damping=1;v->cutoff=1;v->releaseAgeFrames=0;v->contact=0;
         return;
     }
+    // The upper part of the damper travel brushes rather than seats.
+    // Never reset contact on a fractional move or restore lost energy.
+    v->pressure=feltPressure(pedal);
     float seconds=(0.85f-0.006f*(v->pitch-60))*(1+3.8f*open*open);
     // A gentle key return closes the damper more gradually. There is no
     // deferred note-off, and the pedal cannot revive a settled string.
@@ -454,8 +483,9 @@ static void dispatch(IvoryPiano *p,Event e) {
         clearResonance(p);
         if(e.kind==6)return;
     }
-    if(e.kind==3 && (p->damper>=64)!=(e.velocity>=64))
-        p->damperNoise=fminf(0.012f,p->damperNoise+(e.velocity>=64?0.0024f:0.0052f));
+    // Only a movement through the seated range makes a full stop sound.
+    if(e.kind==3 && (p->damper>feltEdge)!=(e.velocity>feltEdge))
+        p->damperNoise=fminf(0.012f,p->damperNoise+(e.velocity>feltEdge?0.0024f:0.0052f));
     if(e.kind==3 || e.kind==4) p->damper=e.kind==4 ? 0:e.velocity;
     Voice *slot=NULL;
     float quietest=INFINITY,residual=0;
@@ -588,6 +618,8 @@ static void dispatch(IvoryPiano *p,Event e) {
         if(slot->lifted && e.release.damping>0 && p->automatic) {
             slot->gain*=e.release.gain;
             slot->releaseAgeFrames=e.release.frames;
+            slot->contact=e.release.contact;
+            slot->pressure=feltPressure(stringTravel(p->damper,slot->pitch));
             slot->damping=e.release.damping;
             slot->cutoff=e.release.cutoff;
             slot->filter=e.release.filter;
@@ -690,13 +722,15 @@ static float previewLoss(const Voice *v,int frames){
 }
 void ivoryAdvanceRelease(IvoryStep *s,int level,int frames){
     IvoryRelease r=s->release;
-    if(!r.damping)r=(IvoryRelease){0,1,1,1,1};
+    if(!r.damping)r=(IvoryRelease){.gain=1,.damping=1,.cutoff=1,.filter=1};
     Voice v={.pitch=s->pitch,.lifted=1,.releaseAgeFrames=r.frames,
              .connection=touchConnection(s->velocity,s->connection),
-             .damping=r.damping,.cutoff=r.cutoff};
+             .damping=r.damping,.cutoff=r.cutoff,.contact=r.contact};
     damping(&v,level);
     r.gain*=previewLoss(&v,frames);
-    r.frames=v.releaseAgeFrames+(v.damping<1 ? frames:0);
+    advanceContact(&v,frames);
+    r.frames=v.releaseAgeFrames;
+    r.contact=v.contact;
     r.filter=v.cutoff+(r.filter-v.cutoff)*powf(1-feltRate(&v),frames);
     r.cutoff=v.cutoff;
     r.damping=v.damping;
@@ -709,7 +743,7 @@ static void previewAdvance(IvoryPiano *p,int frames){
         if(frames>3*44100-v->age){v->sample=NULL;continue;}
         v->gain*=previewLoss(v,frames);
         if(v->gain<.000035f){v->sample=NULL;continue;}
-        if(v->damping<1)v->releaseAgeFrames+=frames;
+        advanceContact(v,frames);
         v->position+=frames*v->step;
         v->phase+=frames*v->increment;
         v->age+=frames;
@@ -943,6 +977,21 @@ static void checkBass(IvoryPiano *p,IvoryStep *steps,int next,int countSteps){
     }
 }
 typedef struct {int begin,end,lead;float level,db;int heldByPedal,ringingBass;} AttackGroup;
+// Estimate how much of a light pedal return is exposed between these
+// two attacks. A held note, a deep change or a simultaneous key release
+// must not turn this into a general attack compressor.
+static float brushContact(const IvoryStep *steps,const AttackGroup *a,const AttackGroup *b,double rate){
+    if(!a->ringingBass || !a->heldByPedal)return 0;
+    float pressure=0;
+    for(int j=a->end;j+1<b->begin;j++){
+        const IvoryStep *s=steps+j;
+        if(s->id>=0 || s->velocity<lightTouch || s->velocity>=64)return 0;
+        pressure+=(64-s->velocity)*(s[1].frame-s->frame);
+        if(s[1].id<0 && s[1].velocity>=64)
+            return unit(pressure/(float)(rate*IvorySeated));
+    }
+    return 0;
+}
 static int ringingBass(const IvoryPiano *p){
     if(!p->automatic || p->damper<64)return 0;
     for(int i=0;i<voices;i++){
@@ -1031,6 +1080,10 @@ static void voiceAttacks(const IvoryPiano *instrument,IvoryStep *steps,int count
         // Ease only excess contrast, never compress the ringing bass.
         if(a->ringingBass || b->ringingBass){
             correction+=.025f*excess;
+            // During a supported half-change the bass floor is moving.
+            // Use a small part of the existing attack margin to keep
+            // the next connected note from popping out or falling away.
+            correction+=fminf(.075f,.12f*brushContact(steps,a,b,rate)*excess);
             // The sampled bass tail changes the apparent contrast
             // between close, equally voiced melody notes. Compensate
             // only within a connected pair and preserve written accents.
@@ -1162,7 +1215,7 @@ static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
                 loss*=0.12f+0.88f*phase;
             }
             v->gain*=1-loss;
-            if(v->damping<1) v->releaseAgeFrames++;
+            advanceContact(v,1);
             v->position+=v->step;
             v->age++;
         }

@@ -114,18 +114,68 @@ def compare_backing(raw, test, track, reference):
                 velocityCorrelationBefore=corr(raw),velocityCorrelationAfter=corr(test))
 
 
-def compare(a,b,name,reference=None):
+def check_brushes(before,after,notes,solo=False):
+    """Every original CC64 point is mandatory, in place, at its original depth."""
+    old=j=0
+    spans=[]
+    if any(a[0]>=b[0] for a,b in zip(after,after[1:])):
+        raise ValueError("Out-of-order pedal")
+    while j<len(after):
+        if old<len(before) and after[j]==before[old]:
+            old+=1
+            j+=1
+            continue
+        first=j
+        while j<len(after) and 0<after[j][1]<64:
+            j+=1
+        levels=[p[1] for p in after[first:j]]
+        if (not 0<old<len(before) or before[old-1][1]!=127 or before[old][1]!=0
+                or len(levels)!=3 or not (levels[0]==levels[2]>levels[1]>=48)
+                or (spans and after[first][0]<spans[-1][1])
+                or j==len(after) or after[j][1]!=127 or after[j][0]>=before[old][0]):
+            raise ValueError("Expected an extra partial return inside an existing full pedal")
+        lift,catch=after[first][0]/44100,after[j][0]/44100
+        starts,ends=notes[:,5],notes[:,7]
+        held=notes[(starts<lift)&(starts>=lift-.12)&(ends>catch)]
+        if not (.04<=catch-lift<=.16 and len(held)>0 and lift-held[:,5].max()<=.08 and
+                (solo or (len(held)>=3 and set(held[:,3])=={0,1})) and
+                not np.any(((starts>=lift)&(starts<=catch))|((ends>=lift)&(ends<=catch)))):
+            raise ValueError("Pedal brush crosses an attack or a key release")
+        spans.append((after[first][0],before[old][0]))
+        j+=1
+    if old!=len(before):
+        raise ValueError("Missing original pedal events")
+    return spans
+
+
+def brush_growth(spans,before,after):
+    from ComparePedal import RATE, power
+    worst=np.zeros(2)
+    for lift,stop in spans:
+        for start in range(lift,min(stop,len(before)-RATE+1),RATE//4):
+            section=slice(start,start+RATE)
+            was,now=power(before[section]),power(after[section])
+            worst=np.maximum(worst,np.where(now>-45,now-was,0))
+    return worst.tolist()
+
+
+def compare(a,b,name,reference=None,pedal_trial=False):
     ref, raw, left = load(a,name)
     new, test, right = load(b,name)
     assert left.shape == right.shape and ref["melody"] == new["melody"]
     # No change in identity, hand, written onset, key release or source velocity.
     fixed = [0,1,2,3,4,6,8,11]
     assert np.array_equal(raw[:,fixed],test[:,fixed])
+    if pedal_trial:
+        if not np.array_equal(raw,test):
+            raise ValueError("Pedal experiment changed a note, clock or touch")
+        brushes=check_brushes(ref["pedal"],new["pedal"],test,name.startswith("right/"))
     # A dry broken chord before the accompaniment can add one pedal cycle.
     extra = len(new["pedal"]) - len(ref["pedal"])
-    assert extra in (0, 2)
-    assert [e[1] for e in ref["pedal"]] == [e[1] for e in new["pedal"][extra:]]
-    if extra:
+    if not pedal_trial:
+        assert extra in (0, 2)
+        assert [e[1] for e in ref["pedal"]] == [e[1] for e in new["pedal"][extra:]]
+    if extra and not pedal_trial:
         bass = test[test[:,3]==1,5].min()
         first, lift, retake = np.array(new["pedal"][:3])[:,0]/44100
         assert [e[1] for e in new["pedal"][:3]]==[127,0,127]
@@ -172,6 +222,9 @@ def compare(a,b,name,reference=None):
                 heldReview=held_review, lostTails=int(np.sum(drop_b-drop_a>.5)),
                 before=metrics(raw[chosen],left,pairs,old,drop_a),
                 after=metrics(test[chosen],right,pairs,new_levels,drop_b))
+    if pedal_trial:
+        result["verifiedBrushes"]=len(brushes)
+        result["brushGrowthDB"]=brush_growth(brushes,left,right)
     if reference is not None:
         _,backing,_=load(reference,name)
         result["backing"]=compare_backing(raw,test,ref["melody"],backing)
@@ -277,7 +330,7 @@ def tonal_change(left,right,attacks=()):
                 brightnessChangeDB=float((b[1]-b[0])-(a[1]-a[0])))
 
 
-def regressions(row, same_take=False):
+def regressions(row, same_take=False, pedal_trial=False):
     # A quieter entire take cannot improve dB differences. Keep a second
     # guard against making the whole phrase flat to meet the attack gate.
     left,right = row["before"],row["after"]
@@ -305,8 +358,12 @@ def regressions(row, same_take=False):
             failed.append("reduced low-register body")
         if not -1.5 <= row.get("brightnessChangeDB",0) <= .5:
             failed.append("changed treble to body balance")
-        if not row["samePerformance"]:
+        if not row["samePerformance"] and not (pedal_trial and row.get("verifiedBrushes",0)>0):
             failed.append("changed notes, timing, dynamics or pedal")
+        if pedal_trial and max(row["brushGrowthDB"])>1.5:
+            failed.append("low-register surge after pedal brush")
+        if pedal_trial and not row["verifiedBrushes"] and not row["identicalPCM"]:
+            failed.append("unaffected performance changed")
         if row["newLargeJumps"]:
             failed.append("larger local jump above 3 dB")
         if row["lostTails"]:
@@ -319,13 +376,19 @@ def regressions(row, same_take=False):
 
 
 if __name__ == "__main__":
+    # -I excludes the script directory. Resolve the sibling band meter
+    # from this checkout, independent of the caller's working directory.
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
     args = sys.argv[1:]
-    paired = "--paired" in args
+    pedal_trial = "--pedal-trial" in args
+    paired = "--paired" in args or pedal_trial
+    if pedal_trial and ("--same-take" in args or "--paired" in args):
+        sys.exit("Choose either a fixed pedal or a pedal trial")
     same_take = "--same-take" in args or paired
     guard = "--guard" in args or same_take
-    args = [arg for arg in args if arg not in ("--guard", "--same-take", "--paired")]
+    args = [arg for arg in args if arg not in ("--guard", "--same-take", "--paired", "--pedal-trial")]
     if len(args) not in (2,3):
-        sys.exit("ComparePhrasing.py [--guard] [--same-take] [--paired] BEFORE AFTER [REFERENCE]")
+        sys.exit("ComparePhrasing.py [--guard] [--same-take | --paired | --pedal-trial] BEFORE AFTER [REFERENCE]")
     a,b = map(Path,args[:2])
     reference = Path(args[2]) if len(args)==3 else None
     paths = sorted(f.name for f in a.glob("take-*.json"))
@@ -336,7 +399,13 @@ if __name__ == "__main__":
         paths += ["right/"+name for name in paths]
     results=[]
     for name in paths:
-        row=compare(a,b,name,None if name.startswith("right/") else reference)
+        row=compare(a,b,name,None if name.startswith("right/") else reference,pedal_trial)
+        if pedal_trial and name.startswith("right/"):
+            for directory in (a,b):
+                full=json.loads((directory/Path(name).name).read_bytes())
+                solo=json.loads((directory/name).read_bytes())
+                if full["pedal"]!=solo["pedal"]:
+                    sys.exit("Different pedal in isolated hand "+name)
         if same_take:
             _,notes,old=load(a,name)
             row.update(tonal_change(old,load(b,name)[2],notes[:,[5,1]]))
@@ -344,6 +413,6 @@ if __name__ == "__main__":
     print(json.dumps(results,indent=2,allow_nan=False))
     if guard:
         failed = [f"{path}: {', '.join(issues)}" for path,row in zip(paths,results)
-                  if (issues:=regressions(row,same_take))]
+                  if (issues:=regressions(row,same_take,pedal_trial))]
         if failed:
             sys.exit("Regression in " + " / ".join(failed))

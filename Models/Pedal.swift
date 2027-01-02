@@ -197,6 +197,7 @@ struct PedalPlan {
     var events=[PedalEvent]()
     var recorded=false
     var coordinated=false
+    private(set) var brushed=false
     private(set) var depths=[PedalEvent]()
     var playback:[PedalEvent] {depths.isEmpty ? events:depths}
     private(set) var gestures=[PedalEvent]()
@@ -320,10 +321,87 @@ struct PedalPlan {
             result.setDepths(points)
         }
         if result.depths.isEmpty {
+            let capacity=16384-2*keys.count-2
             result.refreshBass(groups,beat:60/max(45,min(180,score.tempos[0].bpm)),written:original,
-                               capacity:16384-2*keys.count-2)
+                               capacity:capacity)
+            result.brushBass(groups,releases:releases,score:score,capacity:capacity)
         }
         return result
+    }
+
+    // An unchanged harmony can still collect several released strings.
+    // Keep the binary track for chord boundaries and switch-only pedals.
+    // The automatic demonstration and the depth guide share the extra
+    // motion. Never ask a switch pedal to play a fractional gesture.
+    private mutating func brushBass(_ groups:[Cue],releases:[Note],score:Score,capacity:Int) {
+        var brushes=[PedalEvent](),first=0,release=0
+        for i in stride(from:1,to:events.count,by:2) {
+            if events.count+brushes.count+4>capacity {break}
+            let start=events[i-1].time,stop=events[i].time
+            let beat=60/max(45,min(180,score.tempo(at:start).bpm))
+            guard stop-start>1.84*beat,events[i].level==0 else {continue}
+            while first<groups.count && groups[first].time<start-0.18 {first+=1}
+            var strings=[Int:Note](),best=0.0
+            var stroke=[PedalEvent]()
+            for j in first..<groups.count {
+                let g=groups[j],t=g.time
+                if t>=stop-0.52*beat {break}
+                for n in g.notes where n.pitch<60 {
+                    if n.left && n.end>start {strings[n.pitch]=n}
+                    else {strings.removeValue(forKey:n.pitch)}
+                }
+                guard t-start>0.94*beat,g.notes.count>=3,g.notes.contains(where:{$0.left}),
+                      g.notes.contains(where:{!$0.left}),
+                      let landing=g.notes.map(\.start).max() else {continue}
+                // Change after the last finger lands, then re-catch before
+                // even the first key departs. Foot speed follows local tempo
+                // more gently than the fingers do.
+                // For a colour change within a harmony, let the hammer
+                // attack bloom before moving the bass damper.
+                let lift=landing+min(0.070,beat*0.08)
+                let duration=0.084*sqrt(beat/0.68)
+                let caught=lift+duration
+                while release<releases.count && releases[release].end<lift-0.006 {release+=1}
+                guard g.notes.allSatisfy({$0.end>caught+0.018}),
+                      j+1==groups.count || groups[j+1].time>caught+0.012,
+                      release==releases.count || releases[release].end>caught+0.012 else {continue}
+                let old=strings.values.filter{$0.end<lift && t-$0.start<3}.sorted{$0.pitch<$1.pitch}
+                // Allow a new bass time to bloom. Two short notes from
+                // the same broken chord are not yet a sustained bass bed.
+                guard old.count>=2,let bass=old.first,bass.pitch<=48,
+                      t-bass.start>=0.90*beat else {continue}
+                // Prefer inner-voice friction or the return of a chord over
+                // a dense low register. A restrike replaces its predecessor.
+                let arriving=g.notes.filter(\.left).map(\.pitch)
+                // A short exposed melody needs the pedal to connect the
+                // phrase. Only thin its support under a longer held tone
+                // or when another right-hand finger carries the harmony.
+                if arriving.count==g.notes.count-1,
+                   let lead=g.notes.first(where:{!$0.left}),lead.end-landing<0.40*beat {continue}
+                var energy=0.0
+                for n in old {
+                    let v=Double(n.velocity)/52
+                    let clash=arriving.contains{[1,6,11].contains(abs($0-n.pitch)%12)}
+                    let weight=n.pitch<49 ? 1.0:0.66
+                    energy+=v*v*weight*exp(-(t-n.start)/2.4)*(clash ? 1.4:1)
+                }
+                let support=arriving.count>1 ? 1.3:1.0
+                let rating=energy*support*min(1,(t-start)/(1.4*beat))
+                guard rating>max(0.78,best) else {continue}
+                best=rating
+                let depth=max(52,Int((59-4*energy).rounded()))
+                stroke=[PedalEvent(time:lift,level:60),
+                        PedalEvent(time:lift+duration*0.20,level:depth),
+                        PedalEvent(time:lift+duration*0.80,level:60),
+                        PedalEvent(time:caught,down:true)]
+            }
+            brushes+=stroke
+        }
+        if !brushes.isEmpty {
+            coordinated=true
+            brushed=true
+            setDepths((playback+brushes).sorted{$0.time<$1.time})
+        }
     }
 
     // A binary pedal copied from the backing track can span several
@@ -438,8 +516,7 @@ struct PedalPlan {
         return lo
     }
     func down(_ t:Double)->Bool {
-        let i=nextIndex(t)
-        return i>0 && events[i-1].down
+        level(t)>=64
     }
     func level(_ time:Double)->Int {
         let points=playback

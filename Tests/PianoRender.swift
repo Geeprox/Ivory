@@ -43,13 +43,17 @@ import AVFoundation
         #elseif POP_CURRENT
         precondition(PopTouch.shared?.version==2,"Missing contextual model")
         #endif
-        guard let bank=PianoBank(rawValue:args[2]),let g=Grand.select(bank),g.bank==bank else {
-            throw ImportError.bad("Requested sample bank unavailable")
+        guard let bank=PianoBank(rawValue:args[2]) else {throw ImportError.bad("Unknown sample bank")}
+        func instrument() throws -> Grand {
+            guard let g=Grand.select(bank),g.bank==bank else {
+                throw ImportError.bad("Requested sample bank unavailable")
+            }
+            return g
         }
         if args[3]=="--decay" {
             let velocities=args.dropFirst(4).compactMap{Int($0)}
             precondition(!velocities.isEmpty && velocities.allSatisfy{(1...127).contains($0)})
-            try decay(g,velocities)
+            try decay(instrument(),velocities)
             return
         }
         let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:44100,channels:2,interleaved:true)!
@@ -58,6 +62,10 @@ import AVFoundation
         let plain=args[3]=="--unshaped",reference=args[3]=="--piano-track"
         let right=args[3]=="--right-hand"
         for (i,path) in args.dropFirst(plain || reference || right ? 4:3).enumerated() {
+            // A reset leaves the action noise generator at its current
+            // position. A pedal movement in one piece must not change the
+            // next piece's reference, even on older piano builds.
+            let g=try instrument()
             let score:Score,keys:[Note],pedal:PedalPlan,clock:PhraseClock,voiced:[Note]
             if reference {
                 // Listening reference only. Keep the original piano part's
