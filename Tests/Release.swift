@@ -782,6 +782,70 @@ import AVFoundation
         }
         print("Damper refresh on changed bass, sparse and recorded controls passed")
     }
+    // Same stereo take, same pedal and release. Only the recorded pedal
+    // flag changes. A mixer EQ or shortening the sample would fail here.
+    static func checkPedalResonance() {
+        let frames=66150
+        var pcm=[Int16]()
+        for i in 0...frames {
+            let phase=2*Double.pi*110*Double(i)/44100
+            let x=sin(phase)+0.6*sin(2*phase)
+            pcm.append(Int16(4900*x))
+            pcm.append(Int16(4200*x))
+        }
+        func play(_ wet:Bool,_ velocity:Int32=78,block:Int=256,acoustics:Int32=1,
+                  delayed:Bool=false)->[Float] {
+            let p=ivoryCreate()!
+            defer {ivoryDestroy(p)}
+            precondition(ivorySample(p,45,0,0,pcm,Int32(frames+1))==1)
+            if wet {precondition(ivorySample(p,45,0,1,pcm,Int32(frames+1))==1)}
+            ivoryAcoustics(p,acoustics)
+            let note=IvoryStep(frame:0,id:1,pitch:45,velocity:velocity)
+            let pedal=IvoryStep(frame:delayed ? 4410:0,id:-1,pitch:0,velocity:127)
+            let lift=IvoryStep(frame:11025,id:1,pitch:45,velocity:0)
+            let plan=delayed ? [note,pedal,lift]:[pedal,note,lift]
+            precondition(ivorySchedule(p,plan,3,1,1)==1)
+            var audio=[Float](repeating:0,count:2*frames)
+            audio.withUnsafeMutableBufferPointer { buffer in
+                let left=buffer.baseAddress!
+                for at in stride(from:0,to:frames,by:block) {
+                    ivoryRender(p,left+at,left+frames+at,Int32(min(block,frames-at)))
+                }
+            }
+            return audio
+        }
+        func level(_ data:[Float],_ hz:Double)->Double {
+            var sum=0.0
+            for channel in 0...1 {
+                var re=0.0,im=0.0
+                for i in 44100..<frames {
+                    let phase=2*Double.pi*hz*Double(i)/44100
+                    let x=Double(data[i+channel*frames])
+                    re+=x*cos(phase);im+=x*sin(phase)
+                }
+                sum+=re*re+im*im
+            }
+            return 10*log10(sum)
+        }
+        let dry=play(false),wet=play(true),raw=play(true,acoustics:0)
+        precondition(raw==play(false,acoustics:0))
+        let loud=play(false,127),pedalled=play(true,127)
+        for first in [0,frames] {
+            let attack=first..<(first+2205)
+            precondition(loud[attack]==pedalled[attack],"Changed the initial hammer transient")
+        }
+        precondition(play(true,12)==play(false,12),"A quiet pedal take lost its resonance")
+        precondition(play(true,delayed:true)==play(false,delayed:true),"Late pedal changed a dry take")
+        precondition(wet==play(true,block:97) && wet==play(true,block:4096))
+        let duplicate=level(dry,110)-level(wet,110)
+        let neighbour=level(wet,220)-level(dry,220)
+        print("Pedal recording unison reduction dB",duplicate,"octave change",neighbour)
+        precondition((0.45...1.7).contains(duplicate),"Excess self-drive on a recorded pedal take")
+        precondition(abs(neighbour)<0.05 && level(wet,220)>level(raw,220)+0.3,
+                     "Suppressed sympathetic response from a different string")
+        precondition(level(wet,110)>level(raw,110),"Lost the original sampled body")
+    }
+
     static func checkFeltContact() {
         func contact(_ pitch:Int32,_ depth:Int32,_ legato:Float)->IvoryRelease {
             var s=IvoryStep(frame:0,id:0,pitch:pitch,velocity:54)
@@ -839,6 +903,7 @@ import AVFoundation
         checkLateOctave()
         checkHammerColour()
         checkFeltContact()
+        checkPedalResonance()
         checkStringBody()
         checkPedalRefresh()
         let c5=ProcessInfo.processInfo.environment["IVORY_C5"]=="1"

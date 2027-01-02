@@ -6,8 +6,12 @@
 
 // One producer (PianoAudio's serial queue) and one consumer (the Core Audio
 // render thread). The render path never allocates, takes locks or calls Swift.
-enum { voices=96, bankSize=480, capacity=4096, board=5, modes=board+88, maxSteps=16384, actionSeed=281511 };
+enum { voices=96, bankSize=480, capacity=4096, board=5, modes=board+88,
+       bassKeys=60-21, quantum=256, maxSteps=16384, actionSeed=281511 };
 typedef struct {float c,s,x,y,pan,loss;} Resonance;
+// Only the unison response to a bass key's own pedal recording is
+// duplicated. Keep it separate from the motion caused by other strings.
+typedef struct {float x,y,input[quantum];} PedalUnison;
 typedef struct { int root,layer,pedalled,frames; int16_t *pcm; float trim,alignment,fall,late; } Sample;
 typedef struct {
     const Sample *sample,*other;
@@ -34,6 +38,7 @@ struct IvoryPiano {
     int count,damper,click,dryLayers;
     float tickFrequency;
     Resonance strings[modes];
+    PedalUnison unison[bassKeys];
     float mechanism,low,high,damperNoise,wood;
     uint32_t seed;
     int bypass;
@@ -63,36 +68,61 @@ IvoryPiano *ivoryCreate(void) {
     }
     return p;
 }
-static void resonate(IvoryPiano *p,float *l,float *r,int frames) {
+static void clearResonance(IvoryPiano *p) {
+    for(int i=0;i<modes;i++)p->strings[i].x=p->strings[i].y=0;
+    for(int i=0;i<bassKeys;i++)p->unison[i].x=p->unison[i].y=0;
+}
+
+// Track the part of a string mode driven by its own recorded sustain,
+// using exactly the same phase, loss and pedal travel as the full mode.
+// Bound only that return above -52 dBFS (modal peak, before master gain).
+// Leave cancelling motion alone and never subtract past its projection.
+static inline float duplicate(PedalUnison *u,float input,float cs,float sn,float drive,
+                              float x,float y){
+    float next=cs*u->x-sn*u->y+drive*input;
+    u->y=cs*u->y+sn*u->x;
+    u->x=next;
+    float power=u->x*u->x+u->y*u->y;
+    const float limit=6.31e-6f;
+    if(power<=limit)return 0;
+    float projection=fminf(1,fmaxf(0,(x*u->x+y*u->y)/power));
+    return projection*u->x*(1-sqrtf(limit/power));
+}
+
+static void resonate(IvoryPiano *p,float *l,float *r,int frames,float *const *wet) {
     if(p->bypass)return;
     uint8_t open[128]={0};
     for(int j=0;j<voices;j++){
         Voice *v=p->active+j;
         if(v->sample && !v->lifted && !v->stopped && (unsigned)v->pitch<128)open[v->pitch]=1;
     }
-    // The sampled string voices radiate in parallel into a common
-    // soundboard. Feed every mode the same immutable excitation. Otherwise
-    // each successively higher string also receives all previous returns.
+    // All modes still receive the original mix. A unison correction must
+    // never feed back into the board, the sampled voice or a neighbour.
+    float input[quantum];
+    for(int i=0;i<frames;i++)input[i]=(l[i]+r[i])*0.5f;
     float travel=fminf(1,p->damper/64.f);
-    for(int at=0;at<frames;at+=256){
-        float input[256];
-        int n=frames-at<256 ? frames-at:256;
-        for(int i=0;i<n;i++)input[i]=(l[at+i]+r[at+i])*0.5f;
-        for(int j=0;j<modes;j++){
-            int key=21+j-board;
-            float raised=(key>=90 || open[key])?1:travel*travel;
-            Resonance *mode=p->strings+j;
-            float loss=mode->loss+(j<board?0:0.0026f*(1-raised));
-            float drive=j<board?loss*0.11f:0.000019f*raised;
-            float x=mode->x,y=mode->y,cs=(1-loss)*mode->c,sn=(1-loss)*mode->s;
-            if(drive==0 && x==0 && y==0)continue;
-            for(int i=0;i<n;i++){
-                float next=cs*x-sn*y+drive*input[i];
-                y=cs*y+sn*x;x=next;
-                l[at+i]+=x*(1-mode->pan);r[at+i]+=x*(1+mode->pan);
-            }
-            mode->x=fabsf(x)>1.e-18f?x:0;mode->y=fabsf(y)>1.e-18f?y:0;
+    for(int j=0;j<modes;j++){
+        int index=j-board,key=21+index;
+        float raised=(key>=90 || open[key])?1:travel*travel;
+        Resonance *mode=p->strings+j;
+        float loss=mode->loss+(j<board?0:0.0026f*(1-raised));
+        float drive=j<board?loss*0.11f:0.000019f*raised;
+        float x=mode->x,y=mode->y,cs=(1-loss)*mode->c,sn=(1-loss)*mode->s;
+        PedalUnison *u=(unsigned)index<bassKeys ? p->unison+index:NULL;
+        const float *same=u ? wet[index]:NULL;
+        if(u && !same && u->x==0 && u->y==0)u=NULL;
+        if(!u && drive==0 && x==0 && y==0)continue;
+        for(int i=0;i<frames;i++){
+            float next=cs*x-sn*y+drive*input[i];
+            y=cs*y+sn*x;x=next;
+            float out=u ? x-duplicate(u,same?same[i]:0,cs,sn,drive,x,y):x;
+            l[i]+=out*(1-mode->pan);r[i]+=out*(1+mode->pan);
         }
+        if(u){
+            if(fabsf(u->x)<1.e-18f)u->x=0;
+            if(fabsf(u->y)<1.e-18f)u->y=0;
+        }
+        mode->x=fabsf(x)>1.e-18f?x:0;mode->y=fabsf(y)>1.e-18f?y:0;
     }
 }
 static float action(IvoryPiano *p) {
@@ -421,7 +451,7 @@ static void dispatch(IvoryPiano *p,Event e) {
     if(e.kind==6 || e.kind==4) {
         if(e.kind==6)p->bypass=!e.velocity;
         p->click=0;p->mechanism=p->damperNoise=p->low=p->high=p->wood=0;
-        for(int i=0;i<modes;i++)p->strings[i].x=p->strings[i].y=0;
+        clearResonance(p);
         if(e.kind==6)return;
     }
     if(e.kind==3 && (p->damper>=64)!=(e.velocity>=64))
@@ -1068,12 +1098,24 @@ static inline float decayAt(const IvoryDecay *curve,float elapsed){
     return a+(b-a)*u*u*(3-2*u);
 }
 static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
+    float *wet[bassKeys]={0};
     memset(l,0,frames*sizeof(float));memset(r,0,frames*sizeof(float));
     for(int i=0;i<voices;i++) {
         Voice *v=p->active+i;
         const Sample *s=v->sample;
         if(!s)continue;
         float rate=feltRate(v);
+        // Inspect the actual layers, not the current pedal position. A
+        // later pedal catch does not turn a dry strike into a pedal take.
+        float *same=NULL;
+        int key=v->pitch-21;
+        if(!p->bypass && (unsigned)key<bassKeys && s->pedalled && v->other->pedalled){
+            if(!wet[key]){
+                wet[key]=p->unison[key].input;
+                memset(wet[key],0,frames*sizeof(float));
+            }
+            same=wet[key];
+        }
         for(int f=0;f<frames;f++) {
             float x,y;
             if(!signalAt(v,v->position,v->phase,&x,&y)){v->sample=NULL;break;}
@@ -1103,6 +1145,9 @@ static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
             v->power+=.00075f*(.5f*(left*left+right*right)-v->power);
             float onset=attack(v,samples);
             l[f]+=left*onset;r[f]+=right*onset;
+            // Keep the hammer transient out of the sustain estimate. Fade
+            // in the measured drive from 50 to 150 ms, once per strike.
+            if(same)same[f]+=unit((v->age-2205.f)/4410.f)*.5f*(left*onset+right*onset);
             // A returning damper takes time to seat. Limit this to
             // ordinary key/pedal releases. A stop must always be fast.
             float loss=1-v->damping;
@@ -1122,7 +1167,7 @@ static void renderSpan(IvoryPiano *p,float *l,float *r,int frames) {
             v->age++;
         }
     }
-    resonate(p,l,r,frames);
+    resonate(p,l,r,frames,wet);
     for(int i=0;i<frames;i++){
         float release=action(p);l[i]+=release;r[i]+=release;
         if(p->click>0){
@@ -1147,7 +1192,7 @@ void ivoryRender(IvoryPiano *p,float *l,float *r,int frames) {
     atomic_store_explicit(&p->read,at,memory_order_release);
     int pos=0;
     while(pos<frames){
-        int size=frames-pos;
+        int size=frames-pos<quantum ? frames-pos:quantum;
         if(p->current>=0 && p->cursor<p->countSteps){
             if(p->clock<0){
                 if(size > -p->clock)size=(int)-p->clock;
@@ -1157,7 +1202,7 @@ void ivoryRender(IvoryPiano *p,float *l,float *r,int frames) {
                     // Reset only between examples, never at normal score
                     // boundaries. Identical strokes now get identical noise.
                     for(int i=0;i<voices;i++)if(p->active[i].stopped)p->active[i].sample=NULL;
-                    for(int i=0;i<modes;i++)p->strings[i].x=p->strings[i].y=0;
+                    clearResonance(p);
                     p->seed=actionSeed;
                 }
                 continue;
