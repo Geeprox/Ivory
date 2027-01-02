@@ -219,7 +219,7 @@ def inputs():
     # opening an unchanged build. Hash sources as well as optional bank files.
     h=hashlib.sha256()
     files=[Path("script")/s for s in ("build.py","Icon.swift","PersonalScores.py")]
-    files.extend(Path("Tests")/s for s in ("Release.swift","Movement.swift","PracticeFiles.swift","CoachTests.swift","BeatDynamics.py","BeatDynamics.csv",
+    files.extend(Path("Tests")/s for s in ("Release.swift","OutputCalibrationTests.swift","Movement.swift","PracticeFiles.swift","CoachTests.swift","BeatDynamics.py","BeatDynamics.csv",
                                          "ComparePhrasing.py","TestPhrasingGate.py","Pitch.swift","Polyphony.swift","OnsetExamples.swift","TrainAttacks.py"))
     for folder in ("App","Services","Stage","Stores","Views","Models","Resources"):
         for f in Path(folder).rglob("*"):
@@ -323,7 +323,7 @@ def cleanup():
     # Reopening a signed app or reusing a build produces no compiler files.
     last=max((p.stat().st_mtime for p in work.rglob("*") if p.exists()),default=work.stat().st_mtime)
     entry.update(lastRun=prior.get("command"),lastStatus=prior.get("status"),lastWrite=last)
-    for name in ("launchSeconds","reuse","privateScores","coreChecks","spectralChecks","coachingChecks","listeningChecks"):
+    for name in ("launchSeconds","reuse","privateScores","coreChecks","spectralChecks","coachingChecks","listeningChecks","displayChecks"):
         if name in prior:entry[name]=prior[name]
     shutil.rmtree(work)
     assert not work.exists()
@@ -622,6 +622,9 @@ def main():
             entry["listeningChecks"]="bundled" if bundled else "holdout" if holdout else "available"
         if mode=="--pitch":return
     if mode in ("--release-test","--core-test") or build_inputs is not None:
+        run(*compiler,"-O","Services/OutputCalibration.swift","Tests/OutputCalibrationTests.swift","-o",work/"CheckOutput")
+        run(work/"CheckOutput")
+        entry["displayChecks"]="passed"
         # Check the public, pitch-free fit before starting the compiler.
         fit=json.loads(subprocess.check_output([sys.executable,"-IB","Tests/BeatDynamics.py"]))
         if fit!=json.loads((root/"Resources/BeatDynamics.json").read_bytes()):

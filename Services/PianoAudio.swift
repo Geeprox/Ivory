@@ -32,6 +32,7 @@ private final class Speaker {
     func start(_ engine:AVAudioEngine)throws {
         guard device==nil else {return}
         let route=try PlaybackRoute()
+        let correction=route.correction
         let count=Self.frames
         let render=engine.manualRenderingBlock
         guard let scratch=AVAudioPCMBuffer(pcmFormat:Grand.format,frameCapacity:count),
@@ -57,6 +58,7 @@ private final class Speaker {
                     for i in 0..<Int(count) {
                         dest[2*i]=left[i];dest[2*i+1]=right[i]
                     }
+                    correction?.process(dest,frames:Int(count))
                 } else {memset(dest,0,Int(bytes))}
                 b.pointee.mAudioDataByteSize=bytes
                 if AudioQueueEnqueueBuffer(q,b,0,nil)==noErr && ok && !started {
@@ -106,8 +108,10 @@ final class PianoAudio {
         let listener:AudioObjectPropertyListenerBlock={ [weak self] _,_ in
             guard let self else {return}
             self.routeChanges.notify(on:self.queue){[weak self] in
-                guard let self,self.engine.isRunning,
-                      self.routeChanges.needsRestart(bound:self.speaker.route?.target,
+                guard let self,self.engine.isRunning else {return}
+                let route=self.speaker.route
+                guard route?.displayChanged==true ||
+                      self.routeChanges.needsRestart(bound:route?.target,
                                                      current:PlaybackRoute.current,running:self.speaker.running) else {return}
                 self.speaker.stop()
                 do {try self.speaker.start(self.engine)}
@@ -116,6 +120,8 @@ final class PianoAudio {
         }
         if AudioObjectAddPropertyListenerBlock(PlaybackRoute.system,&address,queue,listener)==noErr {
             routeListener=listener
+            var display=PlaybackRoute.displayAddress
+            AudioObjectAddPropertyListenerBlock(PlaybackRoute.system,&display,queue,listener)
         }
     }
     var outputLost:(()->Void)?
@@ -123,6 +129,8 @@ final class PianoAudio {
         if let routeListener {
             var address=PlaybackRoute.defaultAddress
             AudioObjectRemovePropertyListenerBlock(PlaybackRoute.system,&address,queue,routeListener)
+            var display=PlaybackRoute.displayAddress
+            AudioObjectRemovePropertyListenerBlock(PlaybackRoute.system,&display,queue,routeListener)
         }
         speaker.stop()
     }
